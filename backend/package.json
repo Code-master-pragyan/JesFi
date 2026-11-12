@@ -8,7 +8,8 @@
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
     "seed": "node src/seed.js",
-    "test:models": "node test-models.js"
+    "test:models": "node test-models.js",
+    "check": "node check-local.js"
   },
   "engines": {
     "node": ">=20"

@@ -9,6 +9,7 @@
     "dev": "nodemon src/server.js",
     "seed": "node src/seed.js",
     "test:models": "node test-models.js",
+    "test:auth": "node test-auth.js",
     "check": "node check-local.js"
   },
   "engines": {

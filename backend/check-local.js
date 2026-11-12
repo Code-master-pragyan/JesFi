@@ -93,3 +93,4 @@ function printSummary() {
   console.log('======================================================\n');
   process.exit(allPassed ? 0 : 1);
 }
+

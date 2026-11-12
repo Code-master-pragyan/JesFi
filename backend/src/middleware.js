@@ -1,16 +1,116 @@
 const jwt = require('jsonwebtoken');
 const User = require('./models/User');
+
+/**
+ * Authentication Middleware
+ * Validates Bearer JWT, resolves database user, verifies active status,
+ * and attaches authenticated user context to req.user.
+ */
 async function auth(req, res, next) {
   try {
-    const header = req.headers.authorization || '';
-    const token = header.startsWith('Bearer ') ? header.slice(7) : null;
-    if (!token) return res.status(401).json({ message: 'Sign in required' });
-    const payload = jwt.verify(token, process.env.JWT_SECRET);
-    const user = await User.findById(payload.sub);
-    if (!user || !user.isActive) return res.status(401).json({ message: 'Account unavailable' });
-    req.user = user; next();
-  } catch { return res.status(401).json({ message: 'Invalid or expired session' }); }
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+    
+    if (!token) {
+      return res.status(401).json({ message: 'Authentication required. Missing token.' });
+    }
+
+    let payload;
+    try {
+      payload = jwt.verify(token, process.env.JWT_SECRET);
+    } catch (err) {
+      if (err.name === 'TokenExpiredError') {
+        return res.status(401).json({ message: 'Session expired. Please sign in again.' });
+      }
+      return res.status(401).json({ message: 'Invalid authentication token.' });
+    }
+
+    if (!payload || !payload.sub) {
+      return res.status(401).json({ message: 'Invalid token payload.' });
+    }
+
+    // Resolve user from database using current record
+    const user = await User.findById(payload.sub)
+      .populate('shop', 'name category isActive')
+      .populate('town', 'name district isActive');
+
+    if (!user) {
+      return res.status(401).json({ message: 'Account no longer exists.' });
+    }
+
+    if (!user.isActive) {
+      return res.status(403).json({ message: 'Account is deactivated. Please contact support.' });
+    }
+
+    // Attach resolved database user context (never trust client-supplied IDs)
+    req.user = user;
+    next();
+  } catch (err) {
+    return res.status(500).json({ message: 'Authentication error', error: err.message });
+  }
 }
-const allow = (...roles) => (req, res, next) =>
-  roles.includes(req.user.role) ? next() : res.status(403).json({ message: 'Not allowed' });
-module.exports = { auth, allow };
+
+/**
+ * Role-Based Access Control Guard
+ * Ensures req.user possesses one of the authorized roles.
+ */
+function allow(...roles) {
+  return (req, res, next) => {
+    if (!req.user) {
+      return res.status(401).json({ message: 'Authentication required.' });
+    }
+    if (!roles.includes(req.user.role)) {
+      return res.status(403).json({ 
+        message: `Forbidden: Access restricted to authorized roles [${roles.join(', ')}].` 
+      });
+    }
+    next();
+  };
+}
+
+// Reusable role-specific middleware guards
+const isSuperAdmin = [auth, allow('super_admin')];
+const isShopManager = [auth, allow('shop_manager')];
+const isRider = [auth, allow('rider')];
+const isCustomer = [auth, allow('customer')];
+
+/**
+ * Helper to verify shop ownership
+ * Returns true if user is super_admin OR the shop_manager assigned to shopId.
+ */
+function canManageShop(user, shopId) {
+  if (!user) return false;
+  if (user.role === 'super_admin') return true;
+  if (user.role === 'shop_manager' && user.shop) {
+    const userShopId = user.shop._id ? user.shop._id.toString() : user.shop.toString();
+    const targetShopId = shopId._id ? shopId._id.toString() : shopId.toString();
+    return userShopId === targetShopId;
+  }
+  return false;
+}
+
+/**
+ * Helper to verify town fleet alignment
+ * Returns true if user is super_admin OR rider assigned to townId.
+ */
+function canOperateInTown(user, townId) {
+  if (!user) return false;
+  if (user.role === 'super_admin') return true;
+  if (user.role === 'rider' && user.town) {
+    const userTownId = user.town._id ? user.town._id.toString() : user.town.toString();
+    const targetTownId = townId._id ? townId._id.toString() : townId.toString();
+    return userTownId === targetTownId;
+  }
+  return false;
+}
+
+module.exports = {
+  auth,
+  allow,
+  isSuperAdmin,
+  isShopManager,
+  isRider,
+  isCustomer,
+  canManageShop,
+  canOperateInTown
+};

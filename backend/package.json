@@ -1,17 +1,20 @@
 {
-  "name": "jesfi-grocery-app",
+  "name": "jesfi-backend",
   "version": "1.0.0",
   "private": true,
-  "description": "JesFi grocery ordering platform with Node.js, MongoDB and Socket.IO",
+  "description": "JesFi hyperlocal grocery & multi-store delivery platform backend",
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
     "seed": "node src/seed.js"
   },
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "dependencies": {
     "bcryptjs": "^2.4.3",
+    "cloudinary": "^2.5.1",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
@@ -19,7 +22,10 @@
     "helmet": "^8.0.0",
     "jsonwebtoken": "^9.0.2",
     "mongoose": "^8.9.5",
+    "multer": "^1.4.5-lts.1",
     "socket.io": "^4.8.1"
   },
-  "devDependencies": { "nodemon": "^3.1.9" }
+  "devDependencies": {
+    "nodemon": "^3.1.9"
+  }
 }

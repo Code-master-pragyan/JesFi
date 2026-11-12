@@ -1,11 +1,34 @@
 {
-  "expo":{
-    "name":"JesFi",
-    "slug":"jesfi",
-    "version":"1.0.0",
-    "orientation":"portrait",
-    "userInterfaceStyle":"light",
-    "android":{"package":"com.jesfi.grocery","permissions":["ACCESS_FINE_LOCATION","ACCESS_COARSE_LOCATION"]},
-    "plugins":[["expo-location",{"locationWhenInUsePermission":"JesFi uses your location to set grocery delivery addresses and share delivery progress."}]]
+  "expo": {
+    "name": "JesFi",
+    "slug": "jesfi",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "android": {
+      "package": "com.jesfi.grocery",
+      "permissions": [
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_COARSE_LOCATION",
+        "CAMERA",
+        "READ_EXTERNAL_STORAGE",
+        "WRITE_EXTERNAL_STORAGE"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "JesFi uses your location to set grocery delivery addresses and share delivery progress."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "JesFi needs access to your photos to upload grocery shopping slips.",
+          "cameraPermission": "JesFi needs access to your camera to photograph grocery shopping slips."
+        }
+      ]
+    ]
   }
 }

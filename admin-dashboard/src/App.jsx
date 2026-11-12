@@ -2,7 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { io } from 'socket.io-client';
 import { ShoppingBag, Truck, FileText, CheckCircle, Clock, AlertTriangle, RefreshCw } from 'lucide-react';
 
-const API_BASE = 'http://localhost:5000/api';
+const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:5000/api').replace(/\/$/, '');
+const SOCKET_URL = (import.meta.env.VITE_SOCKET_URL || 'http://localhost:5000').replace(/\/$/, '');
 
 export default function App() {
   const [token, setToken] = useState(localStorage.getItem('jesfi_admin_token') || '');
@@ -80,7 +81,7 @@ export default function App() {
     api('/auth/me').then(setUser).catch(logout);
     fetchData();
 
-    const socket = io('http://localhost:5000');
+    const socket = io(SOCKET_URL);
     socket.on('orders:changed', fetchData);
     socket.on('slips:changed', fetchData);
 

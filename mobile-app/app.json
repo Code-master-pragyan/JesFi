@@ -1,0 +1,11 @@
+{
+  "expo":{
+    "name":"JesFi",
+    "slug":"jesfi",
+    "version":"1.0.0",
+    "orientation":"portrait",
+    "userInterfaceStyle":"light",
+    "android":{"package":"com.jesfi.grocery","permissions":["ACCESS_FINE_LOCATION","ACCESS_COARSE_LOCATION"]},
+    "plugins":[["expo-location",{"locationWhenInUsePermission":"JesFi uses your location to set grocery delivery addresses and share delivery progress."}]]
+  }
+}

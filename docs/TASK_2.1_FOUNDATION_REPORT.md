@@ -219,3 +219,4 @@ cd mobile-app
 npm start
 ```
 *Metro bundler opens QR code to scan with Expo Go on Android.*
+

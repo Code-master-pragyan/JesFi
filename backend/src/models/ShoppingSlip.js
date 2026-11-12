@@ -1,38 +1,124 @@
 const mongoose = require('mongoose');
 
-const itemQuotationSchema = new mongoose.Schema({
-  product: { type: mongoose.Schema.Types.ObjectId, ref: 'Product' },
-  name: { type: String, required: true },
-  price: { type: Number, required: true },
-  quantity: { type: Number, required: true, default: 1 },
-  unit: { type: String, default: '1 unit' }
+const quotationItemSchema = new mongoose.Schema({
+  product: { 
+    type: mongoose.Schema.Types.ObjectId, 
+    ref: 'Product', 
+    default: null 
+  },
+  name: { 
+    type: String, 
+    required: [true, 'Item name is required'], 
+    trim: true 
+  },
+  price: { 
+    type: Number, 
+    required: [true, 'Quoted price is required'], 
+    min: [0, 'Price cannot be negative'] 
+  },
+  quantity: { 
+    type: Number, 
+    required: true, 
+    default: 1, 
+    min: [1, 'Quantity must be at least 1'] 
+  },
+  unit: { 
+    type: String, 
+    default: '1 unit', 
+    trim: true 
+  }
 }, { _id: false });
 
 const shoppingSlipSchema = new mongoose.Schema({
-  customer: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
-  customerName: { type: String, required: true },
-  phone: { type: String, required: true },
-  imageUrl: { type: String, required: true },
-  notes: { type: String },
+  customer: { 
+    type: mongoose.Schema.Types.ObjectId, 
+    ref: 'User', 
+    required: [true, 'Customer reference is required'], 
+    index: true 
+  },
+  customerName: { 
+    type: String, 
+    required: [true, 'Customer name is required'], 
+    trim: true 
+  },
+  phone: { 
+    type: String, 
+    required: [true, 'Customer phone is required'], 
+    trim: true 
+  },
+  
+  // Multi-Store Shop & Town Association
+  shop: { 
+    type: mongoose.Schema.Types.ObjectId, 
+    ref: 'Shop', 
+    default: null,
+    index: true 
+  },
+  town: { 
+    type: mongoose.Schema.Types.ObjectId, 
+    ref: 'Town', 
+    default: null,
+    index: true 
+  },
+
+  imageUrl: { 
+    type: String, 
+    required: [true, 'Shopping slip image URL is required'], 
+    trim: true 
+  },
+  notes: { 
+    type: String, 
+    default: '', 
+    trim: true 
+  },
   deliveryAddress: {
-    label: { type: String, default: 'Home' },
-    address: { type: String, required: true },
-    lat: { type: Number, required: true },
-    lng: { type: Number, required: true }
+    label: { type: String, default: 'Home', trim: true },
+    address: { type: String, required: [true, 'Delivery address is required'], trim: true },
+    lat: { type: Number, required: [true, 'Latitude is required'], min: -90, max: 90 },
+    lng: { type: Number, required: [true, 'Longitude is required'], min: -180, max: 180 }
   },
   status: {
     type: String,
-    enum: ['submitted', 'reviewing', 'quoted', 'accepted', 'rejected', 'converted'],
+    enum: {
+      values: ['submitted', 'reviewing', 'quoted', 'accepted', 'rejected', 'converted'],
+      message: '{VALUE} is not a valid shopping slip status'
+    },
     default: 'submitted',
     index: true
   },
-  quotedItems: [itemQuotationSchema],
-  subtotal: { type: Number, default: 0 },
-  deliveryFee: { type: Number, default: 0 },
-  totalQuotedAmount: { type: Number, default: 0 },
-  operatorNotes: { type: String },
-  orderId: { type: mongoose.Schema.Types.ObjectId, ref: 'Order', default: null }
+  quotedItems: { 
+    type: [quotationItemSchema], 
+    default: [] 
+  },
+  subtotal: { 
+    type: Number, 
+    default: 0, 
+    min: [0, 'Subtotal cannot be negative'] 
+  },
+  deliveryFee: { 
+    type: Number, 
+    default: 0, 
+    min: [0, 'Delivery fee cannot be negative'] 
+  },
+  totalQuotedAmount: { 
+    type: Number, 
+    default: 0, 
+    min: [0, 'Total quoted amount cannot be negative'] 
+  },
+  operatorNotes: { 
+    type: String, 
+    default: '', 
+    trim: true 
+  },
+  orderId: { 
+    type: mongoose.Schema.Types.ObjectId, 
+    ref: 'Order', 
+    default: null 
+  }
 }, { timestamps: true });
 
-module.exports = mongoose.model('ShoppingSlip', shoppingSlipSchema);
+shoppingSlipSchema.index({ customer: 1, status: 1 });
+shoppingSlipSchema.index({ shop: 1, status: 1 });
+shoppingSlipSchema.index({ town: 1, status: 1 });
 
+module.exports = mongoose.models.ShoppingSlip || mongoose.model('ShoppingSlip', shoppingSlipSchema);

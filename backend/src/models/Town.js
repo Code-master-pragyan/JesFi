@@ -49,3 +49,4 @@ const townSchema = new mongoose.Schema({
 townSchema.index({ location: '2dsphere' });
 
 module.exports = mongoose.models.Town || mongoose.model('Town', townSchema);
+

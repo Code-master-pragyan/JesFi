@@ -261,3 +261,4 @@ When proceeding to Task 2.3 (Authentication, Middleware & Seeder Alignment):
 1. **Refactor `src/seed.js`**: Update the seeder to instantiate 1 District, 4 Towns, sample merchant shops in each town, 2–3 delivery boys per town, and a Super Admin account.
 2. **Update JWT Middleware (`src/middleware.js`)**: Ensure decoded JWT payload includes `shop` (for `shop_manager`) and `town` (for `rider`).
 3. **Refactor Auth Controller (`src/routes/auth.js`)**: Add support for `shop_manager` and `super_admin` authentication routes, and update `/riders` to accept a `?townId=` query filter.
+

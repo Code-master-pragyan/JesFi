@@ -79,3 +79,4 @@ shopSchema.index({ location: '2dsphere' });
 shopSchema.index({ town: 1, category: 1, isActive: 1 });
 
 module.exports = mongoose.models.Shop || mongoose.model('Shop', shopSchema);
+

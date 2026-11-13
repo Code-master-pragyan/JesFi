@@ -7,6 +7,8 @@ app.use(cors({origin:process.env.CLIENT_ORIGIN||'http://localhost:5000'}));
 app.use(express.json({limit:'1mb'}));
 app.use('/api',rateLimit({windowMs:15*60*1000,max:300,standardHeaders:true,legacyHeaders:false}));
 app.use('/api/auth',require('./routes/auth'));
+app.use('/api/towns',require('./routes/towns'));
+app.use('/api/shops',require('./routes/shops'));
 app.use('/api/products',require('./routes/products'));
 app.use('/api/addresses',require('./routes/addresses'));
 app.use('/api/orders',require('./routes/orders'));

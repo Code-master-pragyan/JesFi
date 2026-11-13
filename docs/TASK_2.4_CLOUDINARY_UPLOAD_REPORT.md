@@ -315,3 +315,4 @@ curl -X POST http://localhost:5000/api/uploads/slip \
 - Try uploading a `.txt` file -> `400 Bad Request ("Unsupported image format")`.
 - Try calling `/api/uploads/product` with customer token -> `403 Forbidden ("Access denied")`.
 - Try calling `/api/uploads/slip` without token -> `401 Unauthorized`.
+

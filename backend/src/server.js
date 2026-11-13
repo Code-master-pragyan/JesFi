@@ -11,6 +11,7 @@ app.use('/api/products',require('./routes/products'));
 app.use('/api/addresses',require('./routes/addresses'));
 app.use('/api/orders',require('./routes/orders'));
 app.use('/api/slips',require('./routes/slips'));
+app.use('/api/uploads',require('./routes/uploads'));
 app.get('/api/health',(_req,res)=>res.json({ok:true,service:'JesFi API'}));
 app.get('/',(_req,res)=>res.json({ok:true,service:'JesFi Hyperlocal API Server',docs:'/api/health'}));
 const PORT=process.env.PORT||5000;

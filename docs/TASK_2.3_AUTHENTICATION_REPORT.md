@@ -242,3 +242,4 @@ For Task 2.4 (Media Uploads & Cloudinary Integration):
 1. **Cloudinary Stream Handler**: Implement signed upload service consuming `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET`.
 2. **Multer Media Middleware**: Add file size (5MB max) and MIME type filters (`image/jpeg`, `image/png`, `image/webp`).
 3. **Upload Endpoints**: Implement `POST /api/uploads/slip` (customer authenticated) and `POST /api/uploads/product` (super_admin / shop_manager authenticated).
+

@@ -10,6 +10,7 @@
     "seed": "node src/seed.js",
     "test:models": "node test-models.js",
     "test:auth": "node test-auth.js",
+    "test:uploads": "node test-uploads.js",
     "check": "node check-local.js"
   },
   "engines": {

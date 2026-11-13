@@ -1,5 +1,7 @@
 const jwt = require('jsonwebtoken');
 const User = require('./models/User');
+require('./models/Shop');
+require('./models/Town');
 
 /**
  * Authentication Middleware

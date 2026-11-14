@@ -6,6 +6,8 @@ const Shop = require('../models/Shop');
 const Town = require('../models/Town');
 const User = require('../models/User');
 const { auth, allow } = require('../middleware');
+const orderEvents = require('../services/orderEvents');
+const { updateRiderLocation } = require('../services/location');
 
 /**
  * Helper to emit Socket.IO events safely if Socket is initialized.
@@ -72,6 +74,7 @@ function sanitizeOrderForCustomer(order) {
           phone: o.rider.phone || ''
         }
       : (o.rider ? { id: o.rider } : null),
+    riderLocation: o.riderLocation || null,
     payment: {
       method: o.payment?.method || 'COD',
       status: o.payment?.status || 'pending'
@@ -314,9 +317,7 @@ router.post('/', auth, allow('customer'), async (req, res) => {
 
     const newOrder = await Order.create(orderData);
 
-    safeEmit(io => {
-      io.to(`shop:${shop._id}`).emit('orders:new', { orderId: newOrder._id });
-    });
+    orderEvents.emitOrderCreated(newOrder);
 
     res.status(201).json({
       success: true,
@@ -419,10 +420,7 @@ router.patch('/:orderId/cancel', auth, allow('customer'), async (req, res) => {
 
     await order.save();
 
-    safeEmit(io => {
-      io.to(`order:${order._id}`).emit('order:cancelled', { orderId: order._id });
-      io.to(`shop:${order.shop}`).emit('orders:cancelled', { orderId: order._id });
-    });
+    orderEvents.emitOrderCancelled(order);
 
     res.json({
       success: true,
@@ -581,9 +579,7 @@ router.patch('/:orderId/confirm', auth, allow('shop_manager'), async (req, res) 
       confirmedOrder = await order.save({ session });
     });
 
-    safeEmit(io => {
-      io.to(`order:${confirmedOrder._id}`).emit('order:status', { status: 'confirmed' });
-    });
+    orderEvents.emitOrderConfirmed(confirmedOrder);
 
     res.json({
       success: true,
@@ -640,9 +636,7 @@ router.patch('/:orderId/preparing', auth, allow('shop_manager'), async (req, res
 
     await order.save();
 
-    safeEmit(io => {
-      io.to(`order:${order._id}`).emit('order:status', { status: 'preparing' });
-    });
+    orderEvents.emitOrderPreparing(order);
 
     res.json({
       success: true,
@@ -705,9 +699,7 @@ router.patch('/:orderId/ready', auth, allow('shop_manager'), async (req, res) =>
 
     await order.save();
 
-    safeEmit(io => {
-      io.to(`order:${order._id}`).emit('order:status', { status: 'ready_for_pickup' });
-    });
+    orderEvents.emitOrderReady(order);
 
     res.json({
       success: true,
@@ -770,9 +762,7 @@ router.patch('/:orderId/assign-rider', auth, allow('shop_manager'), async (req, 
     order.rider = rider._id;
     await order.save();
 
-    safeEmit(io => {
-      io.to(`rider:${rider._id}`).emit('orders:assigned', { orderId: order._id });
-    });
+    orderEvents.emitOrderRiderAssigned(order, rider);
 
     res.json({
       success: true,
@@ -867,9 +857,7 @@ router.patch('/:orderId/pickup', auth, allow('rider'), async (req, res) => {
 
     await order.save();
 
-    safeEmit(io => {
-      io.to(`order:${order._id}`).emit('order:status', { status: 'out_for_delivery' });
-    });
+    orderEvents.emitOrderPickedUp(order);
 
     res.json({
       success: true,
@@ -981,9 +969,7 @@ router.patch('/:orderId/delivered', auth, allow('rider'), async (req, res) => {
 
     await order.save();
 
-    safeEmit(io => {
-      io.to(`order:${order._id}`).emit('order:status', { status: 'delivered' });
-    });
+    orderEvents.emitOrderDelivered(order);
 
     res.json({
       success: true,
@@ -1004,40 +990,10 @@ router.patch('/:orderId/location', auth, allow('rider'), async (req, res) => {
     const { orderId } = req.params;
     const { lat, lng } = req.body;
 
-    if (!mongoose.Types.ObjectId.isValid(orderId)) {
-      return res.status(400).json({ success: false, message: 'Invalid order ID format.' });
-    }
-
-    const numLat = Number(lat);
-    const numLng = Number(lng);
-    if (!Number.isFinite(numLat) || !Number.isFinite(numLng) || numLat < -90 || numLat > 90 || numLng < -180 || numLng > 180) {
-      return res.status(400).json({ success: false, message: 'Valid GPS coordinates are required.' });
-    }
-
-    const order = await Order.findById(orderId);
-    if (!order) {
-      return res.status(404).json({ success: false, message: 'Order not found.' });
-    }
-
-    if (!order.rider || !order.rider.equals(req.user._id)) {
-      return res.status(403).json({ success: false, message: 'Access denied. Order is not assigned to you.' });
-    }
-
-    order.riderLocation = {
-      lat: numLat,
-      lng: numLng,
-      updatedAt: new Date()
-    };
-
-    await order.save();
-
-    safeEmit(io => {
-      io.to(`order:${order._id}`).emit('rider:location', order.riderLocation);
-    });
-
-    res.json({ success: true, message: 'Location updated successfully.' });
+    const result = await updateRiderLocation(orderId, req.user._id, { lat, lng });
+    res.json({ success: true, message: 'Location updated successfully.', data: result.location });
   } catch (err) {
-    res.status(500).json({ success: false, message: 'Failed to update delivery partner location.' });
+    res.status(err.status || 500).json({ success: false, message: err.message || 'Failed to update delivery partner location.' });
   }
 });
 

@@ -1,22 +1,282 @@
-let ioInstance;
-function init(server,origin){
-  const {Server}=require('socket.io');
-  ioInstance=new Server(server,{cors:{origin:origin==='*'?'*':origin,methods:['GET','POST']}});
-  ioInstance.on('connection',socket=>{
-    socket.on('order:watch',async({orderId,token})=>{
-      try{
-        const jwt=require('jsonwebtoken'),User=require('./models/User'),Order=require('./models/Order');
-        const p=jwt.verify(token,process.env.JWT_SECRET),u=await User.findById(p.sub),o=await Order.findById(orderId);
-        if(!u||!o)return;
-        const permitted = (u.role === 'super_admin') || 
-          (u.role === 'shop_manager' && o.shop && u.shop && o.shop.equals(u.shop)) || 
-          (u.role === 'customer' && o.customer.equals(u._id)) || 
-          (u.role === 'rider' && o.rider && o.rider.equals(u._id));
-        if(permitted)socket.join(`order:${orderId}`);
-      }catch{}
+const { Server } = require('socket.io');
+const jwt = require('jsonwebtoken');
+const mongoose = require('mongoose');
+const User = require('./models/User');
+const Order = require('./models/Order');
+
+let ioInstance = null;
+
+/**
+ * Initializes the Socket.IO server with JWT authentication, role-based room routing,
+ * and live delivery tracking.
+ *
+ * @param {import('http').Server} httpServer
+ * @param {string} origin
+ * @returns {Server}
+ */
+function init(httpServer, origin = '*') {
+  const { updateRiderLocation } = require('./services/location');
+
+  ioInstance = new Server(httpServer, {
+    cors: {
+      origin: origin === '*' ? '*' : origin,
+      methods: ['GET', 'POST']
+    }
+  });
+
+  // ===========================================================================
+  // 1. SOCKET.IO AUTHENTICATION MIDDLEWARE
+  // ===========================================================================
+  ioInstance.use(async (socket, next) => {
+    try {
+      // Extract token from handshake auth or authorization header
+      let token = socket.handshake.auth?.token;
+      if (!token && socket.handshake.headers?.authorization) {
+        const header = socket.handshake.headers.authorization;
+        token = header.startsWith('Bearer ') ? header.slice(7).trim() : header;
+      }
+
+      if (!token) {
+        return next(new Error('Authentication failed: Missing token.'));
+      }
+
+      let payload;
+      try {
+        payload = jwt.verify(token, process.env.JWT_SECRET);
+      } catch (err) {
+        if (err.name === 'TokenExpiredError') {
+          return next(new Error('Authentication failed: Token has expired.'));
+        }
+        return next(new Error('Authentication failed: Invalid token.'));
+      }
+
+      if (!payload || !payload.sub) {
+        return next(new Error('Authentication failed: Invalid token payload.'));
+      }
+
+      // Resolve user from MongoDB
+      const user = await User.findById(payload.sub)
+        .populate('shop', 'name category isActive')
+        .populate('town', 'name district isActive');
+
+      if (!user) {
+        return next(new Error('Authentication failed: User account not found.'));
+      }
+
+      if (!user.isActive) {
+        return next(new Error('Authentication failed: Account is deactivated.'));
+      }
+
+      // Attach verified user context to socket instance
+      socket.user = user;
+      next();
+    } catch (err) {
+      next(new Error(`Authentication error: ${err.message}`));
+    }
+  });
+
+  // ===========================================================================
+  // 2. SOCKET CONNECTION & EVENT HANDLERS
+  // ===========================================================================
+  ioInstance.on('connection', (socket) => {
+    const user = socket.user;
+    const userId = user._id.toString();
+
+    // Automatically join the user's private personal room
+    socket.join(`user:${userId}`);
+
+    // If Shop Manager with assigned shop, automatically join shop room
+    if (user.role === 'shop_manager' && user.shop) {
+      const shopId = (user.shop._id || user.shop).toString();
+      socket.join(`shop:${shopId}`);
+    }
+
+    // -------------------------------------------------------------------------
+    // Order Room Joining (order:join)
+    // -------------------------------------------------------------------------
+    socket.on('order:join', async (data, ack) => {
+      try {
+        const orderId = data?.orderId;
+        if (!orderId || !mongoose.Types.ObjectId.isValid(orderId)) {
+          if (typeof ack === 'function') ack({ success: false, message: 'Invalid order ID format.' });
+          return;
+        }
+
+        const order = await Order.findById(orderId);
+        if (!order) {
+          if (typeof ack === 'function') ack({ success: false, message: 'Order not found.' });
+          return;
+        }
+
+        // Verify authorized ownership against verified user role
+        let authorized = false;
+        if (user.role === 'super_admin') {
+          authorized = true;
+        } else if (user.role === 'customer') {
+          authorized = order.customer.equals(user._id);
+        } else if (user.role === 'shop_manager') {
+          const mgrShopId = user.shop?._id || user.shop;
+          authorized = mgrShopId && order.shop.equals(mgrShopId);
+        } else if (user.role === 'rider') {
+          authorized = order.rider && order.rider.equals(user._id);
+        }
+
+        if (!authorized) {
+          if (typeof ack === 'function') {
+            ack({ success: false, message: 'Unauthorized: You do not have permission to join this order room.' });
+          }
+          return;
+        }
+
+        socket.join(`order:${orderId}`);
+        if (typeof ack === 'function') {
+          ack({ success: true, room: `order:${orderId}` });
+        }
+      } catch (err) {
+        if (typeof ack === 'function') {
+          ack({ success: false, message: 'Internal error joining order room.' });
+        }
+      }
+    });
+
+    // Backward-compatibility alias for order:watch
+    socket.on('order:watch', async (data, ack) => {
+      const orderId = data?.orderId;
+      if (!orderId || !mongoose.Types.ObjectId.isValid(orderId)) return;
+      const order = await Order.findById(orderId);
+      if (!order) return;
+
+      const permitted = (user.role === 'super_admin') ||
+        (user.role === 'shop_manager' && user.shop && order.shop.equals(user.shop._id || user.shop)) ||
+        (user.role === 'customer' && order.customer.equals(user._id)) ||
+        (user.role === 'rider' && order.rider && order.rider.equals(user._id));
+
+      if (permitted) {
+        socket.join(`order:${orderId}`);
+        if (typeof ack === 'function') ack({ success: true, room: `order:${orderId}` });
+      } else {
+        if (typeof ack === 'function') ack({ success: false, message: 'Unauthorized' });
+      }
+    });
+
+    // -------------------------------------------------------------------------
+    // Order Room Leaving (order:leave)
+    // -------------------------------------------------------------------------
+    socket.on('order:leave', (data, ack) => {
+      const orderId = data?.orderId;
+      if (orderId) {
+        socket.leave(`order:${orderId}`);
+      }
+      if (typeof ack === 'function') ack({ success: true });
+    });
+
+    // -------------------------------------------------------------------------
+    // Shop Room Joining (shop:join)
+    // -------------------------------------------------------------------------
+    socket.on('shop:join', async (data, ack) => {
+      try {
+        const shopId = data?.shopId;
+        if (!shopId || !mongoose.Types.ObjectId.isValid(shopId)) {
+          if (typeof ack === 'function') ack({ success: false, message: 'Invalid shop ID format.' });
+          return;
+        }
+
+        let authorized = false;
+        if (user.role === 'super_admin') {
+          authorized = true;
+        } else if (user.role === 'shop_manager') {
+          const mgrShopId = (user.shop?._id || user.shop)?.toString();
+          authorized = mgrShopId === shopId.toString();
+        }
+
+        if (!authorized) {
+          if (typeof ack === 'function') {
+            ack({ success: false, message: 'Unauthorized: You do not have permission to join this shop room.' });
+          }
+          return;
+        }
+
+        socket.join(`shop:${shopId}`);
+        if (typeof ack === 'function') {
+          ack({ success: true, room: `shop:${shopId}` });
+        }
+      } catch (err) {
+        if (typeof ack === 'function') {
+          ack({ success: false, message: 'Internal error joining shop room.' });
+        }
+      }
+    });
+
+    // -------------------------------------------------------------------------
+    // Town Operational Room Joining (town:join - Super Admin only)
+    // -------------------------------------------------------------------------
+    socket.on('town:join', async (data, ack) => {
+      try {
+        const townId = data?.townId;
+        if (!townId || !mongoose.Types.ObjectId.isValid(townId)) {
+          if (typeof ack === 'function') ack({ success: false, message: 'Invalid town ID format.' });
+          return;
+        }
+
+        if (user.role !== 'super_admin') {
+          if (typeof ack === 'function') {
+            ack({ success: false, message: 'Unauthorized: Town operational rooms are restricted to Super Admins.' });
+          }
+          return;
+        }
+
+        socket.join(`town:${townId}`);
+        if (typeof ack === 'function') {
+          ack({ success: true, room: `town:${townId}` });
+        }
+      } catch (err) {
+        if (typeof ack === 'function') {
+          ack({ success: false, message: 'Internal error joining town room.' });
+        }
+      }
+    });
+
+    // -------------------------------------------------------------------------
+    // Live Rider GPS Location Update (rider:location_update)
+    // -------------------------------------------------------------------------
+    socket.on('rider:location_update', async (data, ack) => {
+      try {
+        if (user.role !== 'rider') {
+          if (typeof ack === 'function') {
+            ack({ success: false, message: 'Unauthorized: Only delivery partners can publish location updates.' });
+          }
+          return;
+        }
+
+        const { orderId, lat, lng } = data || {};
+        const result = await updateRiderLocation(orderId, user._id, { lat, lng });
+
+        if (typeof ack === 'function') {
+          ack(result);
+        }
+      } catch (err) {
+        if (typeof ack === 'function') {
+          ack({ success: false, message: err.message });
+        }
+      }
     });
   });
+
   return ioInstance;
 }
-function getIO(){if(!ioInstance)throw new Error('Socket not initialized');return ioInstance;}
-module.exports={init,getIO};
+
+/**
+ * Returns the active Socket.IO server instance.
+ * Throws an error if not initialized.
+ */
+function getIO() {
+  if (!ioInstance) {
+    throw new Error('Socket.IO is not initialized. Ensure socket.init() has been executed.');
+  }
+  return ioInstance;
+}
+
+module.exports = {
+  init,
+  getIO
+};

@@ -265,3 +265,4 @@ ALL SOCKET.IO REAL-TIME COMMUNICATION TESTS PASSED!
 1. **In-Memory Sockets**: The current implementation utilizes standard Socket.IO memory adapter; when scaling to multi-instance containerized clusters in Stage 5, a Redis adapter (`@socket.io/redis-adapter`) can be dropped in without changing event contracts.
 2. **Geofencing / Background Tracking**: Geofencing notifications and background device service wakeups are deferred to client-side Android implementation in Stage 3.
 3. **No External Maps API**: Coordinate updates do not make external calls to Google Maps or Mapbox, preserving performance and keeping location updates lean.
+

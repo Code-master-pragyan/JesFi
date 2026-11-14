@@ -43,7 +43,7 @@ router.get('/mine', auth, allow('customer'), async (req, res) => {
 });
 
 // Admin lists all slips (with optional status filter)
-router.get('/', auth, allow('admin'), async (req, res) => {
+router.get('/', auth, allow('super_admin'), async (req, res) => {
   try {
     const filter = req.query.status ? { status: req.query.status } : {};
     const slips = await ShoppingSlip.find(filter).sort({ createdAt: -1 }).populate('customer', 'name phone email');
@@ -54,7 +54,7 @@ router.get('/', auth, allow('admin'), async (req, res) => {
 });
 
 // Admin sends an itemized quotation for the slip
-router.patch('/:id/quote', auth, allow('admin'), async (req, res) => {
+router.patch('/:id/quote', auth, allow('super_admin'), async (req, res) => {
   try {
     const { quotedItems, operatorNotes } = req.body;
     if (!Array.isArray(quotedItems) || !quotedItems.length) {

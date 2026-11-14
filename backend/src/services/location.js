@@ -71,3 +71,4 @@ async function updateRiderLocation(orderId, riderUserId, { lat, lng }) {
 module.exports = {
   updateRiderLocation
 };
+

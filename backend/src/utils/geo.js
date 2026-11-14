@@ -53,3 +53,4 @@ module.exports = {
   isValidCoordinate,
   calculateDistanceKm
 };
+

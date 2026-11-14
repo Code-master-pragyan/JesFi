@@ -12,6 +12,7 @@
     "test:auth": "node test-auth.js",
     "test:uploads": "node test-uploads.js",
     "test:discovery": "node test-discovery.js",
+    "test:orders": "node test-orders.js",
     "check": "node check-local.js"
   },
   "engines": {

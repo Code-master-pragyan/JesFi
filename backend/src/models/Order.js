@@ -399,6 +399,5 @@ orderSchema.index({ customer: 1, createdAt: -1 });
 orderSchema.index({ shop: 1, status: 1 });
 orderSchema.index({ town: 1, status: 1 });
 orderSchema.index({ rider: 1, status: 1 });
-orderSchema.index({ 'payment.status': 1 });
 
 module.exports = mongoose.models.Order || mongoose.model('Order', orderSchema);

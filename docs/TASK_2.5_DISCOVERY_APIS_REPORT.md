@@ -340,3 +340,4 @@ ALL TOWN, SHOP & PRODUCT DISCOVERY TESTS PASSED!
 
 - **Scope Boundary**: As specified, this task implements only catalogue and discovery APIs. Order checkout, shopping-slip OCR processing, socket events, and rider assignment remain scoped for subsequent stages.
 - **Client Distance**: Coordinate calculations require device location permission on the client. If client coordinates are not provided, distances are omitted gracefully, and alphabetical sorting is applied by default.
+

@@ -2,11 +2,15 @@ import React, { useEffect, useState } from 'react';
 import { SafeAreaView, View, Text, TextInput, TouchableOpacity, ScrollView, Alert, Linking, ActivityIndicator, Platform } from 'react-native';
 import * as Location from 'expo-location';
 import { io } from 'socket.io-client';
+import { ThemeProvider } from './src/design-system';
+import { DesignSystemShowcase } from './src/design-system/showcase/DesignSystemShowcase';
 
 const API = (process.env.EXPO_PUBLIC_API_URL || 'http://192.168.1.10:5000').replace(/\/$/, '');
-const C = { yellow: '#FFD21C', black: '#151515', bg: '#F5F6F8', red: '#E53935', muted: '#666', green: '#16834A' };
-export default function App() {
+const C = { yellow: '#FFE500', black: '#171717', bg: '#F7F7F5', red: '#E52222', muted: '#707070', green: '#16834A' };
+
+function MainApp() {
     const [token, setToken] = useState(''), [me, setMe] = useState(null), [mode, setMode] = useState('login');
+    const [showDesignSystem, setShowDesignSystem] = useState(false);
     const [email, setEmail] = useState(''), [password, setPassword] = useState(''), [name, setName] = useState(''), [phone, setPhone] = useState('');
     const [products, setProducts] = useState([]), [cart, setCart] = useState([]), [orders, setOrders] = useState([]), [riders, setRiders] = useState([]);
     const [categories, setCategories] = useState(['All']), [category, setCategory] = useState('All'), [search, setSearch] = useState('');
@@ -39,7 +43,22 @@ export default function App() {
     const btn = (label, onPress, style = {}) => <TouchableOpacity onPress={onPress} style={[{ backgroundColor: C.yellow, padding: 12, borderRadius: 10, alignItems: 'center', marginVertical: 5 }, style]}><Text style={{ fontWeight: '800', color: C.black }}>{label}</Text></TouchableOpacity>;
     const field = (label, value, set, props = {}) => <View style={{ marginVertical: 5 }}><Text style={{ fontWeight: '700', marginBottom: 4 }}>{label}</Text><TextInput value={value} onChangeText={set} placeholder={label} {...props} style={{ backgroundColor: 'white', borderWidth: 1, borderColor: '#ddd', padding: 12, borderRadius: 9, color: C.black }} /></View>;
     const card = (children) => <View style={{ backgroundColor: 'white', padding: 14, borderRadius: 13, marginVertical: 7, borderWidth: 1, borderColor: '#e5e5e5' }}>{children}</View>;
-    return <SafeAreaView style={{ flex: 1, backgroundColor: C.bg }}><View style={{ backgroundColor: C.black, padding: 16, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}><Text style={{ color: C.yellow, fontSize: 25, fontWeight: '900' }}>JesFi ⚡</Text><Text style={{ color: 'white' }}>{me ? me.name + ' · ' + me.role : 'Welcome'}</Text></View>
+
+    if (showDesignSystem) {
+      return (
+        <SafeAreaView style={{ flex: 1, backgroundColor: '#F7F7F5' }}>
+          <View style={{ backgroundColor: '#171717', padding: 12, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+            <Text style={{ color: '#FFE500', fontWeight: '900', fontSize: 16 }}>JesFi Design System (Stage 3.1)</Text>
+            <TouchableOpacity onPress={() => setShowDesignSystem(false)} style={{ backgroundColor: '#FFE500', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 6 }}>
+              <Text style={{ color: '#171717', fontWeight: '800', fontSize: 12 }}>Back to App</Text>
+            </TouchableOpacity>
+          </View>
+          <DesignSystemShowcase />
+        </SafeAreaView>
+      );
+    }
+
+    return <SafeAreaView style={{ flex: 1, backgroundColor: C.bg }}><View style={{ backgroundColor: C.black, padding: 16, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}><Text style={{ color: C.yellow, fontSize: 25, fontWeight: '900' }}>JesFi ⚡</Text><TouchableOpacity onPress={() => setShowDesignSystem(true)} style={{ backgroundColor: C.yellow, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 6, marginHorizontal: 8 }}><Text style={{ color: C.black, fontWeight: '800', fontSize: 11 }}>🎨 Design System</Text></TouchableOpacity><Text style={{ color: 'white' }}>{me ? me.name + ' · ' + me.role : 'Welcome'}</Text></View>
         {!me ? <ScrollView contentContainerStyle={{ padding: 18 }}><Text style={{ fontSize: 24, fontWeight: '900', marginBottom: 12 }}>Welcome to JesFi</Text>{field('Full name', name, setName)}{field('Phone number', phone, setPhone, { keyboardType: 'phone-pad' })}{field('Email', email, setEmail, { keyboardType: 'email-address', autoCapitalize: 'none' })}{field('Password (8+ characters)', password, setPassword, { secureTextEntry: true })}{btn(mode === 'login' ? 'Sign in' : 'Create customer account', auth)}{btn(mode === 'login' ? 'New customer? Register' : 'Already registered? Login', () => setMode(mode === 'login' ? 'register' : 'login'), { backgroundColor: '#ddd' })}<Text style={{ color: C.muted, marginTop: 8 }}>Admin and delivery partner accounts are created by the system owner in the backend.</Text></ScrollView> :
             <><View style={{ flexDirection: 'row', justifyContent: 'space-around', padding: 8, backgroundColor: 'white' }}>{['shop', 'orders', 'dashboard'].map(t => <TouchableOpacity onPress={() => { setTab(t); if (t !== 'shop') refreshOrders() }}><Text style={{ fontWeight: '800', color: tab === t ? '#9A7300' : C.muted, padding: 7 }}>{t.toUpperCase()}</Text></TouchableOpacity>)}<TouchableOpacity onPress={() => { setToken(''); setMe(null); setAddresses([]); setSelectedAddressId(''); setAddress(''); setCoords(null) }}><Text style={{ fontWeight: '800', color: C.red, padding: 7 }}>LOGOUT</Text></TouchableOpacity></View>
                 <ScrollView contentContainerStyle={{ padding: 14, paddingBottom: 50 }}>
@@ -55,4 +74,12 @@ export default function App() {
                     {tab === 'orders' && <><Text style={{ fontSize: 22, fontWeight: '900' }}>Orders & delivery tracking</Text>{orders.map(o => card(<><Text style={{ fontWeight: '900' }}>Order {o._id.slice(-7)}</Text><Text>Status: {o.status.replaceAll('_', ' ').toUpperCase()}</Text><Text>₹{o.totalAmount} · {o.address}</Text>{o.deliveryLocation && <Text style={{ color: C.muted }}>Delivery pin: {o.deliveryLocation.lat.toFixed(5)}, {o.deliveryLocation.lng.toFixed(5)}</Text>}{o.riderLocation && <><Text style={{ color: C.green }}>Latest rider GPS: {o.riderLocation.lat.toFixed(5)}, {o.riderLocation.lng.toFixed(5)}</Text>{me.role === 'customer' && btn('View rider location on map', () => { const u = `https://www.google.com/maps/search/?api=1&query=${o.riderLocation.lat},${o.riderLocation.lng}`; Linking.openURL(u) })}</>}{me.role === 'customer' && btn('View delivery destination', () => navigate(o))}{me.role === 'rider' && <>{btn('Navigate to customer', () => navigate(o))}{btn('Share my current GPS', () => shareLocation(o))}{btn('Accept order', () => status(o._id, 'accepted'))}{btn('Out for delivery', () => status(o._id, 'out_for_delivery'))}{btn('Mark delivered', () => status(o._id, 'delivered'))}</>}</>))}</>}
                     {tab === 'dashboard' && <><Text style={{ fontSize: 22, fontWeight: '900' }}>{me.role.toUpperCase()} DASHBOARD</Text>{me.role === 'admin' ? <>{btn('Refresh orders and riders', async () => { refreshOrders(); setRiders(await api('/auth/riders')) })}{orders.map(o => card(<><Text style={{ fontWeight: '900' }}>Order {o._id.slice(-7)} · ₹{o.totalAmount}</Text><Text>{o.customerName} · {o.phone}</Text><Text>{o.address}</Text>{o.deliveryLocation && btn('Open customer pin', () => navigate(o))}<Text style={{ marginVertical: 5 }}>Current status: {o.status}</Text><Text style={{ fontWeight: '700' }}>Assign delivery partner</Text>{riders.map(r => btn('Assign ' + r.name, () => status(o._id, 'assigned', r._id), { backgroundColor: '#eee' }))}{btn('Confirm order', () => status(o._id, 'confirmed'))}</>))}</> : me.role === 'rider' ? <>{orders.map(o => card(<><Text style={{ fontWeight: '900' }}>Order {o._id.slice(-7)}</Text><Text>{o.customerName} · {o.phone}</Text><Text>{o.address}</Text>{btn('Navigate to customer', () => navigate(o))}{btn('Share GPS', () => shareLocation(o))}</>))}</> : <Text>Use the Shop and Orders tabs to manage your grocery purchases.</Text>}</>}</ScrollView></>}
     </SafeAreaView>;
+}
+
+export default function App() {
+  return (
+    <ThemeProvider initialPreference="light">
+      <MainApp />
+    </ThemeProvider>
+  );
 }

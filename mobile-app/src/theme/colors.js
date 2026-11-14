@@ -1,13 +1,17 @@
+import { BRAND_COLORS, LIGHT_THEME_COLORS } from '../design-system/theme/colors';
+
+// Backward compatibility alias for legacy imports
 export const COLORS = {
-  yellow: '#FFD21C',
-  yellowDark: '#E5BD19',
-  black: '#151515',
-  cardBg: '#FFFFFF',
-  bg: '#F5F6F8',
-  red: '#E53935',
-  green: '#16834A',
-  text: '#1A1D20',
-  muted: '#666666',
-  border: '#E5E5E5'
+  yellow: BRAND_COLORS.yellow,
+  yellowDark: BRAND_COLORS.yellowDark,
+  black: BRAND_COLORS.charcoal,
+  cardBg: LIGHT_THEME_COLORS.surface,
+  bg: LIGHT_THEME_COLORS.background,
+  red: BRAND_COLORS.red,
+  green: LIGHT_THEME_COLORS.semantic.success,
+  text: LIGHT_THEME_COLORS.textPrimary,
+  muted: LIGHT_THEME_COLORS.textSecondary,
+  border: LIGHT_THEME_COLORS.border
 };
 
+export default COLORS;

@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { loginUser, getMe } from '../api/auth';
 import { getToken, setToken, clearToken } from '../api/client';
+import { isRoleAllowedOnHost, getPortalInfoForRole } from '../utils/portalDomain';
 
 const AuthContext = createContext(null);
 
@@ -30,8 +31,8 @@ export function AuthProvider({ children }) {
 
       try {
         const userData = await getMe();
-        if (!userData || !ALLOWED_ROLES.includes(userData.role)) {
-          // Reject roles that are not authorized for administrative portals (e.g. customer, rider)
+        if (!userData || !ALLOWED_ROLES.includes(userData.role) || !isRoleAllowedOnHost(userData.role)) {
+          // Reject unauthorized roles or sessions belonging to a different production portal domain
           logout();
         } else {
           if (isMounted) {
@@ -77,7 +78,16 @@ export function AuthProvider({ children }) {
         throw new Error('Access denied: Portal access is restricted to store managers and administrators.');
       }
 
-      // Persist token and state
+      if (!isRoleAllowedOnHost(authenticatedUser.role)) {
+        const targetPortal = getPortalInfoForRole(authenticatedUser.role);
+        const err = new Error(
+          `This account belongs to the ${targetPortal?.label || 'other portal'}. Please sign in there.`
+        );
+        err.portalRedirect = targetPortal;
+        throw err;
+      }
+
+      // Persist token and state only after role and domain checks pass
       setToken(result.token);
       setTokenState(result.token);
       setUser(authenticatedUser);

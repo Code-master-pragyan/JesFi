@@ -1,6 +1,7 @@
 import React from 'react';
 import { Navigate, useLocation, Outlet } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { isRoleAllowedOnHost } from '../utils/portalDomain';
 
 /**
  * Role-Based Access Control Route Guard
@@ -24,8 +25,8 @@ export default function RoleGuard({ allowedRoles = [], children }) {
     );
   }
 
-  // If not authenticated, redirect to /login preserving intended destination
-  if (!isAuthenticated) {
+  // If not authenticated or role is not permitted on this production domain, redirect to /login
+  if (!isAuthenticated || !isRoleAllowedOnHost(role)) {
     return <Navigate to="/login" state={{ from: location }} replace />;
   }
 

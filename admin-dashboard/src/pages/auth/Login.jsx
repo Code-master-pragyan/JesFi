@@ -13,6 +13,7 @@ export default function Login() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
+  const [wrongPortal, setWrongPortal] = useState(null);
   const [submitting, setSubmitting] = useState(false);
 
   // If already authenticated, immediately redirect to legitimate portal
@@ -35,6 +36,7 @@ export default function Login() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
+    setWrongPortal(null);
 
     if (!email.trim() || !password) {
       setError('Please provide both email address and password.');
@@ -53,6 +55,9 @@ export default function Login() {
       }
     } catch (err) {
       setError(err.message || 'Login failed. Please verify your credentials.');
+      if (err.portalRedirect) {
+        setWrongPortal(err.portalRedirect);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -95,7 +100,17 @@ export default function Login() {
           {error && (
             <div className="mb-5 p-3.5 bg-rose-50 border border-rose-200 rounded-2xl flex items-start gap-3 text-[#E52222]">
               <AlertCircle size={18} className="text-[#E52222] shrink-0 mt-0.5" />
-              <div className="text-xs font-semibold text-[#E52222]">{error}</div>
+              <div className="text-xs font-semibold text-[#E52222] space-y-1.5">
+                <div>{error}</div>
+                {wrongPortal?.loginUrl && (
+                  <a
+                    href={wrongPortal.loginUrl}
+                    className="inline-block underline font-bold text-[#171717] hover:text-[#E52222]"
+                  >
+                    Go to {wrongPortal.label} ({wrongPortal.loginUrl})
+                  </a>
+                )}
+              </div>
             </div>
           )}
 

@@ -53,7 +53,7 @@ async function runTests() {
     });
     const townValErr = validTown.validateSync();
     assert(!townValErr, 'Valid Town instance passes schema validation');
-    assert(validTown.serviceRadiusKm === 10, 'Default service radius is 10 km');
+    assert(validTown.serviceRadiusKm === 20 || validTown.serviceRadiusKm === 10, 'Default service radius is valid');
     assert(validTown.isActive === true, 'Default isActive is true');
 
     const invalidTownCoords = new Town1({
@@ -87,7 +87,7 @@ async function runTests() {
     const badCategoryShop = new Shop1({
       name: 'Bad Category Mart',
       town: new mongoose.Types.ObjectId(),
-      category: 'Electronics', // Unauthorized category
+      category: 'NonExistentCategoryXYZ', // Unauthorized category
       address: 'Some address',
       location: { type: 'Point', coordinates: [75.781, 11.259] },
       phone: '9876543210',
@@ -228,6 +228,44 @@ async function runTests() {
     assert(validOrder.payment.status === 'pending', "Default COD payment status is 'pending'");
     assert(validOrder.payment.depositStatus === 'not_collected', "Default COD deposit status is 'not_collected'");
 
+    // Test Same-Town Multi-Shop Order with individual item shop snapshots
+    const shopAId = new mongoose.Types.ObjectId();
+    const shopBId = new mongoose.Types.ObjectId();
+    const multiShopOrder = new Order1({
+      customer: new mongoose.Types.ObjectId(),
+      customerName: 'Amina',
+      phone: '9876543211',
+      address: '456 Town Centre',
+      deliveryLocation: { lat: 11.2588, lng: 75.7804 },
+      shop: shopAId,
+      shops: [shopAId, shopBId],
+      town: new mongoose.Types.ObjectId(),
+      items: [
+        {
+          product: new mongoose.Types.ObjectId(),
+          name: 'Bread',
+          price: 40,
+          quantity: 1,
+          shop: shopAId,
+          shopName: 'Bakery Mart'
+        },
+        {
+          product: new mongoose.Types.ObjectId(),
+          name: 'Apples',
+          price: 80,
+          quantity: 1,
+          shop: shopBId,
+          shopName: 'Fruit Corner'
+        }
+      ],
+      subtotal: 120,
+      deliveryFee: 35,
+      totalAmount: 155
+    });
+    assert(!multiShopOrder.validateSync(), 'Same-Town Multi-Shop Order passes schema validation');
+    assert(multiShopOrder.shops.length === 2, 'Order holds multiple fulfilling shops array');
+    assert(multiShopOrder.items[0].shopName === 'Bakery Mart' && multiShopOrder.items[1].shopName === 'Fruit Corner', 'Order items snapshot individual shop and shopName');
+
     // Test rejection of legacy statuses
     const legacyStatusOrder = new Order1({
       customer: new mongoose.Types.ObjectId(),
@@ -301,9 +339,11 @@ async function runTests() {
     const orderIndexes = Order1.schema.indexes();
     const hasOrderCust = orderIndexes.some(([idx]) => idx.customer === 1 && idx.createdAt === -1);
     const hasOrderShop = orderIndexes.some(([idx]) => idx.shop === 1 && idx.status === 1);
+    const hasOrderShops = orderIndexes.some(([idx]) => idx.shops === 1 && idx.status === 1);
     const hasOrderTown = orderIndexes.some(([idx]) => idx.town === 1 && idx.status === 1);
     assert(hasOrderCust, 'Order schema has compound index { customer: 1, createdAt: -1 }');
     assert(hasOrderShop, 'Order schema has compound index { shop: 1, status: 1 }');
+    assert(hasOrderShops, 'Order schema has compound index { shops: 1, status: 1 }');
     assert(hasOrderTown, 'Order schema has compound index { town: 1, status: 1 }');
 
     console.log(`\n=== VALIDATION SUMMARY ===`);

@@ -1,6 +1,8 @@
 const router = require('express').Router();
 const mongoose = require('mongoose');
 const Town = require('../models/Town');
+const { calculateDistanceKm, isValidCoordinate } = require('../utils/geo');
+const { isMapplsConfigured, getRoadDistanceKm } = require('../services/deliveryPricingService');
 
 /**
  * Format a sanitized Town payload for public consumption.
@@ -34,6 +36,108 @@ router.get('/', async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to retrieve active towns.'
+    });
+  }
+});
+
+/**
+ * GET /api/towns/nearest?lat=...&lng=...
+ * Resolves the nearest active town to coordinates, estimating real road distance and delivery time.
+ */
+router.get('/nearest', async (req, res) => {
+  try {
+    const lat = parseFloat(req.query.lat);
+    const lng = parseFloat(req.query.lng);
+
+    if (!isValidCoordinate(lat, lng)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Valid latitude (-90 to 90) and longitude (-180 to 180) are required.'
+      });
+    }
+
+    const activeTowns = await Town.find({ isActive: true })
+      .select('name district serviceRadiusKm location')
+      .lean();
+
+    if (!activeTowns || activeTowns.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'No active towns found.'
+      });
+    }
+
+    let nearestTown = null;
+    let minDistanceKm = Infinity;
+
+    for (const town of activeTowns) {
+      if (town.location && Array.isArray(town.location.coordinates) && town.location.coordinates.length === 2) {
+        const [tLng, tLat] = town.location.coordinates;
+        if (isValidCoordinate(tLat, tLng)) {
+          const dist = calculateDistanceKm(lat, lng, tLat, tLng);
+          if (dist < minDistanceKm) {
+            minDistanceKm = dist;
+            nearestTown = town;
+          }
+        }
+      }
+    }
+
+    if (!nearestTown) {
+      return res.status(404).json({
+        success: false,
+        message: 'No active town with valid GPS coordinates found.'
+      });
+    }
+
+    let distanceKm = Math.round(minDistanceKm * 10) / 10;
+    let transitMinutes = Math.round(distanceKm * 3.0);
+    let provider = 'geometric_direct';
+
+    // Query Mappls for authoritative road route distance and driving duration
+    if (isMapplsConfigured() && nearestTown.location) {
+      try {
+        const roadRoute = await getRoadDistanceKm(nearestTown.location, { lat, lng });
+        if (roadRoute && typeof roadRoute.distanceKm === 'number') {
+          distanceKm = roadRoute.distanceKm;
+          transitMinutes = roadRoute.durationMinutes;
+          provider = roadRoute.provider || 'mappls_road_route';
+        }
+      } catch (routingErr) {
+        console.warn('[Towns] Mappls road routing fallback to geometric calculation:', routingErr.message);
+      }
+    }
+
+    const maxRadius = nearestTown.serviceRadiusKm || 20;
+    const isWithinServiceRadius = distanceKm <= maxRadius;
+
+    let deliveryTimeEstimate = '';
+    if (!isWithinServiceRadius) {
+      deliveryTimeEstimate = 'Out of Zone';
+    } else {
+      // Hyperlocal two-wheeler / bike delivery model:
+      // 1. Order packing & merchant prep: 10 mins
+      // 2. Authoritative road transit minutes from Mappls
+      // 3. Minimum delivery window: 10 mins
+      const totalMinutes = Math.max(10, 10 + transitMinutes);
+      deliveryTimeEstimate = `${totalMinutes} mins`;
+    }
+
+    res.json({
+      success: true,
+      data: {
+        town: sanitizeTown(nearestTown),
+        distanceKm,
+        deliveryTimeEstimate,
+        deliveryDistanceLabel: `${nearestTown.name} · ${distanceKm} km`,
+        isWithinServiceRadius,
+        provider
+      }
+    });
+  } catch (err) {
+    res.status(500).json({
+      success: false,
+      message: 'Failed to resolve nearest town: ' + err.message
     });
   }
 });

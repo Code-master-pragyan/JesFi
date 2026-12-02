@@ -18,16 +18,16 @@ async function seedDatabase() {
     console.log('MongoDB connected successfully.\n');
   }
 
-  const district = process.env.DISTRICT_NAME || 'Kozhikode';
+  const district = process.env.DISTRICT_NAME || 'Darrang';
   const defaultPasswordHash = await bcrypt.hash('JesFiSeedPass_123!', 12);
 
-  // 1. SEED DISTRICT TOWNS (4 Launch Towns)
-  console.log('1. Seeding District Towns (4 Hubs)...');
+  // 1. SEED DISTRICT TOWNS (4 Launch Towns in Darrang District, Assam)
+  console.log('1. Seeding District Towns (4 Hubs in Darrang District, Assam)...');
   const townsData = [
-    { name: 'Central Town', district, location: { type: 'Point', coordinates: [75.7804, 11.2588] }, serviceRadiusKm: 10 },
-    { name: 'North Town', district, location: { type: 'Point', coordinates: [75.7500, 11.3500] }, serviceRadiusKm: 10 },
-    { name: 'South Town', district, location: { type: 'Point', coordinates: [75.8200, 11.1500] }, serviceRadiusKm: 12 },
-    { name: 'East Town', district, location: { type: 'Point', coordinates: [75.8900, 11.2800] }, serviceRadiusKm: 10 }
+    { name: 'Central Town', district, location: { type: 'Point', coordinates: [92.0354, 26.4385] }, serviceRadiusKm: 15 },
+    { name: 'North Town', district, location: { type: 'Point', coordinates: [92.1386, 26.5186] }, serviceRadiusKm: 12 },
+    { name: 'South Town', district, location: { type: 'Point', coordinates: [91.8906, 26.4342] }, serviceRadiusKm: 12 },
+    { name: 'East Town', district, location: { type: 'Point', coordinates: [92.2156, 26.5367] }, serviceRadiusKm: 12 }
   ];
 
   const townsMap = {};
@@ -71,7 +71,7 @@ async function seedDatabase() {
       townName: 'Central Town',
       category: 'Grocery',
       address: 'Shop 12, Commercial Complex, Central Town',
-      location: { type: 'Point', coordinates: [75.7810, 11.2590] },
+      location: { type: 'Point', coordinates: [92.0360, 26.4390] },
       phone: '+919876540001',
       commissionRate: 10,
       managerEmail: 'manager.central.grocery@jesfi.local',
@@ -82,7 +82,7 @@ async function seedDatabase() {
       townName: 'Central Town',
       category: 'Bakery',
       address: 'Shop 4, High Street, Central Town',
-      location: { type: 'Point', coordinates: [75.7825, 11.2580] },
+      location: { type: 'Point', coordinates: [92.0345, 26.4380] },
       phone: '+919876540002',
       commissionRate: 12,
       managerEmail: 'manager.central.bakery@jesfi.local',
@@ -93,7 +93,7 @@ async function seedDatabase() {
       townName: 'North Town',
       category: 'Dairy',
       address: 'Near Clock Tower, North Town',
-      location: { type: 'Point', coordinates: [75.7510, 11.3510] },
+      location: { type: 'Point', coordinates: [92.1390, 26.5190] },
       phone: '+919876540003',
       commissionRate: 8,
       managerEmail: 'manager.north.dairy@jesfi.local',
@@ -104,7 +104,7 @@ async function seedDatabase() {
       townName: 'South Town',
       category: 'Fruits & Vegetables',
       address: 'Market Yard, South Town',
-      location: { type: 'Point', coordinates: [75.8210, 11.1510] },
+      location: { type: 'Point', coordinates: [91.8910, 26.4350] },
       phone: '+919876540004',
       commissionRate: 10,
       managerEmail: 'manager.south.greens@jesfi.local',
@@ -115,7 +115,7 @@ async function seedDatabase() {
       townName: 'East Town',
       category: 'Daily Essentials',
       address: 'Bazaar Road, East Town',
-      location: { type: 'Point', coordinates: [75.8910, 11.2810] },
+      location: { type: 'Point', coordinates: [92.2160, 26.5370] },
       phone: '+919876540005',
       commissionRate: 10,
       managerEmail: 'manager.east.essentials@jesfi.local',

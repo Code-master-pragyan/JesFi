@@ -8,14 +8,27 @@
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
     "seed": "node src/seed.js",
+    "create:super-admin": "node scripts/create-super-admin.js",
     "test:models": "node test-models.js",
     "test:auth": "node test-auth.js",
     "test:uploads": "node test-uploads.js",
     "test:discovery": "node test-discovery.js",
     "test:orders": "node test-orders.js",
+    "test:notifications": "node test-notifications.js",
+    "test:customer-integration": "node test-customer-integration.js",
+    "test:wishlist": "node test-wishlist.js",
     "test:socket": "node test-socket.js",
     "test:admin": "node test-admin.js",
-    "check": "node check-local.js"
+    "test:pricing": "node test-pricing-policy.js",
+    "test:mappls": "node test-mappls-routing-tracking.js",
+    "test:routing-diag": "node test-mappls-routing-diagnostic.js",
+    "test:lifecycle": "node test-order-lifecycle-remediation.js",
+    "test:sync": "node test-customer-shop-sync.js",
+    "test:connectivity": "node test-local-connectivity.js",
+    "check": "node check-local.js",
+    "network:info": "node -e \"require('./src/utils/networkDiscovery').printNetworkBanner(process.env.PORT || 5000)\"",
+    "network:setup": "powershell -ExecutionPolicy Bypass -File scripts/setup-dev-network.ps1",
+    "network:clean": "powershell -ExecutionPolicy Bypass -File scripts/cleanup-dev-network.ps1"
   },
   "engines": {
     "node": ">=20"

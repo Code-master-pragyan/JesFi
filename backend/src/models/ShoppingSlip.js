@@ -11,6 +11,28 @@ const quotationItemSchema = new mongoose.Schema({
     required: [true, 'Item name is required'], 
     trim: true 
   },
+  retailPrice: { 
+    type: Number, 
+    min: [0, 'Retail price cannot be negative'] 
+  },
+  wholesalePrice: { 
+    type: Number, 
+    min: [0, 'Wholesale price cannot be negative'] 
+  },
+  wholesaleTotal: { 
+    type: Number, 
+    default: 0, 
+    min: [0, 'Wholesale line total cannot be negative'] 
+  },
+  retailTotal: { 
+    type: Number, 
+    default: 0, 
+    min: [0, 'Retail line total cannot be negative'] 
+  },
+  lineMargin: { 
+    type: Number, 
+    default: 0 
+  },
   price: { 
     type: Number, 
     required: [true, 'Quoted price is required'], 
@@ -94,6 +116,16 @@ const shoppingSlipSchema = new mongoose.Schema({
     type: Number, 
     default: 0, 
     min: [0, 'Subtotal cannot be negative'] 
+  },
+  deliveryDistanceKm: {
+    type: Number,
+    default: 0,
+    min: [0, 'Delivery distance cannot be negative']
+  },
+  deliveryRatePerKm: {
+    type: Number,
+    default: 8,
+    min: [0, 'Delivery rate cannot be negative']
   },
   deliveryFee: { 
     type: Number, 

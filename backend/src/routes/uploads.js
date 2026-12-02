@@ -2,6 +2,7 @@ const router = require('express').Router();
 const { auth, allow } = require('../middleware');
 const { singleImage } = require('../middleware/upload');
 const { uploadImageBuffer, isConfigured } = require('../services/cloudinary');
+const Shop = require('../models/Shop');
 
 /**
  * Guard to verify Cloudinary is configured before attempting upload
@@ -75,18 +76,39 @@ router.post(
       let targetShopId = null;
 
       if (req.user.role === 'shop_manager') {
-        if (!req.user.shop) {
+        const managerShopId = (req.user.shop?._id || req.user.shop)?.toString();
+        const managerTownId = (req.user.town?._id || req.user.town)?.toString();
+
+        if (!managerShopId && !managerTownId) {
           return res.status(403).json({
-            message: 'Shop Manager is not assigned to a merchant shop.'
+            message: 'Shop Manager is not assigned to a merchant shop or town location.'
           });
         }
-        targetShopId = req.user.shop._id ? req.user.shop._id.toString() : req.user.shop.toString();
 
-        // If client attempted to specify a different shop in body, reject tampering
-        if (req.body.shopId && req.body.shopId.toString() !== targetShopId) {
-          return res.status(403).json({
-            message: 'Forbidden: Shop Managers can only upload media for their assigned shop.'
-          });
+        if (managerShopId) {
+          targetShopId = managerShopId;
+          // If manager is explicitly bound to a specific shop, verify that body.shopId matches
+          if (req.body.shopId && req.body.shopId.toString() !== targetShopId) {
+            return res.status(403).json({
+              message: 'Forbidden: Shop Managers can only upload media for their assigned shop.'
+            });
+          }
+        } else if (managerTownId) {
+          // Town Location Manager managing multiple shops within their town
+          if (req.body.shopId) {
+            const requestedShopId = req.body.shopId.toString();
+            const shopDoc = await Shop.findOne({ _id: requestedShopId, town: managerTownId });
+            if (!shopDoc) {
+              return res.status(403).json({
+                message: 'Forbidden: Shop Managers can only upload media for shops within their assigned town.'
+              });
+            }
+            targetShopId = shopDoc._id.toString();
+          } else {
+            const defaultShop = await Shop.findOne({ town: managerTownId, isActive: true }) ||
+                                await Shop.findOne({ town: managerTownId });
+            targetShopId = defaultShop ? defaultShop._id.toString() : null;
+          }
         }
       } else if (req.user.role === 'super_admin') {
         // Super admin may optionally supply a target shop or leave unassigned

@@ -97,9 +97,81 @@ function singleImage(fieldName = 'image') {
   };
 }
 
+const MAX_AUDIO_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
+const ALLOWED_AUDIO_EXTENSIONS = ['.mp3', '.mpeg', '.wav', '.m4a', '.aac', '.ogg', '.webm', '.flac', '.mp4'];
+const ALLOWED_AUDIO_MIME_TYPES = [
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/wave',
+  'audio/m4a',
+  'audio/x-m4a',
+  'audio/mp4',
+  'audio/aac',
+  'audio/ogg',
+  'audio/webm',
+  'audio/flac',
+  'audio/x-mpeg',
+  'audio/mp4a-latm',
+  'video/mp4',
+  'video/webm',
+  'application/octet-stream' // Browsers sometimes classify MPEG audio as octet-stream
+];
+
+const audioMulterInstance = multer({
+  storage,
+  limits: {
+    fileSize: MAX_AUDIO_FILE_SIZE_BYTES,
+    files: 1
+  },
+  fileFilter: (req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    const isAllowedExt = ALLOWED_AUDIO_EXTENSIONS.includes(ext);
+    const isAllowedMime = ALLOWED_AUDIO_MIME_TYPES.includes(file.mimetype) || (file.mimetype && file.mimetype.startsWith('audio/'));
+    if (!isAllowedExt && !isAllowedMime) {
+      const err = new Error('Unsupported audio format. Allowed formats: MP3, MPEG, WAV, M4A, AAC, OGG, WEBM.');
+      err.code = 'INVALID_AUDIO_FORMAT';
+      return cb(err, false);
+    }
+    cb(null, true);
+  }
+});
+
+function singleAudio(fieldName = 'audio') {
+  const uploadHandler = audioMulterInstance.single(fieldName);
+
+  return (req, res, next) => {
+    uploadHandler(req, res, (err) => {
+      if (err) {
+        if (err.code === 'LIMIT_FILE_SIZE') {
+          return res.status(400).json({
+            message: `Audio file exceeds maximum allowed size of ${MAX_AUDIO_FILE_SIZE_BYTES / (1024 * 1024)}MB.`
+          });
+        }
+        if (err.code === 'INVALID_AUDIO_FORMAT') {
+          return res.status(400).json({ message: err.message });
+        }
+        return res.status(400).json({ message: 'Error processing audio upload: ' + err.message });
+      }
+
+      if (!req.file) {
+        return res.status(400).json({
+          message: `No audio file provided. Please attach a file under field '${fieldName}'.`
+        });
+      }
+
+      next();
+    });
+  };
+}
+
 module.exports = {
   singleImage,
+  singleAudio,
   validateImageBuffer,
   MAX_FILE_SIZE_BYTES,
-  ALLOWED_MIME_TYPES
+  MAX_AUDIO_FILE_SIZE_BYTES,
+  ALLOWED_MIME_TYPES,
+  ALLOWED_AUDIO_EXTENSIONS
 };

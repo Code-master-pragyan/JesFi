@@ -34,14 +34,37 @@ const productSchema = new mongoose.Schema({
     default: '1 unit', 
     trim: true 
   },
+  retailPrice: { 
+    type: Number, 
+    default: function() { return this.price; },
+    required: [function() { return this.price === undefined && this.retailPrice === undefined; }, 'Retail selling price is required'], 
+    min: [0, 'Retail price cannot be negative'],
+    validate: {
+      validator: function(v) {
+        const wholesale = this.wholesalePrice !== undefined ? this.wholesalePrice : this.costPrice;
+        if (wholesale !== undefined && v !== undefined) {
+          return Number(v) >= Number(wholesale);
+        }
+        return true;
+      },
+      message: 'Retail price cannot be less than wholesale price.'
+    }
+  },
+  wholesalePrice: { 
+    type: Number, 
+    default: function() { return this.costPrice !== undefined ? this.costPrice : 0; },
+    required: [function() { return this.costPrice === undefined && this.wholesalePrice === undefined; }, 'Wholesale price is required'], 
+    min: [0, 'Wholesale price cannot be negative'] 
+  },
   price: { 
     type: Number, 
-    required: [true, 'Retail selling price is required'], 
+    default: function() { return this.retailPrice; },
+    required: [function() { return this.price === undefined && this.retailPrice === undefined; }, 'Retail selling price is required'], 
     min: [0, 'Price cannot be negative'] 
   },
   costPrice: { 
     type: Number, 
-    default: 0, 
+    default: function() { return this.wholesalePrice !== undefined ? this.wholesalePrice : 0; }, 
     min: [0, 'Cost price cannot be negative'] 
   },
   originalPrice: { 
@@ -64,6 +87,40 @@ const productSchema = new mongoose.Schema({
     index: true 
   }
 }, { timestamps: true });
+
+productSchema.pre('validate', function() {
+  // Synchronize retailPrice and price
+  if (this.retailPrice === undefined && this.price !== undefined) {
+    this.retailPrice = this.price;
+  }
+  if (this.price === undefined && this.retailPrice !== undefined) {
+    this.price = this.retailPrice;
+  }
+
+  // Synchronize wholesalePrice and costPrice
+  if (this.wholesalePrice === undefined && this.costPrice !== undefined) {
+    this.wholesalePrice = this.costPrice;
+  }
+  if (this.costPrice === undefined && this.wholesalePrice !== undefined) {
+    this.costPrice = this.wholesalePrice;
+  }
+
+  // Official Business Rule: Retail price must be greater than or equal to wholesale price
+  if (this.retailPrice !== undefined && this.wholesalePrice !== undefined) {
+    if (Number(this.retailPrice) < Number(this.wholesalePrice)) {
+      this.invalidate('retailPrice', 'Retail price cannot be less than wholesale price.');
+    }
+  }
+});
+
+productSchema.virtual('productMargin').get(function() {
+  const retail = this.retailPrice !== undefined ? this.retailPrice : this.price;
+  const wholesale = this.wholesalePrice !== undefined ? this.wholesalePrice : this.costPrice;
+  if (typeof retail === 'number' && typeof wholesale === 'number') {
+    return Math.round((retail - wholesale) * 100) / 100;
+  }
+  return 0;
+});
 
 productSchema.index({ name: 'text', description: 'text' });
 productSchema.index({ shop: 1, isAvailable: 1, stock: 1 });

@@ -1,7 +1,9 @@
 const { getIO } = require('../socket');
+const notificationService = require('./notificationService');
 
 /**
  * Safely executes a callback with the active Socket.IO server instance.
+
  * Does not throw if socket server is not yet initialized (e.g. during standalone unit tests).
  */
 function withIO(fn) {
@@ -19,6 +21,8 @@ function withIO(fn) {
  */
 function sanitizeOrderEventPayload(order) {
   const o = order.toObject ? order.toObject() : order;
+  const rawShops = Array.isArray(o.shops) && o.shops.length > 0 ? o.shops : (o.shop ? [o.shop] : []);
+  const shopIds = rawShops.map(s => (s?._id ? s._id.toString() : s?.toString())).filter(Boolean);
   return {
     orderId: (o._id || o.id).toString(),
     status: o.status,
@@ -27,7 +31,16 @@ function sanitizeOrderEventPayload(order) {
     deliveryFee: o.deliveryFee,
     totalAmount: o.totalAmount,
     shopId: o.shop?._id ? o.shop._id.toString() : o.shop?.toString(),
+    shopIds,
     townId: o.town?._id ? o.town._id.toString() : o.town?.toString(),
+    items: Array.isArray(o.items) ? o.items.map(it => ({
+      product: (it.product?._id || it.product || '').toString(),
+      name: it.name,
+      price: it.price,
+      quantity: it.quantity,
+      shop: (it.shop?._id || it.shop || '').toString(),
+      shopName: it.shopName || ''
+    })) : [],
     estimatedDeliveryMinutes: o.estimatedDeliveryMinutes || null,
     estimatedDeliveryAt: o.estimatedDeliveryAt || null,
     rider: o.rider && typeof o.rider === 'object'
@@ -51,13 +64,35 @@ function sanitizeOrderEventPayload(order) {
  * Targets: shop:{shopId} and town:{townId}
  */
 function emitOrderCreated(order) {
+  const customerId = order.customer?._id || order.customer;
+  const orderId = (order._id || order.id).toString();
+
+  // Create persistent customer notification (idempotent)
+  if (customerId) {
+    notificationService.createNotification({
+      recipient: customerId,
+      type: 'order',
+      event: 'order_placed',
+      title: 'Order Placed Successfully',
+      message: `Your order #${orderId.slice(-6)} has been placed and is pending store confirmation.`,
+      data: { orderId, type: 'order' },
+      eventId: `order_${orderId}_placed`
+    }).catch(err => console.warn('[orderEvents] Failed to create order_placed notification:', err.message));
+  }
+
   withIO(io => {
     const payload = sanitizeOrderEventPayload(order);
-    const shopRoom = `shop:${payload.shopId}`;
     const townRoom = `town:${payload.townId}`;
 
-    io.to(shopRoom).emit('order:created', payload);
-    io.to(shopRoom).emit('shop:new_order', payload);
+    // Broadcast to each fulfilling shop room
+    const targetShopIds = Array.isArray(payload.shopIds) && payload.shopIds.length > 0 ? payload.shopIds : (payload.shopId ? [payload.shopId] : []);
+    targetShopIds.forEach(sId => {
+      const sRoom = `shop:${sId}`;
+      io.to(sRoom).emit('order:created', payload);
+      io.to(sRoom).emit('shop:new_order', payload);
+    });
+
+    // Broadcast to the town manager room
     io.to(townRoom).emit('order:created', payload);
   });
 }
@@ -67,10 +102,26 @@ function emitOrderCreated(order) {
  * Targets: order:{orderId}, user:{customerId}, and town:{townId}
  */
 function emitOrderConfirmed(order) {
+  const customerId = order.customer?._id || order.customer;
+  const orderId = (order._id || order.id).toString();
+
+  // Create persistent customer notification (idempotent)
+  if (customerId) {
+    notificationService.createNotification({
+      recipient: customerId,
+      type: 'order',
+      event: 'order_confirmed',
+      title: 'Order Confirmed by Store',
+      message: `Great news! Store has confirmed your order #${orderId.slice(-6)}.`,
+      data: { orderId, type: 'order' },
+      eventId: `order_${orderId}_confirmed`
+    }).catch(err => console.warn('[orderEvents] Failed to create order_confirmed notification:', err.message));
+  }
+
   withIO(io => {
     const payload = sanitizeOrderEventPayload(order);
     const orderRoom = `order:${payload.orderId}`;
-    const userRoom = `user:${order.customer?._id || order.customer}`;
+    const userRoom = `user:${customerId}`;
     const townRoom = `town:${payload.townId}`;
 
     io.to(orderRoom).emit('order:confirmed', payload);
@@ -84,6 +135,22 @@ function emitOrderConfirmed(order) {
  * Targets: order:{orderId} and town:{townId}
  */
 function emitOrderPreparing(order) {
+  const customerId = order.customer?._id || order.customer;
+  const orderId = (order._id || order.id).toString();
+
+  // Create persistent customer notification (idempotent)
+  if (customerId) {
+    notificationService.createNotification({
+      recipient: customerId,
+      type: 'order',
+      event: 'order_preparing',
+      title: 'Order Being Prepared',
+      message: `The store is carefully packing your items for order #${orderId.slice(-6)}.`,
+      data: { orderId, type: 'order' },
+      eventId: `order_${orderId}_preparing`
+    }).catch(err => console.warn('[orderEvents] Failed to create order_preparing notification:', err.message));
+  }
+
   withIO(io => {
     const payload = sanitizeOrderEventPayload(order);
     const orderRoom = `order:${payload.orderId}`;
@@ -96,9 +163,39 @@ function emitOrderPreparing(order) {
 
 /**
  * Emitted when a store manager commits estimated delivery time and marks order ready for pickup.
- * Targets: order:{orderId} and town:{townId}
+ * Targets: order:{orderId}, town:{townId}, and user:{riderId} if a delivery partner is assigned.
  */
 function emitOrderReady(order) {
+  const customerId = order.customer?._id || order.customer;
+  const orderId = (order._id || order.id).toString();
+
+  // Create persistent customer notification (idempotent)
+  if (customerId) {
+    notificationService.createNotification({
+      recipient: customerId,
+      type: 'order',
+      event: 'order_ready',
+      title: 'Order Ready for Pickup',
+      message: `Order #${orderId.slice(-6)} is packed and waiting for delivery partner pickup.`,
+      data: { orderId, type: 'order' },
+      eventId: `order_${orderId}_ready`
+    }).catch(err => console.warn('[orderEvents] Failed to create order_ready notification:', err.message));
+  }
+
+  // ISS-04: If rider is assigned, create persistent rider notification
+  const riderId = order.rider?._id || order.rider;
+  if (riderId && mongoose.Types.ObjectId.isValid(riderId)) {
+    notificationService.createNotification({
+      recipient: riderId,
+      type: 'delivery',
+      event: 'order_ready',
+      title: 'Order Ready for Pickup',
+      message: `Order #${orderId.slice(-6)} is packed and ready for pickup at the store.`,
+      data: { orderId, type: 'delivery' },
+      eventId: `order_${orderId}_rider_ready`
+    }).catch(err => console.warn('[orderEvents] Failed to create rider ready notification:', err.message));
+  }
+
   withIO(io => {
     const payload = sanitizeOrderEventPayload(order);
     const orderRoom = `order:${payload.orderId}`;
@@ -106,6 +203,12 @@ function emitOrderReady(order) {
 
     io.to(orderRoom).emit('order:ready_for_pickup', payload);
     io.to(townRoom).emit('order:ready_for_pickup', payload);
+
+    // ISS-04: If rider is assigned, emit directly to rider's personal room
+    if (riderId && mongoose.Types.ObjectId.isValid(riderId)) {
+      const riderRoom = `user:${riderId.toString()}`;
+      io.to(riderRoom).emit('order:ready_for_pickup', payload);
+    }
   });
 }
 
@@ -114,6 +217,23 @@ function emitOrderReady(order) {
  * Targets: order:{orderId}, user:{riderId}, and town:{townId}
  */
 function emitOrderRiderAssigned(order, rider) {
+  const customerId = order.customer?._id || order.customer;
+  const orderId = (order._id || order.id).toString();
+  const riderName = rider?.name || 'A delivery partner';
+
+  // Create persistent customer delivery notification (idempotent)
+  if (customerId) {
+    notificationService.createNotification({
+      recipient: customerId,
+      type: 'delivery',
+      event: 'rider_assigned',
+      title: 'Delivery Partner Assigned',
+      message: `${riderName} has been assigned to deliver your order #${orderId.slice(-6)}.`,
+      data: { orderId, type: 'delivery' },
+      eventId: `order_${orderId}_rider_assigned`
+    }).catch(err => console.warn('[orderEvents] Failed to create rider_assigned notification:', err.message));
+  }
+
   withIO(io => {
     const payload = sanitizeOrderEventPayload(order);
     if (rider) {
@@ -136,9 +256,25 @@ function emitOrderRiderAssigned(order, rider) {
 
 /**
  * Emitted when a rider confirms pickup at the store (ready_for_pickup -> out_for_delivery).
- * Targets: order:{orderId}, shop:{shopId}, and town:{townId}
+ * Targets: order:{orderId}, shop:{shopId}, user:{customerId}, and town:{townId}
  */
 function emitOrderPickedUp(order) {
+  const customerId = order.customer?._id || order.customer;
+  const orderId = (order._id || order.id).toString();
+
+  // Create persistent customer delivery notification (idempotent)
+  if (customerId) {
+    notificationService.createNotification({
+      recipient: customerId,
+      type: 'delivery',
+      event: 'order_out_for_delivery',
+      title: 'Out for Delivery!',
+      message: `Your order #${orderId.slice(-6)} is on its way with our delivery partner!`,
+      data: { orderId, type: 'delivery' },
+      eventId: `order_${orderId}_out_for_delivery`
+    }).catch(err => console.warn('[orderEvents] Failed to create out_for_delivery notification:', err.message));
+  }
+
   withIO(io => {
     const payload = sanitizeOrderEventPayload(order);
     const orderRoom = `order:${payload.orderId}`;
@@ -148,14 +284,34 @@ function emitOrderPickedUp(order) {
     io.to(orderRoom).emit('order:out_for_delivery', payload);
     io.to(shopRoom).emit('order:out_for_delivery', payload);
     io.to(townRoom).emit('order:out_for_delivery', payload);
+
+    if (customerId) {
+      io.to(`user:${customerId.toString()}`).emit('order:out_for_delivery', payload);
+    }
   });
 }
 
 /**
  * Emitted when a rider completes delivery.
- * Targets: order:{orderId}, shop:{shopId}, and town:{townId}
+ * Targets: order:{orderId}, shop:{shopId}, user:{customerId}, and town:{townId}
  */
 function emitOrderDelivered(order) {
+  const customerId = order.customer?._id || order.customer;
+  const orderId = (order._id || order.id).toString();
+
+  // Create persistent customer notification (idempotent)
+  if (customerId) {
+    notificationService.createNotification({
+      recipient: customerId,
+      type: 'order',
+      event: 'order_delivered',
+      title: 'Order Delivered',
+      message: `Your order #${orderId.slice(-6)} has been delivered. Thank you for shopping with JesFi!`,
+      data: { orderId, type: 'order' },
+      eventId: `order_${orderId}_delivered`
+    }).catch(err => console.warn('[orderEvents] Failed to create order_delivered notification:', err.message));
+  }
+
   withIO(io => {
     const payload = sanitizeOrderEventPayload(order);
     const orderRoom = `order:${payload.orderId}`;
@@ -165,14 +321,49 @@ function emitOrderDelivered(order) {
     io.to(orderRoom).emit('order:delivered', payload);
     io.to(shopRoom).emit('order:delivered', payload);
     io.to(townRoom).emit('order:delivered', payload);
+
+    if (customerId) {
+      io.to(`user:${customerId.toString()}`).emit('order:delivered', payload);
+    }
   });
 }
 
 /**
  * Emitted when an order is cancelled.
- * Targets: order:{orderId}, shop:{shopId}, and town:{townId}
+ * Targets: order:{orderId}, shop:{shopId}, town:{townId}, user:{customerId}, and user:{riderId} (if assigned)
  */
 function emitOrderCancelled(order) {
+  const customerId = order.customer?._id || order.customer;
+  const riderId = order.rider?._id || order.rider;
+  const orderId = (order._id || order.id).toString();
+  const reason = order.cancellationReason ? `Reason: ${order.cancellationReason}` : '';
+
+  // Create persistent customer notification (idempotent)
+  if (customerId) {
+    notificationService.createNotification({
+      recipient: customerId,
+      type: 'order',
+      event: 'order_cancelled',
+      title: 'Order Cancelled',
+      message: `Your order #${orderId.slice(-6)} has been cancelled. ${reason}`.trim(),
+      data: { orderId, type: 'order' },
+      eventId: `order_${orderId}_cancelled`
+    }).catch(err => console.warn('[orderEvents] Failed to create order_cancelled notification:', err.message));
+  }
+
+  // Create persistent rider delivery notification if delivery partner was assigned
+  if (riderId) {
+    notificationService.createNotification({
+      recipient: riderId,
+      type: 'delivery',
+      event: 'order_cancelled',
+      title: 'Delivery Cancelled',
+      message: `Order #${orderId.slice(-6)} was cancelled by the store/customer. ${reason}`.trim(),
+      data: { orderId, type: 'delivery' },
+      eventId: `order_${orderId}_rider_cancelled`
+    }).catch(err => console.warn('[orderEvents] Failed to create rider order_cancelled notification:', err.message));
+  }
+
   withIO(io => {
     const payload = sanitizeOrderEventPayload(order);
     payload.cancellationReason = order.cancellationReason || 'Cancelled';
@@ -183,23 +374,37 @@ function emitOrderCancelled(order) {
     io.to(orderRoom).emit('order:cancelled', payload);
     io.to(shopRoom).emit('order:cancelled', payload);
     io.to(townRoom).emit('order:cancelled', payload);
+
+    if (customerId) {
+      io.to(`user:${customerId.toString()}`).emit('order:cancelled', payload);
+    }
+    if (riderId) {
+      io.to(`user:${riderId.toString()}`).emit('order:cancelled', payload);
+    }
   });
 }
 
 /**
  * Emitted when live rider coordinates are updated.
- * Targets: order:{orderId}
+ * Targets: order:{orderId} and user:{customerId}
  */
-function emitRiderLocationUpdated(orderId, location) {
+function emitRiderLocationUpdated(orderId, location, customerId) {
   withIO(io => {
-    io.to(`order:${orderId}`).emit('rider:location_updated', {
+    const payload = {
       orderId: orderId.toString(),
       location: {
         lat: location.lat,
-        lng: location.lng
+        lng: location.lng,
+        heading: location.heading !== undefined ? location.heading : null,
+        speed: location.speed !== undefined ? location.speed : null
       },
       updatedAt: location.updatedAt || new Date()
-    });
+    };
+    io.to(`order:${orderId}`).emit('rider:location_updated', payload);
+    if (customerId) {
+      const cId = customerId._id ? customerId._id.toString() : customerId.toString();
+      io.to(`user:${cId}`).emit('rider:location_updated', payload);
+    }
   });
 }
 
@@ -209,6 +414,7 @@ module.exports = {
   emitOrderConfirmed,
   emitOrderPreparing,
   emitOrderReady,
+  emitOrderReadyForPickup: emitOrderReady,
   emitOrderRiderAssigned,
   emitOrderPickedUp,
   emitOrderDelivered,

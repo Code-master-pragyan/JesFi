@@ -10,7 +10,7 @@ const townSchema = new mongoose.Schema({
   district: { 
     type: String, 
     required: [true, 'District is required'], 
-    default: 'Kozhikode', 
+    default: 'Darrang', 
     trim: true 
   },
   location: {
@@ -36,8 +36,16 @@ const townSchema = new mongoose.Schema({
   serviceRadiusKm: { 
     type: Number, 
     required: true, 
-    default: 10, 
-    min: [1, 'Service radius must be at least 1 km'] 
+    default: 20, 
+    min: [1, 'Service radius must be at least 1 km'],
+    max: [20, 'Maximum service radius is 20 km']
+  },
+  manager: { 
+    type: mongoose.Schema.Types.ObjectId, 
+    ref: 'User', 
+    default: null,
+    unique: true,
+    sparse: true 
   },
   isActive: { 
     type: Boolean, 

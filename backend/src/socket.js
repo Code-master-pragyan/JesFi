@@ -4,6 +4,8 @@ const mongoose = require('mongoose');
 const User = require('./models/User');
 const Order = require('./models/Order');
 
+const { createCorsOriginValidator } = require('./utils/corsConfig');
+
 let ioInstance = null;
 
 /**
@@ -11,7 +13,7 @@ let ioInstance = null;
  * and live delivery tracking.
  *
  * @param {import('http').Server} httpServer
- * @param {string} origin
+ * @param {string[] | string} origin
  * @returns {Server}
  */
 function init(httpServer, origin = '*') {
@@ -19,7 +21,8 @@ function init(httpServer, origin = '*') {
 
   ioInstance = new Server(httpServer, {
     cors: {
-      origin: origin === '*' ? '*' : origin,
+      origin: createCorsOriginValidator(origin),
+      credentials: true,
       methods: ['GET', 'POST']
     }
   });
@@ -91,6 +94,12 @@ function init(httpServer, origin = '*') {
       socket.join(`shop:${shopId}`);
     }
 
+    // If Location / Town Manager with assigned town, join town room for town-wide notifications
+    if (user.role === 'shop_manager' && user.town) {
+      const townId = (user.town._id || user.town).toString();
+      socket.join(`town:${townId}`);
+    }
+
     // -------------------------------------------------------------------------
     // Order Room Joining (order:join)
     // -------------------------------------------------------------------------
@@ -116,7 +125,10 @@ function init(httpServer, origin = '*') {
           authorized = order.customer.equals(user._id);
         } else if (user.role === 'shop_manager') {
           const mgrShopId = user.shop?._id || user.shop;
-          authorized = mgrShopId && order.shop.equals(mgrShopId);
+          const mgrTownId = user.town?._id || user.town;
+          const isShopMatch = mgrShopId && order.shop && order.shop.equals(mgrShopId);
+          const isTownMatch = mgrTownId && order.town && order.town.equals(mgrTownId);
+          authorized = Boolean(isShopMatch || isTownMatch);
         } else if (user.role === 'rider') {
           authorized = order.rider && order.rider.equals(user._id);
         }
@@ -147,7 +159,10 @@ function init(httpServer, origin = '*') {
       if (!order) return;
 
       const permitted = (user.role === 'super_admin') ||
-        (user.role === 'shop_manager' && user.shop && order.shop.equals(user.shop._id || user.shop)) ||
+        (user.role === 'shop_manager' && (
+          (user.shop && order.shop && order.shop.equals(user.shop._id || user.shop)) ||
+          (user.town && order.town && order.town.equals(user.town._id || user.town))
+        )) ||
         (user.role === 'customer' && order.customer.equals(user._id)) ||
         (user.role === 'rider' && order.rider && order.rider.equals(user._id));
 
@@ -208,7 +223,7 @@ function init(httpServer, origin = '*') {
     });
 
     // -------------------------------------------------------------------------
-    // Town Operational Room Joining (town:join - Super Admin only)
+    // Town Operational & Discovery Room Joining (town:join - Super Admin & Customer)
     // -------------------------------------------------------------------------
     socket.on('town:join', async (data, ack) => {
       try {
@@ -218,9 +233,9 @@ function init(httpServer, origin = '*') {
           return;
         }
 
-        if (user.role !== 'super_admin') {
+        if (user.role !== 'super_admin' && user.role !== 'customer') {
           if (typeof ack === 'function') {
-            ack({ success: false, message: 'Unauthorized: Town operational rooms are restricted to Super Admins.' });
+            ack({ success: false, message: 'Unauthorized: Town rooms are restricted to Super Admins and Customers.' });
           }
           return;
         }
@@ -237,6 +252,17 @@ function init(httpServer, origin = '*') {
     });
 
     // -------------------------------------------------------------------------
+    // Town Room Leaving (town:leave)
+    // -------------------------------------------------------------------------
+    socket.on('town:leave', (data, ack) => {
+      const townId = data?.townId;
+      if (townId) {
+        socket.leave(`town:${townId}`);
+      }
+      if (typeof ack === 'function') ack({ success: true });
+    });
+
+    // -------------------------------------------------------------------------
     // Live Rider GPS Location Update (rider:location_update)
     // -------------------------------------------------------------------------
     socket.on('rider:location_update', async (data, ack) => {
@@ -248,8 +274,8 @@ function init(httpServer, origin = '*') {
           return;
         }
 
-        const { orderId, lat, lng } = data || {};
-        const result = await updateRiderLocation(orderId, user._id, { lat, lng });
+        const { orderId, lat, lng, timestamp, heading, speed } = data || {};
+        const result = await updateRiderLocation(orderId, user._id, { lat, lng, timestamp, heading, speed });
 
         if (typeof ack === 'function') {
           ack(result);
@@ -276,7 +302,18 @@ function getIO() {
   return ioInstance;
 }
 
+/**
+ * Returns diagnostic metadata regarding Socket.IO readiness and active client connections.
+ */
+function getStatus() {
+  return {
+    initialized: ioInstance !== null,
+    connectedClients: ioInstance?.engine?.clientsCount || 0,
+  };
+}
+
 module.exports = {
   init,
-  getIO
+  getIO,
+  getStatus,
 };

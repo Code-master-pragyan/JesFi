@@ -6,10 +6,43 @@ const orderItemSchema = new mongoose.Schema({
     ref: 'Product', 
     required: [true, 'Product reference is required'] 
   },
+  shop: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Shop'
+  },
+  shopName: {
+    type: String,
+    trim: true,
+    default: ''
+  },
   name: { 
     type: String, 
     required: [true, 'Product name is required'], 
     trim: true 
+  },
+  wholesalePrice: { 
+    type: Number, 
+    default: 0, 
+    min: [0, 'Wholesale unit price cannot be negative'] 
+  },
+  retailPrice: { 
+    type: Number, 
+    default: 0, 
+    min: [0, 'Retail unit price cannot be negative'] 
+  },
+  wholesaleTotal: { 
+    type: Number, 
+    default: 0, 
+    min: [0, 'Wholesale line total cannot be negative'] 
+  },
+  retailTotal: { 
+    type: Number, 
+    default: 0, 
+    min: [0, 'Retail line total cannot be negative'] 
+  },
+  lineMargin: { 
+    type: Number, 
+    default: 0 
   },
   price: { 
     type: Number, 
@@ -49,16 +82,29 @@ const orderStatusHistorySchema = new mongoose.Schema({
 }, { _id: false });
 
 const orderFinancialsSchema = new mongoose.Schema({
+  // Official Margin-Based Revenue Model
+  totalRetailValue: { 
+    type: Number, 
+    default: 0, 
+    min: [0, 'Retail total cannot be negative'] 
+  },
+  totalWholesaleValue: { 
+    type: Number, 
+    default: 0, 
+    min: [0, 'Wholesale total cannot be negative'] 
+  },
+  totalProductMargin: { 
+    type: Number, 
+    default: 0 
+  },
   platformCommissionRate: { 
     type: Number, 
-    required: true, 
-    default: 10,
+    default: 0,
     min: [0, 'Commission rate cannot be negative'],
     max: [100, 'Commission rate cannot exceed 100%']
   },
   platformCommissionAmount: { 
     type: Number, 
-    required: true, 
     default: 0,
     min: [0, 'Commission amount cannot be negative']
   },
@@ -73,6 +119,11 @@ const orderFinancialsSchema = new mongoose.Schema({
     required: true, 
     default: 0,
     min: [0, 'Rider payout amount cannot be negative']
+  },
+  riderPayoutStatus: {
+    type: String,
+    default: 'pending_policy',
+    trim: true
   },
   platformNetProfit: { 
     type: Number, 
@@ -283,11 +334,23 @@ const orderSchema = new mongoose.Schema({
   },
 
   // Mandatory Multi-Store Shop & Town Association
+  // Primary shop for backwards compatibility
   shop: { 
     type: mongoose.Schema.Types.ObjectId, 
     ref: 'Shop', 
     required: [true, 'Shop reference is required'], 
     index: true 
+  },
+  // All fulfilling shops in this same-town order
+  shops: {
+    type: [{ 
+      type: mongoose.Schema.Types.ObjectId, 
+      ref: 'Shop' 
+    }],
+    default: function() {
+      return this.shop ? [this.shop] : [];
+    },
+    index: true
   },
   town: { 
     type: mongoose.Schema.Types.ObjectId, 
@@ -312,10 +375,23 @@ const orderSchema = new mongoose.Schema({
     required: [true, 'Subtotal is required'], 
     min: [0, 'Subtotal cannot be negative'] 
   },
+  deliveryDistanceKm: {
+    type: Number,
+    default: 0,
+    min: [0, 'Delivery distance cannot be negative']
+  },
+  deliveryRatePerKm: {
+    type: Number,
+    default: 8,
+    min: [0, 'Delivery rate cannot be negative']
+  },
+  deliveryDistanceSource: {
+    type: String,
+    default: 'route_service'
+  },
   deliveryFee: { 
     type: Number, 
-    required: true, 
-    default: 35, 
+    required: [true, 'Delivery fee is required'], 
     min: [0, 'Delivery fee cannot be negative'] 
   },
   totalAmount: { 
@@ -383,6 +459,8 @@ const orderSchema = new mongoose.Schema({
   riderLocation: {
     lat: { type: Number, min: -90, max: 90 },
     lng: { type: Number, min: -180, max: 180 },
+    heading: { type: Number, default: null },
+    speed: { type: Number, default: null },
     updatedAt: { type: Date }
   },
 
@@ -397,6 +475,7 @@ const orderSchema = new mongoose.Schema({
 // Compound Query Indexes for Performance
 orderSchema.index({ customer: 1, createdAt: -1 });
 orderSchema.index({ shop: 1, status: 1 });
+orderSchema.index({ shops: 1, status: 1 });
 orderSchema.index({ town: 1, status: 1 });
 orderSchema.index({ rider: 1, status: 1 });
 

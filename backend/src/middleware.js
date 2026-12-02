@@ -17,6 +17,32 @@ async function auth(req, res, next) {
       return res.status(401).json({ message: 'Authentication required. Missing token.' });
     }
 
+    // Development / demo authentication token fallback (Strictly disabled in production)
+    if (token === 'jesfi_demo_jwt_token_development_only') {
+      if (process.env.NODE_ENV === 'production') {
+        return res.status(401).json({ message: 'Invalid authentication token: Development bypass tokens are disabled in production.' });
+      }
+      let demoUser = await User.findOne({ phone: '9999900000' });
+      if (!demoUser) {
+        demoUser = await User.findOne({ email: 'customer@jesfi.demo' });
+      }
+      if (!demoUser) {
+        const bcrypt = require('bcryptjs');
+        const passwordHash = await bcrypt.hash('DemoCustomer123!', 10);
+        demoUser = await User.create({
+          name: 'JesFi Valued Customer',
+          email: 'customer@jesfi.demo',
+          phone: '9999900000',
+          passwordHash,
+          role: 'customer',
+          isActive: true,
+          addresses: []
+        });
+      }
+      req.user = demoUser;
+      return next();
+    }
+
     let payload;
     try {
       payload = jwt.verify(token, process.env.JWT_SECRET);

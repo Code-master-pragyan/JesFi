@@ -361,9 +361,9 @@ async function runSocketTests() {
     const joinTownAdmin = await emitWithAck(clientAdmin, 'town:join', { townId: townAlpha._id.toString() });
     assert(joinTownAdmin.success === true, 'Super Admin can join town operational room (town:join)');
 
-    // 4i. Customer or Rider CANNOT join town operational room
-    const joinTownCust = await emitWithAck(clientCust1, 'town:join', { townId: townAlpha._id.toString() });
-    assert(joinTownCust.success === false, 'Customer is blocked from joining town operational room');
+    // 4i. Rider or unassigned role CANNOT join town operational room
+    const joinTownRider = await emitWithAck(clientRiderAlpha, 'town:join', { townId: townAlpha._id.toString() });
+    assert(joinTownRider.success === false, 'Rider is blocked from joining town operational room');
 
     // =========================================================================
     // 5. ORDER LIFECYCLE EVENT BROADCASTING TESTS

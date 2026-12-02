@@ -8,6 +8,8 @@ const User = require('../models/User');
 const { auth, allow } = require('../middleware');
 const orderEvents = require('../services/orderEvents');
 const { updateRiderLocation } = require('../services/location');
+const deliveryPricingService = require('../services/deliveryPricingService');
+const { isValidCoordinate, calculateDistanceKm } = require('../utils/geo');
 
 /**
  * Helper to emit Socket.IO events safely if Socket is initialized.
@@ -28,6 +30,7 @@ function safeEmit(fn) {
  */
 function sanitizeOrderForCustomer(order) {
   const o = order.toObject ? order.toObject() : order;
+  const rawShops = Array.isArray(o.shops) && o.shops.length > 0 ? o.shops : (o.shop ? [o.shop] : []);
   return {
     id: o._id || o.id,
     customer: o.customer,
@@ -42,9 +45,18 @@ function sanitizeOrderForCustomer(order) {
           name: o.shop.name,
           category: o.shop.category,
           address: o.shop.address,
-          phone: o.shop.phone
+          phone: o.shop.phone,
+          location: o.shop.location
         }
       : { id: o.shop },
+    shops: rawShops.map(s => (s && typeof s === 'object') ? {
+      id: s._id || s.id,
+      name: s.name,
+      category: s.category,
+      address: s.address,
+      phone: s.phone,
+      location: s.location
+    } : { id: s }),
     town: o.town && typeof o.town === 'object'
       ? {
           id: o.town._id || o.town.id,
@@ -54,12 +66,15 @@ function sanitizeOrderForCustomer(order) {
       : { id: o.town },
     items: (o.items || []).map(item => ({
       product: item.product,
+      shop: item.shop,
+      shopName: item.shopName || '',
       name: item.name,
-      price: item.price,
+      price: item.retailPrice !== undefined ? item.retailPrice : item.price,
       quantity: item.quantity,
       image: item.image || ''
     })),
     subtotal: o.subtotal,
+    deliveryDistanceKm: o.deliveryDistanceKm !== undefined ? o.deliveryDistanceKm : 0,
     deliveryFee: o.deliveryFee,
     totalAmount: o.totalAmount,
     status: o.status,
@@ -106,9 +121,28 @@ function sanitizeOrderForRider(order) {
           location: o.shop.location
         }
       : { id: o.shop },
+    shops: Array.isArray(o.shops) && o.shops.length > 0
+      ? o.shops.map(s => (s && typeof s === 'object') ? {
+          id: s._id || s.id,
+          name: s.name,
+          category: s.category,
+          address: s.address,
+          phone: s.phone,
+          location: s.location
+        } : { id: s })
+      : (o.shop ? [typeof o.shop === 'object' && o.shop ? {
+          id: o.shop._id || o.shop.id,
+          name: o.shop.name,
+          category: o.shop.category,
+          address: o.shop.address,
+          phone: o.shop.phone,
+          location: o.shop.location
+        } : { id: o.shop }] : []),
     town: o.town,
     items: (o.items || []).map(item => ({
       product: item.product,
+      shop: item.shop,
+      shopName: item.shopName || '',
       name: item.name,
       quantity: item.quantity,
       price: item.price
@@ -119,6 +153,8 @@ function sanitizeOrderForRider(order) {
     status: o.status,
     statusHistory: o.statusHistory,
     estimatedDeliveryAt: o.estimatedDeliveryAt || null,
+    deliveryDistanceKm: o.deliveryDistanceKm !== undefined ? o.deliveryDistanceKm : 0,
+    riderLocation: o.riderLocation || null,
     payment: {
       method: o.payment?.method || 'COD',
       status: o.payment?.status || 'pending',
@@ -150,54 +186,12 @@ router.post('/', auth, allow('customer'), async (req, res) => {
       instructions
     } = req.body;
 
-    // 1. Validate shop ID format
-    if (!shopId || !mongoose.Types.ObjectId.isValid(shopId)) {
-      return res.status(400).json({ success: false, message: 'Valid shopId is required.' });
-    }
-
-    // 2. Validate items array
+    // 1. Validate items array
     if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ success: false, message: 'Order must contain at least one item.' });
     }
 
-    // 3. Validate delivery address and contact
-    const finalCustomerName = (customerName || req.user.name || '').trim();
-    const finalPhone = (phone || req.user.phone || '').trim();
-    const finalAddress = (address || '').trim();
-
-    if (!finalCustomerName || !finalPhone || !finalAddress) {
-      return res.status(400).json({
-        success: false,
-        message: 'Customer name, contact phone, and delivery address are required.'
-      });
-    }
-
-    // 4. Validate delivery coordinates
-    let finalLocation = { lat: 11.2588, lng: 75.7804 }; // Fallback district center
-    if (deliveryLocation) {
-      const lat = Number(deliveryLocation.lat);
-      const lng = Number(deliveryLocation.lng);
-      if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
-        return res.status(400).json({
-          success: false,
-          message: 'Valid delivery location coordinates [lat: -90..90, lng: -180..180] are required.'
-        });
-      }
-      finalLocation = { lat, lng };
-    }
-
-    // 5. Verify target shop exists and is active
-    const shop = await Shop.findById(shopId).populate('town');
-    if (!shop || !shop.isActive) {
-      return res.status(400).json({ success: false, message: 'Selected shop is currently inactive or does not exist.' });
-    }
-
-    // 6. Verify shop's town exists and is active
-    if (!shop.town || !shop.town.isActive) {
-      return res.status(400).json({ success: false, message: 'Selected shop town is currently inactive.' });
-    }
-
-    // 7. Validate items and verify multi-store isolation
+    // 2. Validate product IDs and quantities
     const productIds = [];
     const quantityMap = {};
 
@@ -213,27 +207,140 @@ router.post('/', auth, allow('customer'), async (req, res) => {
       quantityMap[item.productId] = (quantityMap[item.productId] || 0) + qty;
     }
 
-    // Fetch products from database
-    const products = await Product.find({ _id: { $in: productIds } });
+    // 3. Validate delivery address and contact
+    const finalCustomerName = (customerName || req.user.name || '').trim();
+    const finalPhone = (phone || req.user.phone || '').trim();
+    const finalAddress = (address || '').trim();
+
+    if (!finalCustomerName || !finalPhone || !finalAddress) {
+      return res.status(400).json({
+        success: false,
+        message: 'Customer name, contact phone, and delivery address are required.'
+      });
+    }
+
+    // 4. Validate delivery coordinates (strictly require customer's live/selected home GPS pin)
+    if (!deliveryLocation || typeof deliveryLocation !== 'object') {
+      return res.status(400).json({
+        success: false,
+        code: 'DELIVERY_LOCATION_REQUIRED',
+        message: 'Customer GPS delivery coordinates (deliveryLocation: { lat, lng }) are required to place an order.'
+      });
+    }
+
+    const lat = Number(deliveryLocation.lat);
+    const lng = Number(deliveryLocation.lng);
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng) ||
+      lat < -90 ||
+      lat > 90 ||
+      lng < -180 ||
+      lng > 180 ||
+      (lat === 0 && lng === 0)
+    ) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_DELIVERY_LOCATION',
+        message: 'Valid delivery location coordinates [lat: -90..90, lng: -180..180] are required.'
+      });
+    }
+    const finalLocation = { lat, lng };
+
+    // 5. Fetch requested products and populate their shop and town
+    const products = await Product.find({ _id: { $in: productIds } }).populate({
+      path: 'shop',
+      populate: { path: 'town' }
+    });
+
     if (products.length !== Object.keys(quantityMap).length) {
       return res.status(400).json({ success: false, message: 'One or more requested products do not exist.' });
     }
 
-    let subtotal = 0;
+    // 6. Verify shops, check availability, and enforce Same-Town Multi-Shop Rule
+    const shopMap = new Map();
+    const townIds = new Set();
+    let commonTown = null;
+
+    for (const p of products) {
+      if (!p.shop || !p.shop._id) {
+        return res.status(400).json({
+          success: false,
+          message: `Product '${p.name}' is not assigned to a valid shop.`
+        });
+      }
+
+      if (!p.shop.isActive) {
+        return res.status(400).json({
+          success: false,
+          message: `Shop '${p.shop.name}' is currently inactive.`
+        });
+      }
+
+      if (p.shop.isAcceptingOrders === false) {
+        return res.status(400).json({
+          success: false,
+          message: `Shop '${p.shop.name}' is temporarily closed and not accepting new orders at the moment. Please try again later.`
+        });
+      }
+
+      if (!p.shop.town || !p.shop.town._id) {
+        return res.status(400).json({
+          success: false,
+          message: `Shop '${p.shop.name}' has no assigned town.`
+        });
+      }
+
+      if (!p.shop.town.isActive) {
+        return res.status(400).json({
+          success: false,
+          message: `Town '${p.shop.town.name}' is currently inactive.`
+        });
+      }
+
+      const tId = p.shop.town._id.toString();
+      townIds.add(tId);
+      commonTown = p.shop.town;
+      shopMap.set(p.shop._id.toString(), p.shop);
+    }
+
+    // STRICT SAME-TOWN ENFORCEMENT: All shops MUST be located in the exact same town
+    if (townIds.size > 1) {
+      return res.status(400).json({
+        success: false,
+        code: 'MULTI_TOWN_CONFLICT',
+        message: 'All shops in an order must be located in the same town. You cannot combine products from shops in different towns.'
+      });
+    }
+
+    const uniqueShops = Array.from(shopMap.values());
+    const uniqueShopIds = Array.from(shopMap.keys());
+
+    // Resolve primary shop for backwards compatibility
+    let primaryShop = uniqueShops[0];
+    if (shopId && mongoose.Types.ObjectId.isValid(shopId)) {
+      if (shopMap.has(shopId.toString())) {
+        primaryShop = shopMap.get(shopId.toString());
+      } else {
+        const extraShop = await Shop.findById(shopId).populate('town');
+        if (extraShop && extraShop.town && extraShop.town._id.toString() === commonTown._id.toString()) {
+          primaryShop = extraShop;
+        } else {
+          return res.status(400).json({
+            success: false,
+            code: 'MULTI_TOWN_CONFLICT',
+            message: 'Specified shop belongs to a different town than the ordered items.'
+          });
+        }
+      }
+    }
+
+    // 7. Validate stock and snapshot items with shop metadata
     const orderLines = [];
 
     for (const p of products) {
       const requestedQty = quantityMap[p._id.toString()];
 
-      // Strict Multi-Store Tenancy: all products must belong to the specified shop
-      if (p.shop.toString() !== shop._id.toString()) {
-        return res.status(400).json({
-          success: false,
-          message: `Multi-store conflict: Product '${p.name}' belongs to a different shop. Orders cannot mix products across shops.`
-        });
-      }
-
-      // Check product availability
       if (!p.isAvailable) {
         return res.status(400).json({
           success: false,
@@ -241,7 +348,6 @@ router.post('/', auth, allow('customer'), async (req, res) => {
         });
       }
 
-      // Check current stock level
       if (p.stock < requestedQty) {
         return res.status(400).json({
           success: false,
@@ -249,33 +355,92 @@ router.post('/', auth, allow('customer'), async (req, res) => {
         });
       }
 
-      // Snapshot product details with official database price (never trust client)
-      const linePrice = p.price;
-      const lineCostPrice = p.costPrice || 0;
-      subtotal += linePrice * requestedQty;
+      const wholesaleUnitPrice = p.wholesalePrice !== undefined ? p.wholesalePrice : (p.costPrice || 0);
+      const retailUnitPrice = p.retailPrice !== undefined ? p.retailPrice : p.price;
+      const wholesaleTotal = Math.round(wholesaleUnitPrice * requestedQty * 100) / 100;
+      const retailTotal = Math.round(retailUnitPrice * requestedQty * 100) / 100;
+      const lineMargin = Math.round((retailTotal - wholesaleTotal) * 100) / 100;
 
       orderLines.push({
         product: p._id,
+        shop: p.shop._id,
+        shopName: p.shop.name || '',
         name: p.name,
-        price: linePrice,
-        costPrice: lineCostPrice,
+        wholesalePrice: wholesaleUnitPrice,
+        retailPrice: retailUnitPrice,
+        wholesaleTotal,
+        retailTotal,
+        lineMargin,
+        price: retailUnitPrice,
+        costPrice: wholesaleUnitPrice,
         quantity: requestedQty,
         image: p.image || ''
       });
     }
 
-    // Apply delivery fee & compute totals
-    const deliveryFee = 35;
-    const totalAmount = subtotal + deliveryFee;
+    const subtotal = Math.round(orderLines.reduce((acc, it) => acc + it.retailTotal, 0) * 100) / 100;
+    const totalWholesaleValue = Math.round(orderLines.reduce((acc, it) => acc + it.wholesaleTotal, 0) * 100) / 100;
+    const totalProductMargin = Math.round((subtotal - totalWholesaleValue) * 100) / 100;
 
-    // Platform financial calculations
-    const commissionRate = Number(shop.commissionRate) || 10;
-    const commissionAmount = Math.round(subtotal * (commissionRate / 100));
-    const shopPayout = subtotal - commissionAmount;
-    const riderPayout = deliveryFee;
-    const netProfit = commissionAmount;
+    // Fast geofence check across all fulfilling shops in the town
+    for (const s of uniqueShops) {
+      let sCoords;
+      if (s.location && Array.isArray(s.location.coordinates) && s.location.coordinates.length === 2) {
+        sCoords = { lat: s.location.coordinates[1], lng: s.location.coordinates[0] };
+      } else if (s.town && s.town.location && Array.isArray(s.town.location.coordinates)) {
+        sCoords = { lat: s.town.location.coordinates[1], lng: s.town.location.coordinates[0] };
+      }
 
-    // Create order document in 'pending' status
+      if (sCoords && isValidCoordinate(sCoords.lat, sCoords.lng)) {
+        const straightDistKm = calculateDistanceKm(finalLocation.lat, finalLocation.lng, sCoords.lat, sCoords.lng);
+        if (straightDistKm > 20) {
+          return res.status(400).json({
+            success: false,
+            code: 'OUT_OF_DELIVERY_RANGE',
+            isAvailable: false,
+            distanceKm: Math.round(straightDistKm * 10) / 10,
+            maxRadiusKm: 20,
+            message: `Delivery address is outside our 20 km bike delivery zone for shop '${s.name}' (${straightDistKm.toFixed(1)} km away).`
+          });
+        }
+      }
+    }
+
+    // Calculate authoritative road delivery fee via Mappls
+    let feeResult;
+    try {
+      feeResult = await deliveryPricingService.calculateDeliveryFee(primaryShop.location, finalLocation);
+    } catch (feeErr) {
+      if (feeErr.code === 'OUT_OF_DELIVERY_RANGE' || feeErr.status === 400) {
+        return res.status(400).json({
+          success: false,
+          code: 'OUT_OF_DELIVERY_RANGE',
+          isAvailable: false,
+          message: feeErr.message || 'Delivery address is outside our 20 km bike delivery zone.'
+        });
+      }
+      return res.status(feeErr.status || 503).json({
+        success: false,
+        code: feeErr.code || 'ROUTING_SERVICE_UNAVAILABLE',
+        message: feeErr.message || 'Delivery route calculation unavailable. Please try again later.'
+      });
+    }
+    const deliveryFee = Math.round(feeResult.deliveryFee);
+    const deliveryDistanceKm = feeResult.distanceKm;
+
+    if (deliveryDistanceKm > 20) {
+      return res.status(400).json({
+        success: false,
+        code: 'OUT_OF_DELIVERY_RANGE',
+        isAvailable: false,
+        distanceKm: deliveryDistanceKm,
+        maxRadiusKm: 20,
+        message: 'JesFi is not available in your location now.'
+      });
+    }
+
+    const totalAmount = Math.round(subtotal + deliveryFee);
+
     const orderData = {
       customer: req.user._id,
       customerName: finalCustomerName,
@@ -283,10 +448,14 @@ router.post('/', auth, allow('customer'), async (req, res) => {
       address: finalAddress,
       deliveryLocation: finalLocation,
       instructions: (instructions || '').trim(),
-      shop: shop._id,
-      town: shop.town._id,
+      shop: primaryShop._id,
+      shops: uniqueShopIds,
+      town: commonTown._id,
       items: orderLines,
       subtotal,
+      deliveryDistanceKm,
+      deliveryRatePerKm: feeResult.ratePerKm,
+      deliveryDistanceSource: feeResult.provider,
       deliveryFee,
       totalAmount,
       status: 'pending',
@@ -296,11 +465,15 @@ router.post('/', auth, allow('customer'), async (req, res) => {
         actor: req.user._id
       }],
       financials: {
-        platformCommissionRate: commissionRate,
-        platformCommissionAmount: commissionAmount,
-        shopPayoutAmount: shopPayout,
-        riderPayoutAmount: riderPayout,
-        platformNetProfit: netProfit
+        totalRetailValue: subtotal,
+        totalWholesaleValue,
+        totalProductMargin,
+        platformCommissionRate: 0,
+        platformCommissionAmount: totalProductMargin,
+        shopPayoutAmount: totalWholesaleValue,
+        riderPayoutAmount: 0,
+        riderPayoutStatus: 'pending_policy',
+        platformNetProfit: totalProductMargin
       },
       inventory: {
         reserved: false,
@@ -316,6 +489,9 @@ router.post('/', auth, allow('customer'), async (req, res) => {
     };
 
     const newOrder = await Order.create(orderData);
+    await newOrder.populate('shop', 'name category address phone location');
+    await newOrder.populate('shops', 'name category address phone location');
+    await newOrder.populate('town', 'name district');
 
     orderEvents.emitOrderCreated(newOrder);
 
@@ -328,6 +504,82 @@ router.post('/', auth, allow('customer'), async (req, res) => {
     res.status(500).json({
       success: false,
       message: err.message || 'Failed to create order.'
+    });
+  }
+});
+
+/**
+ * GET /api/orders/delivery-fee
+ * Calculates the authoritative road-route delivery fee between a shop and customer coordinates.
+ * Policy: deliveryFee = distanceInKm * ₹8.
+ */
+router.get('/delivery-fee', async (req, res) => {
+  try {
+    const { shopId, lat, lng } = req.query;
+    if (!shopId || !mongoose.Types.ObjectId.isValid(shopId)) {
+      return res.status(400).json({ success: false, message: 'Valid shopId is required.' });
+    }
+    const customerLat = Number(lat);
+    const customerLng = Number(lng);
+    if (!Number.isFinite(customerLat) || !Number.isFinite(customerLng) || customerLat < -90 || customerLat > 90 || customerLng < -180 || customerLng > 180) {
+      return res.status(400).json({ success: false, message: 'Valid customer coordinates (lat, lng) are required.' });
+    }
+
+    const shop = await Shop.findById(shopId).select('location name');
+    if (!shop) {
+      return res.status(404).json({ success: false, message: 'Shop not found.' });
+    }
+
+    // Fast geofence check for delivery fee preview
+    let shopCoords;
+    if (shop.location && Array.isArray(shop.location.coordinates) && shop.location.coordinates.length === 2) {
+      shopCoords = { lat: shop.location.coordinates[1], lng: shop.location.coordinates[0] };
+    }
+    if (shopCoords && isValidCoordinate(shopCoords.lat, shopCoords.lng)) {
+      const straightDistKm = calculateDistanceKm(customerLat, customerLng, shopCoords.lat, shopCoords.lng);
+      if (straightDistKm > 20) {
+        return res.status(400).json({
+          success: false,
+          code: 'OUT_OF_DELIVERY_RANGE',
+          isAvailable: false,
+          distanceKm: Math.round(straightDistKm * 10) / 10,
+          maxRadiusKm: 20,
+          message: `JesFi delivery is not available in your location (${straightDistKm.toFixed(1)} km away). Operational bike delivery range is 20 km in Darrang District.`
+        });
+      }
+    }
+
+    const feeResult = await deliveryPricingService.calculateDeliveryFee(shop.location, { lat: customerLat, lng: customerLng });
+
+    // Strict 20km Hard Geofence Cap: Deliveries beyond 20km are not available
+    if (feeResult.distanceKm > 20) {
+      return res.status(400).json({
+        success: false,
+        code: 'OUT_OF_DELIVERY_RANGE',
+        isAvailable: false,
+        distanceKm: feeResult.distanceKm,
+        maxRadiusKm: 20,
+        message: 'JesFi is not available in your location now.'
+      });
+    }
+
+    res.json({
+      success: true,
+      data: {
+        isAvailable: true,
+        distanceKm: feeResult.distanceKm,
+        durationMinutes: feeResult.durationMinutes,
+        ratePerKm: feeResult.ratePerKm,
+        deliveryFee: Math.round(feeResult.deliveryFee),
+        isConfigured: feeResult.isConfigured,
+        provider: feeResult.provider
+      }
+    });
+  } catch (err) {
+    res.status(err.status || 503).json({
+      success: false,
+      code: err.code || 'ROUTING_SERVICE_UNAVAILABLE',
+      message: err.message || 'Failed to calculate delivery fee.'
     });
   }
 });
@@ -352,6 +604,7 @@ router.get('/my-orders', auth, allow('customer'), async (req, res) => {
       Order.countDocuments(filter),
       Order.find(filter)
         .populate('shop', 'name category address phone')
+        .populate('shops', 'name category address phone')
         .populate('town', 'name district')
         .populate('rider', 'name phone')
         .sort({ createdAt: -1 })
@@ -379,10 +632,20 @@ router.get('/my-orders', auth, allow('customer'), async (req, res) => {
 
 /**
  * PATCH /api/orders/:orderId/cancel
- * Customers can cancel only their own orders while status is strictly pending.
- * Does not restore stock because pending orders have not deducted inventory.
+ * Authoritative Order Cancellation with Role Verification & Atomic Stock Restoration.
+ *
+ * Cancellation Rules:
+ * 1. Delivered orders can NEVER be cancelled (HTTP 400).
+ * 2. Already cancelled orders reject duplicate cancellation (HTTP 400).
+ * 3. Customers may only cancel their own orders while in 'pending' status (before store confirmation).
+ * 4. Shop Managers can cancel orders for their assigned store in 'pending', 'confirmed', 'preparing',
+ *    or 'ready_for_pickup' status with a mandatory cancellation reason.
+ * 5. Out-for-delivery orders cannot be cancelled by shop managers (requires platform support).
+ * 6. Super Admins may cancel orders across all stores up to 'out_for_delivery' (emergency transit override).
+ * 7. Reserved inventory is restored exactly once for confirmed/preparing/ready orders.
+ * 8. Out-for-delivery cancellations do not auto-restock to shelf; they flag requiresReconciliation: true.
  */
-router.patch('/:orderId/cancel', auth, allow('customer'), async (req, res) => {
+router.patch('/:orderId/cancel', auth, allow('customer', 'shop_manager', 'super_admin'), async (req, res) => {
   try {
     const { orderId } = req.params;
     const { reason } = req.body;
@@ -391,46 +654,201 @@ router.patch('/:orderId/cancel', auth, allow('customer'), async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid order ID format.' });
     }
 
-    const order = await Order.findById(orderId);
-    if (!order) {
+    const initialOrder = await Order.findById(orderId);
+    if (!initialOrder) {
       return res.status(404).json({ success: false, message: 'Order not found.' });
     }
 
-    // Verify ownership
-    if (!order.customer.equals(req.user._id)) {
-      return res.status(403).json({ success: false, message: 'Access denied. You can only cancel your own orders.' });
-    }
-
-    // Customer can ONLY cancel if order is in pending status
-    if (order.status !== 'pending') {
+    // Terminal State Check 1: Delivered orders cannot be cancelled
+    if (initialOrder.status === 'delivered') {
       return res.status(400).json({
         success: false,
-        message: `Order cannot be cancelled in status '${order.status}'. Customers may only cancel pending orders before store confirmation.`
+        message: 'Delivered orders cannot be cancelled.'
       });
     }
 
-    order.status = 'cancelled';
-    order.cancellationReason = (reason || 'Cancelled by customer').trim();
-    order.cancelledBy = req.user._id;
-    order.statusHistory.push({
-      status: 'cancelled',
-      at: new Date(),
-      actor: req.user._id
+    // Terminal State Check 2: Prevent duplicate cancellation
+    if (initialOrder.status === 'cancelled') {
+      return res.status(400).json({
+        success: false,
+        message: 'Order has already been cancelled.'
+      });
+    }
+
+    // Role-Based Authorization & Stage Enforcement
+    const role = req.user.role;
+    let finalReason = '';
+
+    if (role === 'customer') {
+      // Customer can ONLY cancel their own orders
+      if (!initialOrder.customer.equals(req.user._id)) {
+        return res.status(403).json({ success: false, message: 'Access denied. You can only cancel your own orders.' });
+      }
+      // Customer can ONLY cancel if order is in pending status
+      if (initialOrder.status !== 'pending') {
+        return res.status(400).json({
+          success: false,
+          message: `Order cannot be cancelled in status '${initialOrder.status}'. Customers may only cancel pending orders before store confirmation. Please contact the store or support.`
+        });
+      }
+      finalReason = (reason || 'Cancelled by customer').trim();
+    } else if (role === 'shop_manager') {
+      const managerShopId = req.user.shop?._id || req.user.shop;
+      const managerTownId = req.user.town?._id || req.user.town;
+      const isTownMatch = managerTownId && initialOrder.town && initialOrder.town.toString() === managerTownId.toString();
+      if (initialOrder.shop.toString() !== managerShopId.toString() && !isTownMatch) {
+        return res.status(403).json({ success: false, message: 'Access denied. You can only cancel orders for your assigned town or shop.' });
+      }
+      // Out for delivery is locked for shop manager
+      if (initialOrder.status === 'out_for_delivery') {
+        return res.status(400).json({
+          success: false,
+          message: 'Orders currently out for delivery cannot be cancelled by shop managers. Please contact platform support.'
+        });
+      }
+      if (!['pending', 'confirmed', 'preparing', 'ready_for_pickup'].includes(initialOrder.status)) {
+        return res.status(400).json({
+          success: false,
+          message: `Cannot cancel order in status '${initialOrder.status}'.`
+        });
+      }
+      if (!reason || !String(reason).trim() || String(reason).trim().length < 3) {
+        return res.status(400).json({
+          success: false,
+          message: 'A valid cancellation reason (minimum 3 characters) is required.'
+        });
+      }
+      finalReason = String(reason).trim();
+    } else if (role === 'super_admin') {
+      if (!['pending', 'confirmed', 'preparing', 'ready_for_pickup', 'out_for_delivery'].includes(initialOrder.status)) {
+        return res.status(400).json({
+          success: false,
+          message: `Cannot cancel order in status '${initialOrder.status}'.`
+        });
+      }
+      if (!reason || !String(reason).trim() || String(reason).trim().length < 3) {
+        return res.status(400).json({
+          success: false,
+          message: 'A valid cancellation reason (minimum 3 characters) is required.'
+        });
+      }
+      finalReason = String(reason).trim();
+    } else {
+      return res.status(403).json({ success: false, message: 'Unauthorized role for order cancellation.' });
+    }
+
+    // Execute Cancellation & Atomic Stock Restoration
+    let cancelledOrder = null;
+    const shouldRestoreStock = initialOrder.inventory?.reserved &&
+      !initialOrder.inventory?.restored &&
+      ['confirmed', 'preparing', 'ready_for_pickup'].includes(initialOrder.status);
+
+    const isTransitCancellation = initialOrder.status === 'out_for_delivery';
+
+    const session = await mongoose.startSession();
+    try {
+      await session.withTransaction(async () => {
+        const txOrder = await Order.findById(orderId).session(session);
+        if (!txOrder || txOrder.status === 'cancelled' || txOrder.status === 'delivered') {
+          const err = new Error('Order state changed during cancellation transaction.');
+          err.code = 'INVALID_STATE';
+          throw err;
+        }
+
+        // Restore reserved inventory exactly once
+        if (shouldRestoreStock) {
+          for (const item of txOrder.items) {
+            await Product.findByIdAndUpdate(
+              item.product,
+              { $inc: { stock: item.quantity } },
+              { session }
+            );
+          }
+          txOrder.inventory.restored = true;
+          txOrder.inventory.restoredAt = new Date();
+          txOrder.inventory.restoredBy = req.user._id;
+        } else if (isTransitCancellation) {
+          // Out for delivery: units are with rider, flag reconciliation required
+          txOrder.inventory.requiresReconciliation = true;
+          txOrder.inventory.reconciliation = {
+            status: 'pending_inspection',
+            closureReason: finalReason,
+            auditNotes: 'Transit order cancelled by administrator override. Goods held by delivery partner pending return inspection.'
+          };
+        }
+
+        txOrder.status = 'cancelled';
+        txOrder.cancellationReason = finalReason;
+        txOrder.cancelledBy = req.user._id;
+        txOrder.statusHistory.push({
+          status: 'cancelled',
+          at: new Date(),
+          actor: req.user._id,
+          reason: finalReason
+        });
+
+        cancelledOrder = await txOrder.save({ session });
+      });
+    } catch (txErr) {
+      // Standalone MongoDB fallback if replica-set transactions are unsupported
+      if (txErr.message?.includes('Transaction numbers are only allowed') || txErr.message?.includes('replica set') || txErr.code === 20) {
+        const fallbackOrder = await Order.findById(orderId);
+        if (!fallbackOrder || fallbackOrder.status === 'cancelled' || fallbackOrder.status === 'delivered') {
+          return res.status(400).json({ success: false, message: 'Cannot cancel order; state has already changed.' });
+        }
+
+        if (shouldRestoreStock && fallbackOrder.inventory?.reserved && !fallbackOrder.inventory?.restored) {
+          for (const item of fallbackOrder.items) {
+            await Product.findByIdAndUpdate(item.product, { $inc: { stock: item.quantity } });
+          }
+          fallbackOrder.inventory.restored = true;
+          fallbackOrder.inventory.restoredAt = new Date();
+          fallbackOrder.inventory.restoredBy = req.user._id;
+        } else if (isTransitCancellation) {
+          fallbackOrder.inventory.requiresReconciliation = true;
+          fallbackOrder.inventory.reconciliation = {
+            status: 'pending_inspection',
+            closureReason: finalReason,
+            auditNotes: 'Transit order cancelled by administrator override.'
+          };
+        }
+
+        fallbackOrder.status = 'cancelled';
+        fallbackOrder.cancellationReason = finalReason;
+        fallbackOrder.cancelledBy = req.user._id;
+        fallbackOrder.statusHistory.push({
+          status: 'cancelled',
+          at: new Date(),
+          actor: req.user._id,
+          reason: finalReason
+        });
+
+        cancelledOrder = await fallbackOrder.save();
+      } else {
+        throw txErr;
+      }
+    } finally {
+      await session.endSession();
+    }
+
+    orderEvents.emitOrderCancelled(cancelledOrder);
+
+    // Also notify manager shop room
+    safeEmit(io => {
+      const payload = orderEvents.sanitizeOrderEventPayload(cancelledOrder);
+      payload.cancellationReason = finalReason;
+      io.to(`shop:${cancelledOrder.shop}`).emit('order:cancelled', payload);
     });
-
-    await order.save();
-
-    orderEvents.emitOrderCancelled(order);
 
     res.json({
       success: true,
-      message: 'Order cancelled successfully.',
-      data: sanitizeOrderForCustomer(order)
+      message: 'Order cancelled successfully.' + (shouldRestoreStock ? ' Reserved inventory has been restored.' : ''),
+      data: role === 'customer' ? sanitizeOrderForCustomer(cancelledOrder) : cancelledOrder
     });
   } catch (err) {
     res.status(500).json({
       success: false,
-      message: 'Failed to cancel order.'
+      message: err.message || 'Failed to cancel order.'
     });
   }
 });
@@ -441,29 +859,96 @@ router.patch('/:orderId/cancel', auth, allow('customer'), async (req, res) => {
 
 /**
  * GET /api/orders/shop
- * Shop Manager Order Queue: returns orders strictly belonging to manager's assigned shop.
+ * Town / Location Manager Order Queue: returns all orders belonging to manager's assigned town and its shops.
  */
 router.get('/shop', auth, allow('shop_manager'), async (req, res) => {
   try {
+    const managerTownId = req.user.town?._id || req.user.town;
     const managerShopId = req.user.shop?._id || req.user.shop;
-    if (!managerShopId) {
-      return res.status(403).json({ success: false, message: 'Shop manager has no assigned shop.' });
+
+    if (!managerTownId && !managerShopId) {
+      return res.status(403).json({ success: false, message: 'Location Manager has no assigned town or shop.' });
     }
 
-    const { status, page = 1, limit = 20 } = req.query;
-    const filter = { shop: managerShopId };
+    // Resolve all shops situated within the manager's assigned town
+    let allowedShopIds = [];
+    if (managerTownId) {
+      const townShops = await Shop.find({ town: managerTownId }).select('_id').lean();
+      allowedShopIds = townShops.map(s => s._id.toString());
+    }
+    if (managerShopId && !allowedShopIds.includes(managerShopId.toString())) {
+      allowedShopIds.push(managerShopId.toString());
+    }
 
-    if (status && String(status).trim()) {
+    const { status, search, shopId, page = 1, limit = 20 } = req.query;
+    
+    // Construct town-scoped order filter
+    let filter = {};
+    if (shopId && shopId !== 'all') {
+      if (!allowedShopIds.includes(shopId.toString())) {
+        return res.status(403).json({ success: false, message: 'Access denied: Shop does not belong to your assigned town.' });
+      }
+      const sOid = new mongoose.Types.ObjectId(shopId);
+      filter.$or = [{ shop: sOid }, { shops: sOid }];
+    } else if (allowedShopIds.length > 0) {
+      const allowedOids = allowedShopIds.map(id => new mongoose.Types.ObjectId(id));
+      if (managerTownId) {
+        filter.$or = [
+          { town: new mongoose.Types.ObjectId(managerTownId) },
+          { shop: { $in: allowedOids } },
+          { shops: { $in: allowedOids } }
+        ];
+      } else {
+        filter.$or = [
+          { shop: { $in: allowedOids } },
+          { shops: { $in: allowedOids } }
+        ];
+      }
+    } else {
+      filter.$or = [{ shop: managerShopId }, { shops: managerShopId }];
+    }
+
+    if (status && String(status).trim() && String(status).trim() !== 'all') {
       filter.status = String(status).trim();
     }
 
-    const parsedPage = Math.max(1, parseInt(page) || 1);
-    const parsedLimit = Math.min(50, Math.max(1, parseInt(limit) || 20));
+    if (search && String(search).trim()) {
+      const q = String(search).trim();
+      const searchConditions = [
+        { customerName: { $regex: q, $options: 'i' } },
+        { phone: { $regex: q, $options: 'i' } }
+      ];
+      if (mongoose.Types.ObjectId.isValid(q)) {
+        searchConditions.push({ _id: new mongoose.Types.ObjectId(q) });
+      }
+      if (filter.$or) {
+        filter = { $and: [{ $or: filter.$or }, { $or: searchConditions }] };
+        if (filter.status) filter.$and.push({ status: filter.status });
+      } else {
+        filter.$or = searchConditions;
+      }
+    }
 
-    const [total, orders] = await Promise.all([
+    const parsedPage = Math.max(1, parseInt(page) || 1);
+    const parsedLimit = Math.min(100, Math.max(1, parseInt(limit) || 20));
+
+    // Base match condition for summary aggregation across all town shops
+    const allowedOids = allowedShopIds.map(id => new mongoose.Types.ObjectId(id));
+    const aggMatch = managerTownId
+      ? { $or: [{ town: new mongoose.Types.ObjectId(managerTownId) }, { shop: { $in: allowedOids } }, { shops: { $in: allowedOids } }] }
+      : { $or: [{ shop: new mongoose.Types.ObjectId(managerShopId) }, { shops: new mongoose.Types.ObjectId(managerShopId) }] };
+
+    // Compute status counts for manager dashboard tab badges
+    const [countsByStatus, total, orders] = await Promise.all([
+      Order.aggregate([
+        { $match: aggMatch },
+        { $group: { _id: '$status', count: { $sum: 1 } } }
+      ]),
       Order.countDocuments(filter),
       Order.find(filter)
         .populate('customer', 'name phone email')
+        .populate('shop', 'name category address phone')
+        .populate('shops', 'name category address phone')
         .populate('rider', 'name phone')
         .populate('town', 'name district')
         .sort({ createdAt: -1 })
@@ -471,9 +956,27 @@ router.get('/shop', auth, allow('shop_manager'), async (req, res) => {
         .limit(parsedLimit)
     ]);
 
+    const summary = {
+      total: 0,
+      pending: 0,
+      confirmed: 0,
+      preparing: 0,
+      ready_for_pickup: 0,
+      out_for_delivery: 0,
+      delivered: 0,
+      cancelled: 0
+    };
+    countsByStatus.forEach(item => {
+      if (summary[item._id] !== undefined) {
+        summary[item._id] = item.count;
+      }
+      summary.total += item.count;
+    });
+
     res.json({
       success: true,
       data: orders,
+      summary,
       pagination: {
         page: parsedPage,
         limit: parsedLimit,
@@ -492,27 +995,29 @@ router.get('/shop', auth, allow('shop_manager'), async (req, res) => {
 /**
  * PATCH /api/orders/:orderId/confirm
  * Atomically validates stock, decrements inventory, and confirms pending order inside a MongoDB transaction.
+ * Authorized for assigned shop_manager or super_admin.
  */
-router.patch('/:orderId/confirm', auth, allow('shop_manager'), async (req, res) => {
+router.patch('/:orderId/confirm', auth, allow('shop_manager', 'super_admin'), async (req, res) => {
   const { orderId } = req.params;
 
   if (!mongoose.Types.ObjectId.isValid(orderId)) {
     return res.status(400).json({ success: false, message: 'Invalid order ID format.' });
   }
 
-  const managerShopId = req.user.shop?._id || req.user.shop;
-  if (!managerShopId) {
-    return res.status(403).json({ success: false, message: 'Shop manager has no assigned shop.' });
-  }
-
-  // Check shop ownership before transaction
+  // Check shop ownership before transaction for shop_manager
   const initialOrder = await Order.findById(orderId);
   if (!initialOrder) {
     return res.status(404).json({ success: false, message: 'Order not found.' });
   }
 
-  if (initialOrder.shop.toString() !== managerShopId.toString()) {
-    return res.status(403).json({ success: false, message: 'Access denied. You can only confirm orders for your assigned shop.' });
+  if (req.user.role === 'shop_manager') {
+    const managerShopId = req.user.shop?._id || req.user.shop;
+    const managerTownId = req.user.town?._id || req.user.town;
+    const isShopMatch = managerShopId && initialOrder.shop.toString() === managerShopId.toString();
+    const isTownMatch = managerTownId && initialOrder.town && initialOrder.town.toString() === managerTownId.toString();
+    if (!isShopMatch && !isTownMatch) {
+      return res.status(403).json({ success: false, message: 'Access denied. You can only confirm orders for your assigned town or shop.' });
+    }
   }
 
   if (initialOrder.status !== 'pending') {
@@ -526,60 +1031,109 @@ router.patch('/:orderId/confirm', auth, allow('shop_manager'), async (req, res) 
   try {
     let confirmedOrder = null;
 
-    await session.withTransaction(async () => {
-      // Re-fetch order inside transaction to lock document state
-      const order = await Order.findById(orderId).session(session);
-      if (!order) {
-        const err = new Error('Order not found during confirmation transaction.');
-        err.code = 'NOT_FOUND';
-        throw err;
-      }
-
-      if (order.status !== 'pending') {
-        const err = new Error(`Order has already transitioned to '${order.status}'.`);
-        err.code = 'INVALID_STATUS';
-        throw err;
-      }
-
-      if (order.inventory?.reserved) {
-        const err = new Error('Inventory has already been reserved for this order.');
-        err.code = 'ALREADY_RESERVED';
-        throw err;
-      }
-
-      // Atomically decrement stock for every item with conditional stock check
-      for (const item of order.items) {
-        const updatedProduct = await Product.findOneAndUpdate(
-          {
-            _id: item.product,
-            isAvailable: true,
-            stock: { $gte: item.quantity }
-          },
-          { $inc: { stock: -item.quantity } },
-          { session, new: true }
-        );
-
-        if (!updatedProduct) {
-          const err = new Error(`Insufficient stock for product '${item.name}'. Order confirmation aborted.`);
-          err.code = 'INSUFFICIENT_STOCK';
+    try {
+      await session.withTransaction(async () => {
+        // Re-fetch order inside transaction to lock document state
+        const order = await Order.findById(orderId).session(session);
+        if (!order) {
+          const err = new Error('Order not found during confirmation transaction.');
+          err.code = 'NOT_FOUND';
           throw err;
         }
-      }
 
-      // Update Order Status & Inventory tracking
-      order.status = 'confirmed';
-      order.inventory.reserved = true;
-      order.inventory.reservedAt = new Date();
-      order.statusHistory.push({
-        status: 'confirmed',
-        at: new Date(),
-        actor: req.user._id
+        if (order.status !== 'pending') {
+          const err = new Error(`Order has already transitioned to '${order.status}'.`);
+          err.code = 'INVALID_STATUS';
+          throw err;
+        }
+
+        if (order.inventory?.reserved) {
+          const err = new Error('Inventory has already been reserved for this order.');
+          err.code = 'ALREADY_RESERVED';
+          throw err;
+        }
+
+        // Atomically decrement stock for every item with conditional stock check
+        for (const item of order.items) {
+          const updatedProduct = await Product.findOneAndUpdate(
+            {
+              _id: item.product,
+              isAvailable: true,
+              stock: { $gte: item.quantity }
+            },
+            { $inc: { stock: -item.quantity } },
+            { session, new: true }
+          );
+
+          if (!updatedProduct) {
+            const err = new Error(`Insufficient stock for product '${item.name}'. Order confirmation aborted.`);
+            err.code = 'INSUFFICIENT_STOCK';
+            throw err;
+          }
+        }
+
+        // Update Order Status & Inventory tracking
+        order.status = 'confirmed';
+        order.inventory.reserved = true;
+        order.inventory.reservedAt = new Date();
+        order.statusHistory.push({
+          status: 'confirmed',
+          at: new Date(),
+          actor: req.user._id
+        });
+
+        confirmedOrder = await order.save({ session });
       });
-
-      confirmedOrder = await order.save({ session });
-    });
+    } catch (txErr) {
+      // Standalone MongoDB fallback if replica-set transactions are unsupported
+      if (txErr.message?.includes('Transaction numbers are only allowed') || txErr.message?.includes('replica set') || txErr.code === 20) {
+        const order = await Order.findById(orderId);
+        if (!order || order.status !== 'pending' || order.inventory?.reserved) {
+          return res.status(400).json({ success: false, message: 'Cannot confirm order; invalid status or already reserved.' });
+        }
+        const decremented = [];
+        try {
+          for (const item of order.items) {
+            const updated = await Product.findOneAndUpdate(
+              { _id: item.product, isAvailable: true, stock: { $gte: item.quantity } },
+              { $inc: { stock: -item.quantity } },
+              { new: true }
+            );
+            if (!updated) {
+              const err = new Error(`Insufficient stock for product '${item.name}'. Order confirmation aborted.`);
+              err.code = 'INSUFFICIENT_STOCK';
+              throw err;
+            }
+            decremented.push({ product: item.product, quantity: item.quantity });
+          }
+          order.status = 'confirmed';
+          order.inventory.reserved = true;
+          order.inventory.reservedAt = new Date();
+          order.statusHistory.push({
+            status: 'confirmed',
+            at: new Date(),
+            actor: req.user._id
+          });
+          confirmedOrder = await order.save();
+        } catch (err) {
+          for (const d of decremented) {
+            await Product.findByIdAndUpdate(d.product, { $inc: { stock: d.quantity } });
+          }
+          throw err;
+        }
+      } else {
+        throw txErr;
+      }
+    }
 
     orderEvents.emitOrderConfirmed(confirmedOrder);
+
+    // Also notify manager's own shop room
+    const managerShopId = confirmedOrder.shop?._id || confirmedOrder.shop;
+    safeEmit(io => {
+      const payload = orderEvents.sanitizeOrderEventPayload(confirmedOrder);
+      io.to(`shop:${managerShopId}`).emit('order:confirmed', payload);
+    });
 
     res.json({
       success: true,
@@ -601,23 +1155,28 @@ router.patch('/:orderId/confirm', auth, allow('shop_manager'), async (req, res) 
 
 /**
  * PATCH /api/orders/:orderId/preparing
- * Shop Manager marks order as preparing (confirmed -> preparing).
+ * Shop Manager / Super Admin marks order as preparing (confirmed -> preparing).
  */
-router.patch('/:orderId/preparing', auth, allow('shop_manager'), async (req, res) => {
+router.patch('/:orderId/preparing', auth, allow('shop_manager', 'super_admin'), async (req, res) => {
   try {
     const { orderId } = req.params;
     if (!mongoose.Types.ObjectId.isValid(orderId)) {
       return res.status(400).json({ success: false, message: 'Invalid order ID format.' });
     }
 
-    const managerShopId = req.user.shop?._id || req.user.shop;
     const order = await Order.findById(orderId);
     if (!order) {
       return res.status(404).json({ success: false, message: 'Order not found.' });
     }
 
-    if (order.shop.toString() !== managerShopId.toString()) {
-      return res.status(403).json({ success: false, message: 'Access denied. You can only manage orders for your assigned shop.' });
+    if (req.user.role === 'shop_manager') {
+      const managerShopId = req.user.shop?._id || req.user.shop;
+      const managerTownId = req.user.town?._id || req.user.town;
+      const isShopMatch = managerShopId && order.shop.toString() === managerShopId.toString();
+      const isTownMatch = managerTownId && order.town && order.town.toString() === managerTownId.toString();
+      if (!isShopMatch && !isTownMatch) {
+        return res.status(403).json({ success: false, message: 'Access denied. You can only manage orders for your assigned town or shop.' });
+      }
     }
 
     if (order.status !== 'confirmed') {
@@ -638,6 +1197,12 @@ router.patch('/:orderId/preparing', auth, allow('shop_manager'), async (req, res
 
     orderEvents.emitOrderPreparing(order);
 
+    // Also notify manager's own shop room
+    safeEmit(io => {
+      const payload = orderEvents.sanitizeOrderEventPayload(order);
+      io.to(`shop:${order.shop}`).emit('order:preparing', payload);
+    });
+
     res.json({
       success: true,
       message: 'Order is now being prepared.',
@@ -650,9 +1215,9 @@ router.patch('/:orderId/preparing', auth, allow('shop_manager'), async (req, res
 
 /**
  * PATCH /api/orders/:orderId/ready
- * Shop Manager marks order as ready for pickup and commits estimated delivery time.
+ * Shop Manager / Super Admin marks order as ready for pickup and commits estimated delivery time.
  */
-router.patch('/:orderId/ready', auth, allow('shop_manager'), async (req, res) => {
+router.patch('/:orderId/ready', auth, allow('shop_manager', 'super_admin'), async (req, res) => {
   try {
     const { orderId } = req.params;
     const { estimatedDeliveryMinutes } = req.body;
@@ -669,14 +1234,19 @@ router.patch('/:orderId/ready', auth, allow('shop_manager'), async (req, res) =>
       });
     }
 
-    const managerShopId = req.user.shop?._id || req.user.shop;
     const order = await Order.findById(orderId);
     if (!order) {
       return res.status(404).json({ success: false, message: 'Order not found.' });
     }
 
-    if (order.shop.toString() !== managerShopId.toString()) {
-      return res.status(403).json({ success: false, message: 'Access denied. You can only manage orders for your assigned shop.' });
+    if (req.user.role === 'shop_manager') {
+      const managerShopId = req.user.shop?._id || req.user.shop;
+      const managerTownId = req.user.town?._id || req.user.town;
+      const isShopMatch = managerShopId && order.shop.toString() === managerShopId.toString();
+      const isTownMatch = managerTownId && order.town && order.town.toString() === managerTownId.toString();
+      if (!isShopMatch && !isTownMatch) {
+        return res.status(403).json({ success: false, message: 'Access denied. You can only manage orders for your assigned town or shop.' });
+      }
     }
 
     if (!['confirmed', 'preparing'].includes(order.status)) {
@@ -701,6 +1271,14 @@ router.patch('/:orderId/ready', auth, allow('shop_manager'), async (req, res) =>
 
     orderEvents.emitOrderReady(order);
 
+    // Also notify manager's own shop room
+    const managerShopId = order.shop?._id || order.shop;
+    safeEmit(io => {
+      const payload = orderEvents.sanitizeOrderEventPayload(order);
+      io.to(`shop:${managerShopId}`).emit('order:ready_for_pickup', payload);
+      io.to(`shop:${managerShopId}`).emit('order:ready', payload);
+    });
+
     res.json({
       success: true,
       message: 'Order marked as ready for pickup.',
@@ -713,9 +1291,9 @@ router.patch('/:orderId/ready', auth, allow('shop_manager'), async (req, res) =>
 
 /**
  * PATCH /api/orders/:orderId/assign-rider
- * Shop Manager assigns a delivery partner from the same town to the order.
+ * Shop Manager or Super Admin assigns a delivery partner from the same town to the order.
  */
-router.patch('/:orderId/assign-rider', auth, allow('shop_manager'), async (req, res) => {
+router.patch('/:orderId/assign-rider', auth, allow('shop_manager', 'super_admin'), async (req, res) => {
   try {
     const { orderId } = req.params;
     const { riderId } = req.body;
@@ -728,14 +1306,20 @@ router.patch('/:orderId/assign-rider', auth, allow('shop_manager'), async (req, 
       return res.status(400).json({ success: false, message: 'Valid riderId is required.' });
     }
 
-    const managerShopId = req.user.shop?._id || req.user.shop;
     const order = await Order.findById(orderId);
     if (!order) {
       return res.status(404).json({ success: false, message: 'Order not found.' });
     }
 
-    if (order.shop.toString() !== managerShopId.toString()) {
-      return res.status(403).json({ success: false, message: 'Access denied. You can only assign riders for your assigned shop.' });
+    if (req.user.role === 'shop_manager') {
+      const managerShopId = req.user.shop?._id || req.user.shop || '';
+      const managerTownId = req.user.town?._id || req.user.town;
+      if (order.shop.toString() !== managerShopId.toString()) {
+        const isTownMatch = managerTownId && order.town.toString() === managerTownId.toString();
+        if (!isTownMatch) {
+          return res.status(403).json({ success: false, message: 'Access denied. You can only assign riders for your assigned location or shop.' });
+        }
+      }
     }
 
     if (!['ready_for_pickup', 'preparing', 'confirmed'].includes(order.status)) {
@@ -760,9 +1344,39 @@ router.patch('/:orderId/assign-rider', auth, allow('shop_manager'), async (req, 
     }
 
     order.rider = rider._id;
+    order.statusHistory.push({
+      status: 'rider_assigned',
+      at: new Date(),
+      actor: req.user._id
+    });
     await order.save();
 
+    // Populate rider and shops before emitting & returning
+    await order.populate('rider', 'name phone email town');
+    await order.populate('shop', 'name category address phone location');
+    await order.populate('shops', 'name category address phone location');
+
     orderEvents.emitOrderRiderAssigned(order, rider);
+
+    // Also notify shop and town rooms
+    safeEmit(io => {
+      const payload = orderEvents.sanitizeOrderEventPayload(order);
+      payload.rider = {
+        id: rider._id.toString(),
+        name: rider.name,
+        phone: rider.phone || ''
+      };
+      const shopIds = (payload.shopIds || []).length > 0
+        ? payload.shopIds
+        : [order.shop?._id || order.shop].filter(Boolean).map(id => id.toString());
+      for (const sId of shopIds) {
+        io.to(`shop:${sId}`).emit('order:rider_assigned', payload);
+      }
+      if (order.town) {
+        const tId = order.town._id ? order.town._id.toString() : order.town.toString();
+        io.to(`town:${tId}`).emit('order:rider_assigned', payload);
+      }
+    });
 
     res.json({
       success: true,
@@ -800,6 +1414,7 @@ router.get('/rider/tasks', auth, allow('rider'), async (req, res) => {
       Order.countDocuments(filter),
       Order.find(filter)
         .populate('shop', 'name address phone category location')
+        .populate('shops', 'name address phone category location')
         .populate('town', 'name district')
         .sort({ createdAt: -1 })
         .skip((parsedPage - 1) * parsedLimit)
@@ -855,9 +1470,34 @@ router.patch('/:orderId/pickup', auth, allow('rider'), async (req, res) => {
       actor: req.user._id
     });
 
+    // Optional initial rider GPS coordinates sent at pickup confirmation
+    const { lat, lng, heading, speed, timestamp } = req.body || {};
+    let hasInitialGps = false;
+    if (lat !== undefined && lng !== undefined) {
+      const numLat = Number(lat);
+      const numLng = Number(lng);
+      if (isValidCoordinate(numLat, numLng) && !(numLat === 0 && numLng === 0)) {
+        const parsedTime = timestamp ? new Date(timestamp) : new Date();
+        order.riderLocation = {
+          lat: numLat,
+          lng: numLng,
+          heading: Number.isFinite(Number(heading)) ? Number(heading) : null,
+          speed: Number.isFinite(Number(speed)) ? Number(speed) : null,
+          updatedAt: isNaN(parsedTime.getTime()) ? new Date() : parsedTime
+        };
+        hasInitialGps = true;
+      }
+    }
+
     await order.save();
+    await order.populate('shop', 'name address phone category location');
+    await order.populate('shops', 'name address phone category location');
+    await order.populate('town', 'name district');
 
     orderEvents.emitOrderPickedUp(order);
+    if (hasInitialGps && order.riderLocation) {
+      orderEvents.emitRiderLocationUpdated(order._id, order.riderLocation, order.customer);
+    }
 
     res.json({
       success: true,
@@ -988,12 +1628,126 @@ router.patch('/:orderId/delivered', auth, allow('rider'), async (req, res) => {
 router.patch('/:orderId/location', auth, allow('rider'), async (req, res) => {
   try {
     const { orderId } = req.params;
-    const { lat, lng } = req.body;
+    const { lat, lng, timestamp, heading, speed } = req.body;
 
-    const result = await updateRiderLocation(orderId, req.user._id, { lat, lng });
+    const result = await updateRiderLocation(orderId, req.user._id, { lat, lng, timestamp, heading, speed });
     res.json({ success: true, message: 'Location updated successfully.', data: result.location });
   } catch (err) {
     res.status(err.status || 500).json({ success: false, message: err.message || 'Failed to update delivery partner location.' });
+  }
+});
+
+/**
+ * GET /api/orders/:orderId/route
+ * Returns Mappls shortest road route between the assigned rider's position (or shop)
+ * and the customer delivery destination for in-app navigation and live tracking polylines.
+ */
+router.get('/:orderId/route', auth, async (req, res) => {
+  try {
+    const { orderId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(orderId)) {
+      return res.status(400).json({ success: false, message: 'Invalid order ID format.' });
+    }
+
+    const order = await Order.findById(orderId)
+      .populate('shop', 'name address location')
+      .populate('shops', 'name address location');
+    if (!order) {
+      return res.status(404).json({ success: false, message: 'Order not found.' });
+    }
+
+    // Role-based authorization: Rider assigned to order, Customer who owns order, Super Admin, or Shop/Town Manager
+    const isAssignedRider = req.user.role === 'rider' && order.rider && order.rider.equals(req.user._id);
+    const isCustomerOwner = req.user.role === 'customer' && order.customer.equals(req.user._id);
+    const isSuperAdmin = req.user.role === 'super_admin';
+    const mgrShopId = req.user.shop?._id || req.user.shop;
+    const mgrTownId = req.user.town?._id || req.user.town;
+    const isShopManager = req.user.role === 'shop_manager' && (
+      (mgrShopId && order.shop && order.shop._id.equals(mgrShopId)) ||
+      (mgrTownId && order.town && order.town.equals(mgrTownId))
+    );
+
+    if (!isAssignedRider && !isCustomerOwner && !isSuperAdmin && !isShopManager) {
+      return res.status(403).json({ success: false, message: 'Access denied to order route data.' });
+    }
+
+    // Determine origin: live query coords, stored riderLocation, or shop location
+    let originCoords = null;
+    if (req.query.lat !== undefined && req.query.lng !== undefined) {
+      const qLat = Number(req.query.lat);
+      const qLng = Number(req.query.lng);
+      if (isValidCoordinate(qLat, qLng) && !(qLat === 0 && qLng === 0)) {
+        originCoords = { lat: qLat, lng: qLng };
+      }
+    }
+
+    if (!originCoords && order.riderLocation?.lat && order.riderLocation?.lng) {
+      originCoords = { lat: order.riderLocation.lat, lng: order.riderLocation.lng };
+    }
+
+    if (!originCoords && order.shop?.location) {
+      originCoords = deliveryPricingService.extractCoordinates(order.shop.location);
+    }
+
+    const destCoords = deliveryPricingService.extractCoordinates(order.deliveryLocation);
+
+    if (!originCoords || !destCoords) {
+      return res.status(400).json({ success: false, message: 'Could not determine route coordinates.' });
+    }
+
+    const rawShops = Array.isArray(order.shops) && order.shops.length > 0 ? order.shops : (order.shop ? [order.shop] : []);
+    const shopWaypoints = rawShops
+      .map((s) => {
+        const coords = deliveryPricingService.extractCoordinates(s?.location);
+        if (!coords) return null;
+        return {
+          id: (s._id || s.id || '').toString(),
+          name: s.name || 'Shop',
+          address: s.address || '',
+          lat: coords.lat,
+          lng: coords.lng
+        };
+      })
+      .filter(Boolean);
+
+    const routeData = await deliveryPricingService.getShortestRoute(originCoords, destCoords);
+    res.json({
+      success: true,
+      data: {
+        route: {
+          distanceKm: routeData.distanceKm,
+          durationMinutes: routeData.durationMinutes,
+          geometry: routeData.geometry,
+          steps: Array.isArray(routeData.steps) ? routeData.steps : [],
+          provider: routeData.provider,
+          source: routeData.provider || 'mappls_shortest_route',
+          mode: 'driving'
+        },
+        origin: originCoords,
+        destination: destCoords,
+        waypoints: {
+          shops: shopWaypoints,
+          rider: order.riderLocation?.lat && order.riderLocation?.lng ? {
+            lat: order.riderLocation.lat,
+            lng: order.riderLocation.lng,
+            heading: order.riderLocation.heading ?? null,
+            updatedAt: order.riderLocation.updatedAt || null
+          } : null,
+          home: destCoords
+        },
+        distanceKm: routeData.distanceKm,
+        durationMinutes: routeData.durationMinutes,
+        geometry: routeData.geometry,
+        steps: Array.isArray(routeData.steps) ? routeData.steps : [],
+        provider: routeData.provider
+      }
+    });
+  } catch (err) {
+    res.status(err.status || 503).json({
+      success: false,
+      code: err.code || 'ROUTING_SERVICE_UNAVAILABLE',
+      message: err.message || 'Route calculation failed.'
+    });
   }
 });
 
@@ -1010,6 +1764,7 @@ router.get('/:orderId', auth, async (req, res) => {
 
     const order = await Order.findById(orderId)
       .populate('shop', 'name category address phone location')
+      .populate('shops', 'name category address phone location')
       .populate('town', 'name district')
       .populate('rider', 'name phone')
       .populate('customer', 'name phone email');
@@ -1036,8 +1791,15 @@ router.get('/:orderId', auth, async (req, res) => {
 
     if (role === 'shop_manager') {
       const managerShopId = req.user.shop?._id || req.user.shop;
-      if (!managerShopId || order.shop._id.toString() !== managerShopId.toString()) {
-        return res.status(403).json({ success: false, message: 'Access denied. Order belongs to another shop.' });
+      const managerTownId = req.user.town?._id || req.user.town;
+      const isShopMatch = managerShopId && (
+        (order.shop && (order.shop._id || order.shop).toString() === managerShopId.toString()) ||
+        (Array.isArray(order.shops) && order.shops.some(s => (s._id || s).toString() === managerShopId.toString()))
+      );
+      const isTownMatch = managerTownId && order.town && (order.town._id || order.town).toString() === managerTownId.toString();
+
+      if (!isShopMatch && !isTownMatch) {
+        return res.status(403).json({ success: false, message: 'Access denied. Order belongs to another shop/town.' });
       }
       return res.json({ success: true, data: order });
     }

@@ -4,23 +4,44 @@ const { isValidCoordinate } = require('../utils/geo');
 const { emitRiderLocationUpdated } = require('./orderEvents');
 
 /**
- * Authoritative Rider Location Update Service
+ * ==============================================================================
+ * JesFi Version 2.0 — Stage 6.2.7A: Authoritative Rider Location Update Service
+ * ==============================================================================
  * Shared between REST API (PATCH /api/orders/:orderId/location) and Socket.IO (rider:location_update).
+ *
+ * Rules:
+ *  - Only the authenticated assigned rider can update their order's location.
+ *  - Location updates are permitted strictly while out_for_delivery.
+ *  - Validates latitude, longitude, timestamp, and order assignment.
+ *  - Discards out-of-order or duplicate updates (newTimestamp <= existingTimestamp).
+ *  - Broadcasts exclusively to authorized order rooms (order:{orderId}) and assigned customer.
+ *  - Does NOT leak coordinates across unrelated orders or customers.
+ * ==============================================================================
  *
  * @param {string} orderId MongoDB ObjectId of target order
  * @param {string|mongoose.Types.ObjectId} riderUserId Authenticated delivery partner user ID
- * @param {object} coords { lat, lng } coordinates
- * @returns {Promise<{success: boolean, location: object, orderId: string}>}
+ * @param {object} updateData { lat, lng, timestamp, heading, speed }
+ * @returns {Promise<{success: boolean, location: object, orderId: string, discarded?: boolean}>}
  */
-async function updateRiderLocation(orderId, riderUserId, { lat, lng }) {
+async function updateRiderLocation(orderId, riderUserId, { lat, lng, timestamp, heading, speed } = {}) {
   if (!orderId || !mongoose.Types.ObjectId.isValid(orderId)) {
     const err = new Error('Invalid order ID format.');
     err.status = 400;
     throw err;
   }
 
-  if (!isValidCoordinate(lat, lng)) {
+  const numLat = Number(lat);
+  const numLng = Number(lng);
+
+  if (!isValidCoordinate(numLat, numLng)) {
     const err = new Error('Invalid GPS coordinates. Latitude must be between -90 and 90; longitude between -180 and 180.');
+    err.status = 400;
+    throw err;
+  }
+
+  // Reject impossible null-island coordinates
+  if (numLat === 0 && numLng === 0) {
+    const err = new Error('Invalid GPS coordinates: Null island (0, 0) is rejected.');
     err.status = 400;
     throw err;
   }
@@ -46,20 +67,44 @@ async function updateRiderLocation(orderId, riderUserId, { lat, lng }) {
     throw err;
   }
 
-  const numLat = Number(lat);
-  const numLng = Number(lng);
-  const now = new Date();
+  // 3. Timestamp Sequence Protection against out-of-order or duplicate events
+  let updateTime = new Date();
+  if (timestamp) {
+    const parsedTime = new Date(timestamp);
+    if (isNaN(parsedTime.getTime())) {
+      const err = new Error('Invalid timestamp format.');
+      err.status = 400;
+      throw err;
+    }
+    updateTime = parsedTime;
+
+    // If order already has a newer location update recorded, discard this out-of-order update
+    if (order.riderLocation?.updatedAt && updateTime.getTime() <= new Date(order.riderLocation.updatedAt).getTime()) {
+      return {
+        success: false,
+        discarded: true,
+        message: 'Out-of-order location update discarded.',
+        orderId: order._id.toString(),
+        location: order.riderLocation
+      };
+    }
+  }
+
+  const numHeading = Number.isFinite(Number(heading)) ? Number(heading) : null;
+  const numSpeed = Number.isFinite(Number(speed)) ? Number(speed) : null;
 
   order.riderLocation = {
     lat: numLat,
     lng: numLng,
-    updatedAt: now
+    heading: numHeading,
+    speed: numSpeed,
+    updatedAt: updateTime
   };
 
   await order.save();
 
   // Broadcast real-time event to authorized participants in order:{orderId}
-  emitRiderLocationUpdated(order._id, order.riderLocation);
+  emitRiderLocationUpdated(order._id, order.riderLocation, order.customer);
 
   return {
     success: true,
@@ -71,4 +116,3 @@ async function updateRiderLocation(orderId, riderUserId, { lat, lng }) {
 module.exports = {
   updateRiderLocation
 };
-

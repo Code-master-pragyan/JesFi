@@ -10,6 +10,7 @@ const Product = require('../models/Product');
 const Order = require('../models/Order');
 
 const { auth, allow } = require('../middleware');
+const { geocodeAddress } = require('../services/geocodingService');
 
 // Strict Super Admin Access Guard across all routes in this router
 router.use(auth);
@@ -45,23 +46,47 @@ function isValidPoint(location) {
 /**
  * POST /api/admin/towns
  * Creates a new town with GeoJSON point and service radius.
+ * Supports auto-geocoding from physical address / landmark and direct Town Manager provisioning.
  */
 router.post('/towns', async (req, res) => {
   try {
-    const { name, district, location, serviceRadiusKm, isActive } = req.body;
+    const { name, district, location, address, serviceRadiusKm, isActive, manager, managerId } = req.body;
 
     if (!name || typeof name !== 'string' || !name.trim()) {
       return res.status(400).json({ success: false, message: 'Town name is required.' });
     }
 
-    if (!isValidPoint(location)) {
+    const cleanDistrict = (district || process.env.DISTRICT_NAME || 'Darrang').trim();
+
+    // Resolve location via coordinates or geocoding
+    let targetLocation = location;
+    let geocodedInfo = null;
+
+    if (!isValidPoint(targetLocation)) {
+      const queryAddress = address && address.trim() ? address.trim() : name.trim();
+      try {
+        const geoResult = await geocodeAddress(queryAddress, cleanDistrict);
+        targetLocation = {
+          type: 'Point',
+          coordinates: [geoResult.lng, geoResult.lat]
+        };
+        geocodedInfo = geoResult;
+      } catch (geoErr) {
+        return res.status(400).json({
+          success: false,
+          message: `Failed to geocode address '${queryAddress}': ${geoErr.message}. Please provide a valid address or coordinates.`
+        });
+      }
+    }
+
+    if (!isValidPoint(targetLocation)) {
       return res.status(400).json({
         success: false,
-        message: 'Valid GeoJSON location [longitude (-180..180), latitude (-90..90)] is required.'
+        message: 'Valid GeoJSON location [longitude (-180..180), latitude (-90..90)] or geocodable address is required.'
       });
     }
 
-    const radius = Number(serviceRadiusKm);
+    const radius = Number(serviceRadiusKm) || 20;
     if (!Number.isFinite(radius) || radius < 1) {
       return res.status(400).json({ success: false, message: 'Service radius must be at least 1 km.' });
     }
@@ -72,21 +97,68 @@ router.post('/towns', async (req, res) => {
       return res.status(409).json({ success: false, message: `Town with name '${name.trim()}' already exists.` });
     }
 
+    // Check manager email duplication upfront if manager creation requested
+    if (manager && typeof manager === 'object' && manager.email) {
+      const existingEmail = await User.findOne({ email: manager.email.toLowerCase().trim() });
+      if (existingEmail) {
+        return res.status(409).json({ success: false, message: `Manager email '${manager.email.trim()}' is already registered.` });
+      }
+      if (!manager.name || !manager.name.trim()) {
+        return res.status(400).json({ success: false, message: 'Manager name is required.' });
+      }
+      if (!manager.password || manager.password.length < 6) {
+        return res.status(400).json({ success: false, message: 'Manager password must be at least 6 characters.' });
+      }
+    }
+
     const town = await Town.create({
       name: name.trim(),
-      district: (district || 'Kozhikode').trim(),
+      district: cleanDistrict,
       location: {
         type: 'Point',
-        coordinates: [Number(location.coordinates[0]), Number(location.coordinates[1])]
+        coordinates: [Number(targetLocation.coordinates[0]), Number(targetLocation.coordinates[1])]
       },
       serviceRadiusKm: radius,
       isActive: isActive !== undefined ? Boolean(isActive) : true
     });
 
+    // Handle direct Town Manager registration / provisioning
+    let assignedManagerDoc = null;
+    if (manager && typeof manager === 'object' && manager.email && manager.password) {
+      const passwordHash = await bcrypt.hash(manager.password, 12);
+      assignedManagerDoc = await User.create({
+        name: manager.name.trim(),
+        email: manager.email.toLowerCase().trim(),
+        phone: (manager.phone || '').trim(),
+        passwordHash,
+        role: 'shop_manager', // Town Location Manager
+        town: town._id,
+        shop: null,
+        isActive: true
+      });
+      town.manager = assignedManagerDoc._id;
+      await town.save();
+    } else if (managerId && mongoose.Types.ObjectId.isValid(managerId)) {
+      const existingManager = await User.findOne({ _id: managerId, role: 'shop_manager' });
+      if (existingManager) {
+        existingManager.town = town._id;
+        await existingManager.save();
+        town.manager = existingManager._id;
+        await town.save();
+        assignedManagerDoc = existingManager;
+      }
+    }
+
+    const populatedTown = await Town.findById(town._id)
+      .populate('manager', 'name email phone isActive');
+
     res.status(201).json({
       success: true,
-      message: 'Town created successfully.',
-      data: town
+      message: assignedManagerDoc
+        ? `Town Hub '${town.name}' and Town Manager '${assignedManagerDoc.name}' created successfully.`
+        : `Town Hub '${town.name}' created successfully.`,
+      data: populatedTown,
+      geocoding: geocodedInfo
     });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to create town.', error: err.message });
@@ -115,7 +187,12 @@ router.get('/towns', async (req, res) => {
 
     const [total, towns] = await Promise.all([
       Town.countDocuments(filter),
-      Town.find(filter).sort({ name: 1 }).skip(skip).limit(limit).lean()
+      Town.find(filter)
+        .populate('manager', 'name email phone isActive')
+        .sort({ name: 1 })
+        .skip(skip)
+        .limit(limit)
+        .lean()
     ]);
 
     res.json({
@@ -143,7 +220,9 @@ router.get('/towns/:townId', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid town ID format.' });
     }
 
-    const town = await Town.findById(townId).lean();
+    const town = await Town.findById(townId)
+      .populate('manager', 'name email phone isActive')
+      .lean();
     if (!town) {
       return res.status(404).json({ success: false, message: 'Town not found.' });
     }
@@ -693,6 +772,23 @@ router.patch('/shops/:shopId/status', async (req, res) => {
     shop.isActive = targetStatus;
     await shop.save();
 
+    // Broadcast status change via Socket.IO scoped to town and shop rooms
+    try {
+      const io = require('../socket').getIO();
+      if (io) {
+        const townIdStr = (shop.town?._id || shop.town).toString();
+        const shopIdStr = shop._id.toString();
+        const payload = {
+          shopId: shopIdStr,
+          townId: townIdStr,
+          isAcceptingOrders: shop.isAcceptingOrders,
+          isActive: shop.isActive
+        };
+        io.to(`town:${townIdStr}`).emit('shop:status_changed', payload);
+        io.to(`shop:${shopIdStr}`).emit('shop:status_changed', payload);
+      }
+    } catch {}
+
     res.json({
       success: true,
       message: `Shop ${targetStatus ? 'activated' : 'deactivated'} successfully.`,
@@ -730,7 +826,7 @@ router.get('/users', async (req, res) => {
     }
 
     if (req.query.shop && mongoose.Types.ObjectId.isValid(req.query.shop)) {
-      filter.shop = req.query.shop;
+      filter.$or = [{ shop: req.query.shop }, { shops: req.query.shop }];
     }
 
     if (req.query.isActive !== undefined && req.query.isActive !== '') {
@@ -826,6 +922,237 @@ router.patch('/shops/:shopId/manager', async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to assign shop manager.', error: err.message });
+  }
+});
+
+// =============================================================================
+// LOCATION / TOWN MANAGERS (SUPER ADMIN GOVERNANCE)
+// Exactly one Location Manager per Town/Place
+// =============================================================================
+
+/**
+ * GET /api/admin/managers
+ * Lists all Location Managers across towns, their assigned town, and shop count.
+ */
+router.get('/managers', async (req, res) => {
+  try {
+    const { page, limit, skip } = getPagination(req);
+    const filter = { role: 'shop_manager' };
+
+    if (req.query.town && mongoose.Types.ObjectId.isValid(req.query.town)) {
+      filter.town = req.query.town;
+    }
+    if (req.query.isActive !== undefined && req.query.isActive !== '') {
+      filter.isActive = req.query.isActive === 'true';
+    }
+    if (req.query.search) {
+      const safe = req.query.search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      filter.$or = [
+        { name: { $regex: safe, $options: 'i' } },
+        { email: { $regex: safe, $options: 'i' } },
+        { phone: { $regex: safe, $options: 'i' } }
+      ];
+    }
+
+    const [total, managers] = await Promise.all([
+      User.countDocuments(filter),
+      User.find(filter)
+        .select('-passwordHash')
+        .populate('town', 'name district location serviceRadiusKm isActive')
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean()
+    ]);
+
+    const managersWithShopCount = await Promise.all(
+      managers.map(async (m) => {
+        const shopCount = m.town ? await Shop.countDocuments({ town: m.town._id, isActive: true }) : 0;
+        return {
+          ...m,
+          shopCount
+        };
+      })
+    );
+
+    res.json({
+      success: true,
+      count: managersWithShopCount.length,
+      total,
+      page,
+      limit,
+      pages: Math.ceil(total / limit) || 1,
+      data: managersWithShopCount
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to retrieve location managers.', error: err.message });
+  }
+});
+
+/**
+ * POST /api/admin/managers
+ * Provisions a new Location Manager and binds them strictly 1-to-1 to a Town.
+ */
+router.post('/managers', async (req, res) => {
+  try {
+    const { name, email, phone, password, town, townId } = req.body;
+    const targetTownId = town || townId;
+
+    if (!name || !name.trim()) return res.status(400).json({ success: false, message: 'Manager name is required.' });
+    if (!email || !email.trim()) return res.status(400).json({ success: false, message: 'Manager email is required.' });
+    if (!password || password.length < 6) return res.status(400).json({ success: false, message: 'Password must be at least 6 characters.' });
+
+    if (!targetTownId || !mongoose.Types.ObjectId.isValid(targetTownId)) {
+      return res.status(400).json({ success: false, message: 'Valid town reference is required.' });
+    }
+
+    const townDoc = await Town.findById(targetTownId);
+    if (!townDoc) {
+      return res.status(404).json({ success: false, message: 'Referenced town does not exist.' });
+    }
+
+    // Enforce 1 Location = 1 Location Manager
+    const existingManager = await User.findOne({ town: townDoc._id, role: 'shop_manager', isActive: true });
+    if (existingManager) {
+      return res.status(409).json({
+        success: false,
+        message: `Location '${townDoc.name}' already has an assigned manager ('${existingManager.name}'). Exactly one manager is permitted per location.`
+      });
+    }
+
+    const existingEmail = await User.findOne({ email: email.toLowerCase().trim() });
+    if (existingEmail) {
+      return res.status(409).json({ success: false, message: 'User with this email already exists.' });
+    }
+
+    const passwordHash = await bcrypt.hash(password, 12);
+
+    const manager = await User.create({
+      name: name.trim(),
+      email: email.toLowerCase().trim(),
+      phone: (phone || '').trim(),
+      passwordHash,
+      role: 'shop_manager', // Location Manager
+      town: townDoc._id,
+      shop: null,
+      isActive: true
+    });
+
+    // Update town's manager reference
+    townDoc.manager = manager._id;
+    await townDoc.save();
+
+    const populated = await User.findById(manager._id)
+      .select('-passwordHash')
+      .populate('town', 'name district location serviceRadiusKm');
+
+    res.status(201).json({
+      success: true,
+      message: `Location Manager created successfully for ${townDoc.name}.`,
+      data: populated
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to create location manager.', error: err.message });
+  }
+});
+
+/**
+ * PATCH /api/admin/managers/:managerId
+ * Updates Location Manager profile or reassigns their town.
+ */
+router.patch('/managers/:managerId', async (req, res) => {
+  try {
+    const { managerId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(managerId)) {
+      return res.status(400).json({ success: false, message: 'Invalid manager ID format.' });
+    }
+
+    const manager = await User.findOne({ _id: managerId, role: 'shop_manager' });
+    if (!manager) {
+      return res.status(404).json({ success: false, message: 'Location Manager not found.' });
+    }
+
+    const { name, phone, password, town, townId, isActive } = req.body;
+    const targetTownId = town !== undefined ? town : townId;
+
+    if (name && name.trim()) manager.name = name.trim();
+    if (phone !== undefined) manager.phone = String(phone).trim();
+    if (password && password.length >= 6) {
+      manager.passwordHash = await bcrypt.hash(password, 12);
+    }
+    if (isActive !== undefined) {
+      manager.isActive = Boolean(isActive);
+    }
+
+    if (targetTownId && mongoose.Types.ObjectId.isValid(targetTownId) && (!manager.town || manager.town.toString() !== targetTownId.toString())) {
+      const newTown = await Town.findById(targetTownId);
+      if (!newTown) {
+        return res.status(404).json({ success: false, message: 'Destination town does not exist.' });
+      }
+
+      // Check if destination town already has an assigned manager
+      const existingInNewTown = await User.findOne({ _id: { $ne: manager._id }, town: newTown._id, role: 'shop_manager', isActive: true });
+      if (existingInNewTown) {
+        return res.status(409).json({
+          success: false,
+          message: `Destination town '${newTown.name}' already has an active manager ('${existingInNewTown.name}').`
+        });
+      }
+
+      // Unbind old town if any
+      if (manager.town) {
+        await Town.findByIdAndUpdate(manager.town, { manager: null });
+      }
+
+      manager.town = newTown._id;
+      newTown.manager = manager._id;
+      await newTown.save();
+    }
+
+    await manager.save();
+
+    const populated = await User.findById(manager._id)
+      .select('-passwordHash')
+      .populate('town', 'name district location serviceRadiusKm');
+
+    res.json({
+      success: true,
+      message: 'Location Manager updated successfully.',
+      data: populated
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to update location manager.', error: err.message });
+  }
+});
+
+/**
+ * DELETE /api/admin/managers/:managerId
+ * Deactivates Location Manager and clears town assignment.
+ */
+router.delete('/managers/:managerId', async (req, res) => {
+  try {
+    const { managerId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(managerId)) {
+      return res.status(400).json({ success: false, message: 'Invalid manager ID format.' });
+    }
+
+    const manager = await User.findOne({ _id: managerId, role: 'shop_manager' });
+    if (!manager) {
+      return res.status(404).json({ success: false, message: 'Location Manager not found.' });
+    }
+
+    manager.isActive = false;
+    if (manager.town) {
+      await Town.findByIdAndUpdate(manager.town, { manager: null });
+    }
+    await manager.save();
+
+    res.json({
+      success: true,
+      message: 'Location Manager deactivated successfully.'
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to deactivate location manager.', error: err.message });
   }
 });
 
@@ -1071,7 +1398,7 @@ router.get('/orders', async (req, res) => {
       filter.town = req.query.town;
     }
     if (req.query.shop && mongoose.Types.ObjectId.isValid(req.query.shop)) {
-      filter.shop = req.query.shop;
+      filter.$or = [{ shop: req.query.shop }, { shops: req.query.shop }];
     }
     if (req.query.rider && mongoose.Types.ObjectId.isValid(req.query.rider)) {
       filter.rider = req.query.rider;
@@ -1101,6 +1428,7 @@ router.get('/orders', async (req, res) => {
       Order.find(filter)
         .populate('customer', 'name email phone')
         .populate('shop', 'name category address phone')
+        .populate('shops', 'name category address phone')
         .populate('town', 'name district')
         .populate('rider', 'name phone')
         .sort({ createdAt: -1 })
@@ -1137,6 +1465,7 @@ router.get('/orders/:orderId', async (req, res) => {
     const order = await Order.findById(orderId)
       .populate('customer', 'name email phone')
       .populate('shop', 'name category address phone location')
+      .populate('shops', 'name category address phone location')
       .populate('town', 'name district')
       .populate('rider', 'name phone')
       .populate('statusHistory.actor', 'name role')
@@ -1308,6 +1637,8 @@ router.get('/analytics/overview', async (req, res) => {
           _id: null,
           grossOrderValue: { $sum: '$totalAmount' },
           grossSales: { $sum: '$subtotal' },
+          totalWholesaleValue: { $sum: '$financials.totalWholesaleValue' },
+          realizedProductMargin: { $sum: '$financials.totalProductMargin' },
           deliveryFeeRevenue: { $sum: '$deliveryFee' },
           realizedCommissionRevenue: { $sum: '$financials.platformCommissionAmount' },
           shopPayoutTotal: { $sum: '$financials.shopPayoutAmount' },
@@ -1320,6 +1651,8 @@ router.get('/analytics/overview', async (req, res) => {
     const fin = financialAgg[0] || {
       grossOrderValue: 0,
       grossSales: 0,
+      totalWholesaleValue: 0,
+      realizedProductMargin: 0,
       deliveryFeeRevenue: 0,
       realizedCommissionRevenue: 0,
       shopPayoutTotal: 0,
@@ -1386,6 +1719,8 @@ router.get('/analytics/overview', async (req, res) => {
         financials: {
           grossOrderValue: fin.grossOrderValue,
           grossSales: fin.grossSales,
+          totalWholesaleValue: fin.totalWholesaleValue || fin.shopPayoutTotal,
+          realizedProductMargin: fin.realizedProductMargin || fin.realizedCommissionRevenue,
           deliveryFeeRevenue: fin.deliveryFeeRevenue,
           realizedCommissionRevenue: fin.realizedCommissionRevenue,
           shopPayoutTotal: fin.shopPayoutTotal,
@@ -1861,6 +2196,70 @@ router.get('/dashboard', async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to retrieve dashboard data.', error: err.message });
+  }
+});
+
+// ============================================================================
+// 10. HOMEPAGE SHOWCASE BANNER MANAGEMENT APIS
+// ============================================================================
+router.use('/homepage-showcase', require('./showcase'));
+
+// ============================================================================
+// 11. SUPER ADMIN PROFILE & SECURITY APIS
+// ============================================================================
+
+/**
+ * PUT /api/admin/profile/password
+ * Direct endpoint for Super Admin to rotate password.
+ */
+router.put('/profile/password', async (req, res) => {
+  try {
+    const { currentPassword, newPassword, confirmPassword } = req.body;
+
+    if (!currentPassword || !newPassword) {
+      return res.status(400).json({ success: false, message: 'Current password and new password are required.' });
+    }
+
+    if (confirmPassword !== undefined && newPassword !== confirmPassword) {
+      return res.status(400).json({ success: false, message: 'New password and confirmation password do not match.' });
+    }
+
+    if (typeof newPassword !== 'string' || newPassword.length < 8) {
+      return res.status(400).json({ success: false, message: 'New password must be at least 8 characters long.' });
+    }
+
+    const hasLetter = /[a-zA-Z]/.test(newPassword);
+    const hasNumber = /[0-9]/.test(newPassword);
+    if (!hasLetter || !hasNumber) {
+      return res.status(400).json({ success: false, message: 'New password must contain both letters and at least one number.' });
+    }
+
+    const user = await User.findById(req.user._id).select('+passwordHash');
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'Super admin account not found.' });
+    }
+
+    const isCurrentMatch = await bcrypt.compare(currentPassword, user.passwordHash);
+    if (!isCurrentMatch) {
+      return res.status(400).json({ success: false, message: 'Current password is incorrect. Please verify and try again.' });
+    }
+
+    const isSameAsOld = await bcrypt.compare(newPassword, user.passwordHash);
+    if (isSameAsOld) {
+      return res.status(400).json({ success: false, message: 'New password cannot be identical to your current password.' });
+    }
+
+    user.passwordHash = await bcrypt.hash(newPassword, 12);
+    user.passwordChangedAt = new Date();
+    await user.save();
+
+    res.json({
+      success: true,
+      message: 'Super admin password updated successfully.',
+      passwordChangedAt: user.passwordChangedAt
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to update super admin password.', error: err.message });
   }
 });
 

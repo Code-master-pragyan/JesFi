@@ -55,6 +55,10 @@ const userSchema = new mongoose.Schema({
     required: [true, 'Password hash is required'], 
     select: false 
   },
+  passwordChangedAt: {
+    type: Date,
+    default: null
+  },
   role: { 
     type: String, 
     enum: {
@@ -68,6 +72,11 @@ const userSchema = new mongoose.Schema({
     type: Boolean, 
     default: true,
     index: true 
+  },
+  coins: {
+    type: Number,
+    default: 0,
+    min: 0
   },
   addresses: { 
     type: [addressSchema], 
@@ -84,6 +93,18 @@ const userSchema = new mongoose.Schema({
     type: mongoose.Schema.Types.ObjectId, 
     ref: 'Town', 
     default: null 
+  },
+
+  // Notification Preferences & Device Tokens (Stage 3.3.9)
+  pushTokens: [{
+    token: { type: String, required: true },
+    platform: { type: String, enum: ['android', 'ios', 'web'], default: 'android' },
+    createdAt: { type: Date, default: Date.now }
+  }],
+  notificationPreferences: {
+    orderUpdates: { type: Boolean, default: true },
+    slipUpdates: { type: Boolean, default: true },
+    deliveryUpdates: { type: Boolean, default: true }
   }
 }, { timestamps: true });
 

@@ -298,8 +298,8 @@ async function runOrderTests() {
     assert(resValidCreate.status === 201, 'Valid order creation returns 201 Created');
     assert(validOrderData.success === true, 'Response contains success: true');
     assert(validOrderData.data.subtotal === 840, 'Server calculated subtotal correctly (840)');
-    assert(validOrderData.data.deliveryFee === 35, 'Standard delivery fee of ₹35 applied');
-    assert(validOrderData.data.totalAmount === 875, 'Total amount correctly computed as ₹875');
+    assert(validOrderData.data.deliveryFee === 8, 'Authoritative delivery fee based on ₹8/km road route applied (₹8 min)');
+    assert(validOrderData.data.totalAmount === 848, 'Total amount correctly computed as ₹848 (840 + 8)');
     assert(validOrderData.data.status === 'pending', 'Order initialized in strictly pending status');
     assert(validOrderData.data.payment.method === 'COD', 'Payment method initialized to COD');
     assert(validOrderData.data.payment.status === 'pending', 'Payment status initialized to pending');
@@ -609,7 +609,7 @@ async function runOrderTests() {
 
     // Verify order total was not tampered
     const codOrderCheck = await Order.findById(createdOrderId);
-    assert(codOrderCheck.totalAmount === 875, 'Client-supplied amount did not alter order total (remains 875)');
+    assert(codOrderCheck.totalAmount === 848, 'Client-supplied amount did not alter order total (remains 848)');
 
     // 5f. Duplicate COD Collection Rejected
     const resDupCOD = await fetch(`${baseUrl}/${createdOrderId}/collect-cod`, {

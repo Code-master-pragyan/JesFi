@@ -3,19 +3,81 @@ const mongoose = require('mongoose');
 const ShoppingSlip = require('../models/ShoppingSlip');
 const Order = require('../models/Order');
 const Product = require('../models/Product');
+const Shop = require('../models/Shop');
 const { auth, allow } = require('../middleware');
-const io = () => require('../socket').getIO();
+const notificationService = require('../services/notificationService');
+const deliveryPricingService = require('../services/deliveryPricingService');
+const io = () => {
+  try {
+    return require('../socket').getIO();
+  } catch (e) {
+    return { emit: () => {}, to: () => ({ emit: () => {} }) };
+  }
+};
+
+/**
+ * Emits scoped slips:changed event strictly to authorized rooms:
+ * - shop:${shopId} (authenticated Shop Manager for that shop)
+ * - user:${customerId} (authenticated Customer who owns the slip)
+ * - town:${townId} (Super Admin monitoring town operational room)
+ *
+ * Strictly prevents global broadcasts to root io instance (ISS-03).
+ */
+function emitScopedSlipChanged(slip, eventPayload) {
+  try {
+    const ioInstance = io();
+    if (!ioInstance) return;
+
+    // 1. Authoritative Shop Room
+    if (slip.shop) {
+      const shopIdStr = (slip.shop._id || slip.shop).toString();
+      ioInstance.to(`shop:${shopIdStr}`).emit('slips:changed', eventPayload);
+    }
+
+    // 2. Authoritative Customer Room
+    if (slip.customer) {
+      const customerIdStr = (slip.customer._id || slip.customer).toString();
+      ioInstance.to(`user:${customerIdStr}`).emit('slips:changed', eventPayload);
+    }
+
+    // 3. Authorized Town Operational Room (for Super Admin)
+    if (slip.town) {
+      const townIdStr = (slip.town._id || slip.town).toString();
+      ioInstance.to(`town:${townIdStr}`).emit('slips:changed', eventPayload);
+    }
+  } catch (err) {
+    console.warn('[slips] Scoped event emission failed:', err.message);
+  }
+}
+
+/**
+ * Sanitizes a shopping slip payload for Customer consumption.
+ * Strictly strips internal wholesale prices, wholesale totals, and margins.
+ */
+function sanitizeSlipForCustomer(slip) {
+  const s = slip.toObject ? slip.toObject() : slip;
+  if (Array.isArray(s.quotedItems)) {
+    s.quotedItems = s.quotedItems.map(item => ({
+      product: item.product,
+      name: item.name,
+      price: item.retailPrice !== undefined ? item.retailPrice : item.price,
+      quantity: item.quantity,
+      unit: item.unit
+    }));
+  }
+  return s;
+}
 
 // Customer uploads or submits a shopping slip
 router.post('/', auth, allow('customer'), async (req, res) => {
   try {
-    const { imageUrl, notes, deliveryAddress } = req.body;
+    const { imageUrl, notes, deliveryAddress, shop, town } = req.body;
     if (!imageUrl) return res.status(400).json({ message: 'Slip image URL is required' });
     if (!deliveryAddress || !deliveryAddress.address || !Number.isFinite(deliveryAddress.lat) || !Number.isFinite(deliveryAddress.lng)) {
       return res.status(400).json({ message: 'Valid delivery address and GPS coordinates are required' });
     }
 
-    const slip = await ShoppingSlip.create({
+    const slipData = {
       customer: req.user._id,
       customerName: req.user.name,
       phone: req.user.phone,
@@ -23,9 +85,45 @@ router.post('/', auth, allow('customer'), async (req, res) => {
       notes: notes || '',
       deliveryAddress,
       status: 'submitted'
-    });
+    };
 
-    io().emit('slips:changed', { slipId: slip._id, event: 'submitted' });
+    if (shop && mongoose.Types.ObjectId.isValid(shop)) {
+      const targetShop = await Shop.findById(shop);
+      if (!targetShop || targetShop.isActive === false) {
+        return res.status(400).json({ message: 'Selected shop is currently inactive.' });
+      }
+      if (targetShop.isAcceptingOrders === false) {
+        return res.status(400).json({ message: 'Selected shop is temporarily closed and not accepting new slips or orders.' });
+      }
+      slipData.shop = shop;
+      if (!town && targetShop.town) {
+        slipData.town = targetShop.town;
+      }
+    }
+    if (town && mongoose.Types.ObjectId.isValid(town)) {
+      slipData.town = town;
+    }
+
+    const slip = await ShoppingSlip.create(slipData);
+    await slip.populate('shop', 'name category address phone location');
+    await slip.populate('town', 'name district');
+
+    notificationService.createNotification({
+      recipient: req.user._id,
+      type: 'slip',
+      event: 'slip_submitted',
+      title: 'Shopping Slip Submitted',
+      message: `Your shopping slip #${slip._id.toString().slice(-6)} was received. The shop will review it shortly.`,
+      data: { slipId: slip._id, type: 'slip' },
+      eventId: `slip_${slip._id.toString()}_submitted`
+    }).catch(e => console.warn('[slips] notification failed:', e.message));
+
+    emitScopedSlipChanged(slip, {
+      slipId: slip._id,
+      event: 'submitted',
+      status: 'submitted',
+      shopId: slip.shop?._id || slip.shop
+    });
     res.status(201).json(slip);
   } catch (err) {
     res.status(500).json({ message: err.message || 'Failed to submit shopping slip' });
@@ -35,64 +133,339 @@ router.post('/', auth, allow('customer'), async (req, res) => {
 // Customer gets their own shopping slips
 router.get('/mine', auth, allow('customer'), async (req, res) => {
   try {
-    const slips = await ShoppingSlip.find({ customer: req.user._id }).sort({ createdAt: -1 });
-    res.json(slips);
+    const slips = await ShoppingSlip.find({ customer: req.user._id })
+      .populate('shop', 'name category address phone location')
+      .populate('town', 'name district')
+      .sort({ createdAt: -1 });
+    res.json(slips.map(sanitizeSlipForCustomer));
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
 });
 
-// Admin lists all slips (with optional status filter)
-router.get('/', auth, allow('super_admin'), async (req, res) => {
+// Customer, Shop Manager, or Admin gets a single shopping slip by ID
+router.get('/:id', auth, async (req, res) => {
   try {
-    const filter = req.query.status ? { status: req.query.status } : {};
-    const slips = await ShoppingSlip.find(filter).sort({ createdAt: -1 }).populate('customer', 'name phone email');
-    res.json(slips);
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid shopping slip ID' });
+    }
+
+    let filter = { _id: req.params.id };
+
+    if (req.user.role === 'customer') {
+      filter.customer = req.user._id;
+    } else if (req.user.role === 'shop_manager') {
+      const Town = require('../models/Town');
+      let managerTownId = req.user.town ? (req.user.town._id || req.user.town) : null;
+      if (!managerTownId && req.user.shop) {
+        const dbShop = await Shop.findById(req.user.shop._id || req.user.shop).select('town');
+        managerTownId = dbShop ? dbShop.town : null;
+      }
+      if (!managerTownId) {
+        const townDoc = await Town.findOne({ manager: req.user._id });
+        managerTownId = townDoc ? townDoc._id : null;
+      }
+
+      const townShops = managerTownId ? await Shop.find({ town: managerTownId }).select('_id') : [];
+      const allowedShopIds = townShops.map(s => s._id.toString());
+      if (req.user.shop) {
+        const directId = (req.user.shop._id || req.user.shop).toString();
+        if (!allowedShopIds.includes(directId)) allowedShopIds.push(directId);
+      }
+
+      const targetSlip = await ShoppingSlip.findById(req.params.id);
+      if (!targetSlip) return res.status(404).json({ message: 'Shopping slip not found' });
+
+      const isTownMatch = managerTownId && targetSlip.town && targetSlip.town.toString() === managerTownId.toString();
+      const isShopMatch = targetSlip.shop && allowedShopIds.includes(targetSlip.shop.toString());
+
+      if (!isTownMatch && !isShopMatch) {
+        return res.status(403).json({ message: 'Access denied: Shopping slip does not belong to your assigned town or shops.' });
+      }
+      filter = { _id: targetSlip._id };
+    } else if (req.user.role !== 'super_admin') {
+      return res.status(403).json({ message: 'Unauthorized role access.' });
+    }
+
+    const slip = await ShoppingSlip.findOne(filter)
+      .populate('shop', 'name category address phone location')
+      .populate('town', 'name district')
+      .populate('customer', 'name phone email')
+      .populate('orderId', 'status totalAmount deliveryFee subtotal items');
+
+    if (!slip) return res.status(404).json({ message: 'Shopping slip not found' });
+    res.json(req.user.role === 'customer' ? sanitizeSlipForCustomer(slip) : slip);
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
 });
 
-// Admin sends an itemized quotation for the slip
-router.patch('/:id/quote', auth, allow('super_admin'), async (req, res) => {
+// List slips with role-based scoping and status aggregation:
+// - shop_manager: scoped to manager's assigned town and its shops
+// - super_admin: platform-wide (with optional ?shopId or ?townId filter)
+router.get('/', auth, allow('super_admin', 'shop_manager'), async (req, res) => {
+  try {
+    const filter = {};
+    let shopManagerMatch = null;
+
+    if (req.user.role === 'shop_manager') {
+      const managerShopId = req.user.shop?._id || req.user.shop;
+      const Town = require('../models/Town');
+      let managerTownId = req.user.town ? (req.user.town._id || req.user.town) : null;
+      if (!managerTownId && req.user.shop) {
+        const dbShop = await Shop.findById(req.user.shop._id || req.user.shop).select('town');
+        managerTownId = dbShop ? dbShop.town : null;
+      }
+      if (!managerTownId) {
+        const townDoc = await Town.findOne({ manager: req.user._id });
+        managerTownId = townDoc ? townDoc._id : null;
+      }
+
+      const townShops = managerTownId ? await Shop.find({ town: managerTownId }).select('_id') : [];
+      const allowedShopIds = townShops.map(s => s._id.toString());
+      if (managerShopId) {
+        const directId = managerShopId.toString();
+        if (!allowedShopIds.includes(directId)) allowedShopIds.push(directId);
+      }
+
+      if (!managerTownId && allowedShopIds.length === 0) {
+        return res.status(403).json({ message: 'Access denied: Location manager has no assigned town or shops.' });
+      }
+
+      if (req.query.shopId) {
+        if (!allowedShopIds.includes(req.query.shopId.toString())) {
+          return res.status(403).json({ message: 'Access denied: Target shop does not belong to your assigned town.' });
+        }
+        filter.shop = req.query.shopId;
+        shopManagerMatch = { shop: new mongoose.Types.ObjectId(req.query.shopId) };
+      } else if (managerTownId || allowedShopIds.length > 1) {
+        const orConditions = [];
+        if (managerTownId) orConditions.push({ town: managerTownId });
+        if (allowedShopIds.length > 0) orConditions.push({ shop: { $in: allowedShopIds.map(id => new mongoose.Types.ObjectId(id)) } });
+        filter.$or = orConditions;
+        shopManagerMatch = { $or: orConditions };
+      } else {
+        filter.shop = managerShopId;
+        shopManagerMatch = { shop: new mongoose.Types.ObjectId(managerShopId) };
+      }
+    } else if (req.user.role === 'super_admin' && req.query.shopId) {
+      if (mongoose.Types.ObjectId.isValid(req.query.shopId)) {
+        filter.shop = req.query.shopId;
+      }
+    }
+
+    if (req.query.status && req.query.status !== 'all') {
+      filter.status = req.query.status;
+    }
+
+    if (req.query.search && String(req.query.search).trim()) {
+      const q = String(req.query.search).trim();
+      const conditions = [
+        { customerName: { $regex: q, $options: 'i' } },
+        { phone: { $regex: q, $options: 'i' } }
+      ];
+      if (mongoose.Types.ObjectId.isValid(q)) {
+        conditions.push({ _id: new mongoose.Types.ObjectId(q) });
+      }
+      if (filter.$or) {
+        filter.$and = [{ $or: filter.$or }, { $or: conditions }];
+        delete filter.$or;
+      } else {
+        filter.$or = conditions;
+      }
+    }
+
+    const [slips, statusCounts] = await Promise.all([
+      ShoppingSlip.find(filter)
+        .sort({ createdAt: -1 })
+        .populate('customer', 'name phone email')
+        .populate('shop', 'name category address phone location')
+        .populate('town', 'name district')
+        .populate('orderId', 'status totalAmount deliveryFee'),
+      ShoppingSlip.aggregate([
+        { $match: shopManagerMatch || (req.user.role === 'shop_manager' ? { shop: new mongoose.Types.ObjectId(req.user.shop?._id || req.user.shop) } : {}) },
+        { $group: { _id: '$status', count: { $sum: 1 } } }
+      ])
+    ]);
+
+    const summary = {
+      total: 0,
+      submitted: 0,
+      reviewing: 0,
+      quoted: 0,
+      accepted: 0,
+      rejected: 0,
+      converted: 0
+    };
+
+    statusCounts.forEach(sc => {
+      if (summary[sc._id] !== undefined) {
+        summary[sc._id] = sc.count;
+      }
+      summary.total += sc.count;
+    });
+
+    res.json({
+      success: true,
+      data: slips,
+      summary
+    });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// Shop Manager or Super Admin sends/edits an itemized quotation for the slip
+router.patch('/:id/quote', auth, allow('super_admin', 'shop_manager'), async (req, res) => {
   try {
     const { quotedItems, operatorNotes } = req.body;
     if (!Array.isArray(quotedItems) || !quotedItems.length) {
-      return res.status(400).json({ message: 'At least one quoted product item is required' });
+      return res.status(400).json({ message: 'At least one quoted product item is required.' });
     }
 
     const slip = await ShoppingSlip.findById(req.params.id);
-    if (!slip) return res.status(404).json({ message: 'Shopping slip not found' });
+    if (!slip) return res.status(404).json({ message: 'Shopping slip not found.' });
+
+    // Tenancy Check: Shop Manager must own the slip's assigned shop or town
+    if (req.user.role === 'shop_manager') {
+      const managerShopId = req.user.shop?._id || req.user.shop;
+      const Town = require('../models/Town');
+      let managerTownId = req.user.town ? (req.user.town._id || req.user.town) : null;
+      if (!managerTownId && req.user.shop) {
+        const dbShop = await Shop.findById(req.user.shop._id || req.user.shop).select('town');
+        managerTownId = dbShop ? dbShop.town : null;
+      }
+      if (!managerTownId) {
+        const townDoc = await Town.findOne({ manager: req.user._id });
+        managerTownId = townDoc ? townDoc._id : null;
+      }
+
+      const townShops = managerTownId ? await Shop.find({ town: managerTownId }).select('_id') : [];
+      const allowedShopIds = townShops.map(s => s._id.toString());
+      if (managerShopId) {
+        const directId = (managerShopId._id || managerShopId).toString();
+        if (!allowedShopIds.includes(directId)) allowedShopIds.push(directId);
+      }
+
+      const isTownMatch = managerTownId && slip.town && slip.town.toString() === managerTownId.toString();
+      const isShopMatch = slip.shop && allowedShopIds.includes(slip.shop.toString());
+
+      if (slip.shop.toString() !== managerShopId.toString() && !isTownMatch && !isShopMatch) {
+        return res.status(403).json({ message: 'Access denied: You can only quote shopping slips assigned to your shop.' });
+      }
+    }
+
+    // Status transition check: Can only quote if status is 'submitted', 'reviewing', or already 'quoted'
+    if (!['submitted', 'reviewing', 'quoted'].includes(slip.status)) {
+      return res.status(400).json({
+        message: `Cannot edit quotation for slip in '${slip.status}' status.`
+      });
+    }
 
     let subtotal = 0;
     const items = [];
     for (const item of quotedItems) {
-      const price = Number(item.price);
-      const qty = Number(item.quantity) || 1;
-      if (!item.name || isNaN(price) || price < 0) {
-        return res.status(400).json({ message: 'Each item must have a valid name and price' });
+      const retail = Number(item.retailPrice !== undefined ? item.retailPrice : item.price);
+      const wholesale = item.wholesalePrice !== undefined
+        ? Number(item.wholesalePrice)
+        : (item.costPrice !== undefined ? Number(item.costPrice) : retail);
+      const qty = Math.max(1, parseInt(item.quantity) || 1);
+
+      if (!item.name || typeof item.name !== 'string' || !item.name.trim()) {
+        return res.status(400).json({ message: 'Each item must have a valid non-empty name.' });
       }
-      subtotal += price * qty;
+      if (isNaN(retail) || retail < 0) {
+        return res.status(400).json({ message: 'Each item must have a valid non-negative retail price.' });
+      }
+      if (isNaN(wholesale) || wholesale < 0) {
+        return res.status(400).json({ message: 'Each item must have a valid non-negative wholesale price.' });
+      }
+      if (retail < wholesale) {
+        return res.status(400).json({ message: `Retail price for '${item.name}' cannot be less than wholesale price.` });
+      }
+
+      // Backend recalculates exact line totals with proper rounding
+      const roundedRetail = Math.round(retail * 100) / 100;
+      const roundedWholesale = Math.round(wholesale * 100) / 100;
+      const retailTotal = Math.round(roundedRetail * qty * 100) / 100;
+      const wholesaleTotal = Math.round(roundedWholesale * qty * 100) / 100;
+      const lineMargin = Math.round((retailTotal - wholesaleTotal) * 100) / 100;
+
+      subtotal += retailTotal;
+
       items.push({
-        product: item.product || null,
-        name: item.name,
-        price,
+        product: (item.product && mongoose.Types.ObjectId.isValid(item.product)) ? item.product : null,
+        name: item.name.trim(),
+        retailPrice: roundedRetail,
+        wholesalePrice: roundedWholesale,
+        retailTotal,
+        wholesaleTotal,
+        lineMargin,
+        price: roundedRetail,
         quantity: qty,
-        unit: item.unit || '1 unit'
+        unit: (item.unit && String(item.unit).trim()) ? String(item.unit).trim() : '1 unit'
       });
     }
 
-    const deliveryFee = subtotal >= 799 ? 0 : 35;
+    subtotal = Math.round(subtotal * 100) / 100;
+
+    // Authoritative Mappls road-distance delivery fee calculation
+    let feeResult;
+    try {
+      const populatedShop = await Shop.findById(slip.shop).select('location');
+      const shopLoc = populatedShop ? populatedShop.location : null;
+      feeResult = await deliveryPricingService.calculateDeliveryFee(shopLoc, slip.deliveryAddress);
+    } catch (feeErr) {
+      return res.status(feeErr.status || 503).json({
+        code: feeErr.code || 'ROUTING_SERVICE_UNAVAILABLE',
+        message: feeErr.message || 'Mappls road routing service unavailable. Cannot calculate quotation delivery fee.'
+      });
+    }
+    const deliveryFee = Math.round(feeResult.deliveryFee);
+    const totalQuotedAmount = Math.round(subtotal + deliveryFee);
+
     slip.quotedItems = items;
     slip.subtotal = subtotal;
+    slip.deliveryDistanceKm = feeResult.distanceKm;
+    slip.deliveryRatePerKm = feeResult.ratePerKm;
     slip.deliveryFee = deliveryFee;
-    slip.totalQuotedAmount = subtotal + deliveryFee;
-    slip.operatorNotes = operatorNotes || '';
+    slip.totalQuotedAmount = totalQuotedAmount;
+    slip.operatorNotes = (operatorNotes || '').trim();
     slip.status = 'quoted';
 
     await slip.save();
-    io().emit('slips:changed', { slipId: slip._id, event: 'quoted' });
-    res.json(slip);
+    await slip.populate('shop', 'name category address phone location');
+    await slip.populate('town', 'name district');
+
+    notificationService.createNotification({
+      recipient: slip.customer,
+      type: 'slip',
+      event: 'slip_quoted',
+      title: 'Quotation Ready for Review',
+      message: `Quotation of ₹${slip.totalQuotedAmount} is ready for your shopping slip #${slip._id.toString().slice(-6)}. Tap to review and accept.`,
+      data: { slipId: slip._id, type: 'slip' },
+      eventId: `slip_${slip._id.toString()}_quoted`
+    }).catch(e => console.warn('[slips] notification failed:', e.message));
+
+    // ISS-03: Emit strictly to scoped rooms (shop, customer, town) without global broadcast
+    const eventPayload = {
+      slipId: slip._id,
+      event: 'quoted',
+      status: 'quoted',
+      totalQuotedAmount: slip.totalQuotedAmount,
+      subtotal: slip.subtotal,
+      deliveryFee: slip.deliveryFee,
+      itemsCount: slip.quotedItems.length,
+      shopId: slip.shop?._id || slip.shop
+    };
+
+    emitScopedSlipChanged(slip, eventPayload);
+
+    res.json({
+      success: true,
+      message: 'Quotation submitted successfully.',
+      data: slip
+    });
   } catch (err) {
     res.status(500).json({ message: err.message || 'Failed to submit quotation' });
   }
@@ -108,12 +481,83 @@ router.post('/:id/accept', auth, allow('customer'), async (req, res) => {
       if (!slip) throw new Error('Shopping slip not found');
       if (slip.status !== 'quoted') throw new Error('Slip is not in a ready quotation status');
 
-      const orderItems = slip.quotedItems.map(item => ({
-        product: item.product || null,
-        name: item.name,
-        price: item.price,
-        quantity: item.quantity
-      }));
+      // Resolve target shop and town
+      const Shop = require('../models/Shop');
+      let targetShopId = slip.shop;
+      let targetTownId = slip.town;
+
+      if (!targetShopId) {
+        const defaultShop = await Shop.findOne({ isActive: true, isAcceptingOrders: { $ne: false } }).session(session);
+        if (!defaultShop) throw new Error('No active merchant shop available for slip conversion');
+        targetShopId = defaultShop._id;
+        targetTownId = defaultShop.town;
+      }
+
+      // Authoritative Availability Check: Shop must be active and accepting orders
+      const targetShop = await Shop.findById(targetShopId).session(session);
+      if (!targetShop || targetShop.isActive === false) {
+        throw new Error('This shop is currently inactive and cannot accept orders.');
+      }
+      if (targetShop.isAcceptingOrders === false) {
+        throw new Error('This shop is temporarily closed and not accepting new orders at the moment. Please try again later.');
+      }
+      targetTownId = targetShop.town || targetTownId;
+
+      // Map quoted items to canonical Order lines preserving immutable agreed prices
+      const orderItems = [];
+      let totalWholesale = 0;
+
+      for (const item of slip.quotedItems) {
+        let pId = item.product;
+        const retailUnitPrice = item.retailPrice !== undefined ? item.retailPrice : item.price;
+        const wholesaleUnitPrice = item.wholesalePrice !== undefined
+          ? item.wholesalePrice
+          : (item.costPrice !== undefined ? item.costPrice : retailUnitPrice);
+        const qty = item.quantity || 1;
+        const retailTotal = Math.round(retailUnitPrice * qty * 100) / 100;
+        const wholesaleTotal = Math.round(wholesaleUnitPrice * qty * 100) / 100;
+        const lineMargin = Math.round((retailTotal - wholesaleTotal) * 100) / 100;
+
+        totalWholesale += wholesaleTotal;
+
+        if (!pId) {
+          let existingProduct = await Product.findOne({ shop: targetShopId, name: item.name }).session(session);
+          if (!existingProduct) {
+            const [createdP] = await Product.create([{
+              shop: targetShopId,
+              town: targetTownId,
+              name: item.name,
+              category: 'Grocery',
+              retailPrice: retailUnitPrice,
+              wholesalePrice: wholesaleUnitPrice,
+              price: retailUnitPrice,
+              costPrice: wholesaleUnitPrice,
+              stock: 999,
+              isAvailable: true,
+              unit: item.unit || '1 unit'
+            }], { session });
+            existingProduct = createdP;
+          }
+          pId = existingProduct._id;
+        }
+
+        orderItems.push({
+          product: pId,
+          name: item.name,
+          wholesalePrice: wholesaleUnitPrice,
+          retailPrice: retailUnitPrice,
+          wholesaleTotal,
+          retailTotal,
+          lineMargin,
+          price: retailUnitPrice,
+          costPrice: wholesaleUnitPrice,
+          quantity: qty,
+          image: ''
+        });
+      }
+
+      totalWholesale = Math.round(totalWholesale * 100) / 100;
+      const totalProductMargin = Math.round((slip.subtotal - totalWholesale) * 100) / 100;
 
       const [newOrder] = await Order.create([{
         customer: req.user._id,
@@ -125,13 +569,42 @@ router.post('/:id/accept', auth, allow('customer'), async (req, res) => {
           lng: slip.deliveryAddress.lng
         },
         instructions: slip.notes ? `Shopping slip order. Note: ${slip.notes}` : 'Shopping slip order',
+        shop: targetShopId,
+        town: targetTownId,
         items: orderItems,
         subtotal: slip.subtotal,
+        deliveryDistanceKm: slip.deliveryDistanceKm || 0,
+        deliveryRatePerKm: slip.deliveryRatePerKm || 8,
         deliveryFee: slip.deliveryFee,
         totalAmount: slip.totalQuotedAmount,
-        paymentMethod: req.body.paymentMethod || 'Cash on Delivery',
-        status: 'placed',
-        statusHistory: [{ status: 'placed' }]
+        status: 'pending',
+        statusHistory: [{
+          status: 'pending',
+          at: new Date(),
+          actor: req.user._id
+        }],
+        financials: {
+          totalRetailValue: slip.subtotal,
+          totalWholesaleValue: totalWholesale,
+          totalProductMargin,
+          platformCommissionRate: 0,
+          platformCommissionAmount: totalProductMargin,
+          shopPayoutAmount: totalWholesale,
+          riderPayoutAmount: 0, // Stage 6.2.7A: Kept strictly separate; customer delivery fee != rider payout
+          riderPayoutStatus: 'pending_policy',
+          platformNetProfit: totalProductMargin
+        },
+        inventory: {
+          reserved: false,
+          reservedAt: null,
+          restored: false,
+          requiresReconciliation: false
+        },
+        payment: {
+          method: 'COD',
+          status: 'pending',
+          depositStatus: 'not_collected'
+        }
       }], { session });
 
       slip.status = 'converted';
@@ -140,8 +613,29 @@ router.post('/:id/accept', auth, allow('customer'), async (req, res) => {
       orderCreated = newOrder;
     });
 
-    io().emit('slips:changed', { slipId: req.params.id, event: 'converted' });
-    io().emit('orders:changed', { orderId: orderCreated._id });
+    notificationService.createNotification({
+      recipient: req.user._id,
+      type: 'slip',
+      event: 'slip_converted',
+      title: 'Shopping Slip Converted to Order',
+      message: `Your shopping slip #${req.params.id.slice(-6)} has been converted into order #${orderCreated._id.toString().slice(-6)}!`,
+      data: { slipId: req.params.id, orderId: orderCreated._id, type: 'slip' },
+      eventId: `slip_${req.params.id}_converted`
+    }).catch(e => console.warn('[slips] notification failed:', e.message));
+
+    // ISS-03: Emit converted event strictly to authorized rooms
+    emitScopedSlipChanged(slip, {
+      slipId: req.params.id,
+      event: 'converted',
+      status: 'converted',
+      orderId: orderCreated._id,
+      shopId: targetShopId
+    });
+
+    const orderPayload = { orderId: orderCreated._id, shopId: targetShopId };
+    const ioInstance = io();
+    if (targetShopId) ioInstance.to(`shop:${targetShopId.toString()}`).emit('orders:changed', orderPayload);
+    if (targetTownId) ioInstance.to(`town:${targetTownId.toString()}`).emit('orders:changed', orderPayload);
     res.json({ message: 'Quotation accepted and order placed successfully', order: orderCreated });
   } catch (err) {
     res.status(400).json({ message: err.message || 'Failed to accept quotation' });
@@ -157,7 +651,24 @@ router.patch('/:id/reject', auth, allow('customer'), async (req, res) => {
     if (!slip) return res.status(404).json({ message: 'Shopping slip not found' });
     slip.status = 'rejected';
     await slip.save();
-    io().emit('slips:changed', { slipId: slip._id, event: 'rejected' });
+
+    notificationService.createNotification({
+      recipient: req.user._id,
+      type: 'slip',
+      event: 'slip_rejected',
+      title: 'Shopping Slip Quotation Declined',
+      message: `You declined the quotation for shopping slip #${slip._id.toString().slice(-6)}.`,
+      data: { slipId: slip._id, type: 'slip' },
+      eventId: `slip_${slip._id.toString()}_rejected`
+    }).catch(e => console.warn('[slips] notification failed:', e.message));
+
+    // ISS-03: Emit rejected event strictly to authorized rooms
+    emitScopedSlipChanged(slip, {
+      slipId: slip._id,
+      event: 'rejected',
+      status: 'rejected',
+      shopId: slip.shop?._id || slip.shop
+    });
     res.json({ message: 'Quotation rejected', slip });
   } catch (err) {
     res.status(500).json({ message: err.message });

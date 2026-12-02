@@ -16,7 +16,23 @@ const shopSchema = new mongoose.Schema({
     type: String, 
     required: [true, 'Shop category is required'], 
     enum: {
-      values: ['Grocery', 'Fruits & Vegetables', 'Bakery', 'Meat & Poultry', 'Dairy', 'Daily Essentials', 'General'],
+      values: [
+        'Grocery',
+        'Fruits & Vegetables',
+        'Bakery',
+        'Meat & Poultry',
+        'Dairy',
+        'Daily Essentials',
+        'General',
+        'Food',
+        'Vegetables',
+        'Fish & Meat',
+        'Fish And Meat',
+        'Fruits',
+        'Beauty & Fashion',
+        'Electronics',
+        'Medicine'
+      ],
       message: '{VALUE} is not an authorized shop category'
     },
     default: 'Grocery',
@@ -55,7 +71,8 @@ const shopSchema = new mongoose.Schema({
   manager: { 
     type: mongoose.Schema.Types.ObjectId, 
     ref: 'User', 
-    required: [true, 'Shop manager user reference is required'] 
+    required: [true, 'Shop manager user reference is required'],
+    index: true 
   },
   commissionRate: { 
     type: Number, 
@@ -69,9 +86,24 @@ const shopSchema = new mongoose.Schema({
     default: true, 
     index: true 
   },
+  isAcceptingOrders: {
+    type: Boolean,
+    default: true,
+    index: true
+  },
   operatingHours: {
     opensAt: { type: String, default: '08:00', trim: true },
     closesAt: { type: String, default: '21:00', trim: true }
+  },
+  description: {
+    type: String,
+    default: '',
+    trim: true
+  },
+  logo: {
+    type: String,
+    default: '',
+    trim: true
   }
 }, { timestamps: true });
 

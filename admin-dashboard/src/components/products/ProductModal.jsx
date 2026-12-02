@@ -1,0 +1,698 @@
+import React, { useState, useEffect, useRef } from 'react';
+import Modal from '../common/Modal';
+import Button from '../common/Button';
+import { uploadProductImage } from '../../api/products';
+import {
+  Upload,
+  Image as ImageIcon,
+  AlertCircle,
+  CheckCircle2,
+  Trash2,
+  DollarSign,
+  Package,
+  Layers,
+  FileText,
+  Loader2,
+  Sparkles,
+  ArrowRight
+} from 'lucide-react';
+
+const COMMON_CATEGORIES = [
+  'Grocery',
+  'Fruits & Vegetables',
+  'Bakery',
+  'Dairy',
+  'Meat & Poultry',
+  'Daily Essentials',
+  'Beverages',
+  'Snacks',
+  'General'
+];
+
+const COMMON_UNITS = [
+  '1 unit',
+  '1 kg',
+  '500 g',
+  '250 g',
+  '1 L',
+  '500 ml',
+  '1 pack',
+  '1 bundle',
+  '1 dozen'
+];
+
+export default function ProductModal({
+  isOpen,
+  onClose,
+  onSave,
+  product = null,
+  categories = COMMON_CATEGORIES,
+  shops = []
+}) {
+  const isEditing = Boolean(product && (product._id || product.id));
+
+  // Form State
+  const [name, setName] = useState('');
+  const [category, setCategory] = useState('Grocery');
+  const [shopId, setShopId] = useState('');
+  const [description, setDescription] = useState('');
+  const [unit, setUnit] = useState('1 unit');
+  const [price, setPrice] = useState('');
+  const [costPrice, setCostPrice] = useState('0');
+  const [originalPrice, setOriginalPrice] = useState('');
+  const [stock, setStock] = useState('10');
+  const [isAvailable, setIsAvailable] = useState(true);
+  const [image, setImage] = useState('');
+
+  // Upload State
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState('');
+  const [uploadError, setUploadError] = useState('');
+  const [isDragging, setIsDragging] = useState(false);
+  const [showUrlInput, setShowUrlInput] = useState(false);
+
+  const fileInputRef = useRef(null);
+
+  // Form Errors & Submitting State
+  const [errors, setErrors] = useState({});
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+
+  // Initialize form when opening or changing product
+  useEffect(() => {
+    if (product) {
+      setName(product.name || '');
+      setCategory(product.category || 'Grocery');
+      setShopId(product.shop?._id || product.shop || (shops[0]?._id || ''));
+      setDescription(product.description || '');
+      setUnit(product.unit || '1 unit');
+      setPrice(product.retailPrice !== undefined ? String(product.retailPrice) : (product.price !== undefined ? String(product.price) : ''));
+      setCostPrice(product.wholesalePrice !== undefined ? String(product.wholesalePrice) : (product.costPrice !== undefined ? String(product.costPrice) : '0'));
+      setOriginalPrice(product.originalPrice !== undefined && product.originalPrice !== null ? String(product.originalPrice) : '');
+      setStock(product.stock !== undefined ? String(product.stock) : '10');
+      setIsAvailable(product.isAvailable !== undefined ? Boolean(product.isAvailable) : true);
+      setImage(product.image || '');
+    } else {
+      setName('');
+      setCategory('Grocery');
+      setShopId(shops[0]?._id || '');
+      setDescription('');
+      setUnit('1 unit');
+      setPrice('');
+      setCostPrice('0');
+      setOriginalPrice('');
+      setStock('10');
+      setIsAvailable(true);
+      setImage('');
+    }
+    setErrors({});
+    setSubmitError('');
+    setUploadError('');
+    setUploadProgress('');
+    setIsDragging(false);
+    setShowUrlInput(false);
+  }, [product, isOpen, shops]);
+
+  // Process and upload selected image directly to Cloudinary
+  const processImageFile = async (file) => {
+    if (!file) return;
+
+    if (!file.type.startsWith('image/')) {
+      setUploadError('Please select a valid image file (PNG, JPG, JPEG, WEBP).');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setUploadError('Image file size must be less than 5MB.');
+      return;
+    }
+
+    setUploadingImage(true);
+    setUploadError('');
+    setUploadProgress('Uploading and optimizing image...');
+
+    try {
+      const res = await uploadProductImage(file, shopId);
+      if (res && res.secure_url) {
+        setImage(res.secure_url);
+        setUploadProgress('Image uploaded successfully!');
+        setTimeout(() => setUploadProgress(''), 3000);
+      } else {
+        throw new Error('Upload succeeded but no secure URL was returned.');
+      }
+    } catch (err) {
+      setUploadError(err.message || 'Image upload failed. Please try again.');
+      setUploadProgress('');
+    } finally {
+      setUploadingImage(false);
+    }
+  };
+
+  const handleFileChange = (e) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      processImageFile(file);
+    }
+    if (e.target) e.target.value = '';
+  };
+
+  const handleDragOver = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(true);
+  };
+
+  const handleDragLeave = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+  };
+
+  const handleDrop = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+    const file = e.dataTransfer?.files?.[0];
+    if (file) {
+      processImageFile(file);
+    }
+  };
+
+  // Form Validation
+  const validateForm = () => {
+    const newErrors = {};
+
+    if (!name.trim()) {
+      newErrors.name = 'Product name is required.';
+    }
+
+    if (!category.trim()) {
+      newErrors.category = 'Category is required.';
+    }
+
+    const numPrice = Number(price);
+    if (price === '' || isNaN(numPrice) || numPrice < 0) {
+      newErrors.price = 'Retail selling price must be a valid non-negative number.';
+    }
+
+    const numCostPrice = Number(costPrice);
+    if (costPrice === '' || isNaN(numCostPrice) || numCostPrice < 0) {
+      newErrors.costPrice = 'Wholesale price must be a valid non-negative number.';
+    }
+
+    if (!isNaN(numPrice) && !isNaN(numCostPrice) && numPrice < numCostPrice) {
+      newErrors.price = 'Retail selling price cannot be less than wholesale price.';
+    }
+
+    const numOriginalPrice = Number(originalPrice);
+    if (originalPrice !== '' && (isNaN(numOriginalPrice) || numOriginalPrice < 0)) {
+      newErrors.originalPrice = 'Original price cannot be negative.';
+    }
+
+    const numStock = Number(stock);
+    if (stock === '' || isNaN(numStock) || numStock < 0 || !Number.isInteger(numStock)) {
+      newErrors.stock = 'Stock must be a valid whole number (0 or greater).';
+    }
+
+    setErrors(newErrors);
+    return Object.keys(newErrors).length === 0;
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (!validateForm()) return;
+
+    setSubmitting(true);
+    setSubmitError('');
+
+    const payload = {
+      name: name.trim(),
+      category: category.trim(),
+      description: description.trim(),
+      unit: unit.trim() || '1 unit',
+      retailPrice: Number(price),
+      wholesalePrice: Number(costPrice || 0),
+      price: Number(price),
+      costPrice: Number(costPrice || 0),
+      stock: Number(stock),
+      isAvailable: Boolean(isAvailable),
+      image: image.trim()
+    };
+
+    if (originalPrice !== '' && Number(originalPrice) > 0) {
+      payload.originalPrice = Number(originalPrice);
+    } else {
+      payload.originalPrice = null;
+    }
+
+    if (shopId) {
+      payload.shop = shopId;
+    }
+
+    try {
+      await onSave(payload, product?._id || product?.id);
+      onClose();
+    } catch (err) {
+      setSubmitError(err.message || 'Failed to save product. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Modal
+      isOpen={isOpen}
+      onClose={onClose}
+      title={isEditing ? 'Edit Product' : 'Add New Product'}
+      subtitle={isEditing ? `Update catalog details for ${product?.name}` : 'Create a new catalog item for your shop'}
+      maxWidth="max-w-2xl"
+    >
+      {submitError && (
+        <div className="mb-4 p-3.5 bg-red-50 border border-red-200 rounded-xl flex items-center gap-2.5 text-xs text-[#E52222]">
+          <AlertCircle size={16} className="shrink-0" />
+          <span>{submitError}</span>
+        </div>
+      )}
+
+      <form onSubmit={handleSubmit} className="space-y-6">
+        {/* Section 1: Basic Information */}
+        <div>
+          <div className="flex items-center gap-2 pb-2 mb-3 border-b border-gray-100">
+            <Layers size={16} className="text-[#171717]" />
+            <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#171717]">Basic Information</h4>
+          </div>
+
+          <div className="space-y-3">
+            {shops && shops.length > 0 && (
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">
+                  Assign to Shop in Location <span className="text-[#E52222]">*</span>
+                </label>
+                <select
+                  value={shopId}
+                  onChange={(e) => setShopId(e.target.value)}
+                  className="w-full text-xs p-2.5 border border-gray-200 rounded-xl bg-white font-bold text-gray-800 focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
+                  required
+                >
+                  {shops.map((s) => (
+                    <option key={s._id} value={s._id}>
+                      {s.name} ({s.category})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-bold text-gray-700 mb-1">
+                Product Name <span className="text-[#E52222]">*</span>
+              </label>
+              <input
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="e.g. Fresh Cow Milk, Basmati Rice 5kg"
+                className={`w-full text-xs p-2.5 border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500] ${
+                  errors.name ? 'border-[#E52222]' : 'border-gray-200'
+                }`}
+                required
+              />
+              {errors.name && <p className="text-[10px] text-[#E52222] mt-1 font-medium">{errors.name}</p>}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">
+                  Category <span className="text-[#E52222]">*</span>
+                </label>
+                <input
+                  type="text"
+                  list="category-suggestions"
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value)}
+                  placeholder="Select or enter category"
+                  className={`w-full text-xs p-2.5 border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500] ${
+                    errors.category ? 'border-[#E52222]' : 'border-gray-200'
+                  }`}
+                  required
+                />
+                <datalist id="category-suggestions">
+                  {categories.map((c) => (
+                    <option key={c} value={c} />
+                  ))}
+                </datalist>
+                {errors.category && <p className="text-[10px] text-[#E52222] mt-1 font-medium">{errors.category}</p>}
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">
+                  Unit / Weight Measurement
+                </label>
+                <input
+                  type="text"
+                  list="unit-suggestions"
+                  value={unit}
+                  onChange={(e) => setUnit(e.target.value)}
+                  placeholder="e.g. 1 kg, 500 g, 1 unit"
+                  className="w-full text-xs p-2.5 border border-gray-200 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
+                />
+                <datalist id="unit-suggestions">
+                  {COMMON_UNITS.map((u) => (
+                    <option key={u} value={u} />
+                  ))}
+                </datalist>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-gray-700 mb-1">
+                Description (Optional)
+              </label>
+              <textarea
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Product description, freshness guarantee, or dietary specifications..."
+                rows={2}
+                className="w-full text-xs p-2.5 border border-gray-200 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Section 2: Pricing */}
+        <div>
+          <div className="flex items-center gap-2 pb-2 mb-3 border-b border-gray-100">
+            <DollarSign size={16} className="text-[#171717]" />
+            <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#171717]">Pricing Details</h4>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-bold text-gray-700 mb-1">
+                Retail Selling Price (₹) <span className="text-[#E52222]">*</span>
+                <span className="block text-[10px] text-gray-400 font-normal">Amount customer pays</span>
+              </label>
+              <div className="relative">
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-xs font-bold select-none">₹</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={price}
+                  onChange={(e) => setPrice(e.target.value)}
+                  placeholder="0.00"
+                  className={`w-full text-xs pl-7 pr-3 py-2.5 border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500] font-bold ${
+                    errors.price ? 'border-[#E52222]' : 'border-gray-200'
+                  }`}
+                  required
+                />
+              </div>
+              {errors.price && <p className="text-[10px] text-[#E52222] mt-1 font-medium">{errors.price}</p>}
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-gray-700 mb-1">
+                Wholesale / Cost Price (₹) <span className="text-[#E52222]">*</span>
+                <span className="block text-[10px] text-gray-400 font-normal">Amount JesFi pays shop</span>
+              </label>
+              <div className="relative">
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-xs font-bold select-none">₹</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={costPrice}
+                  onChange={(e) => setCostPrice(e.target.value)}
+                  placeholder="0.00"
+                  className={`w-full text-xs pl-7 pr-3 py-2.5 border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500] font-bold ${
+                    errors.costPrice ? 'border-[#E52222]' : 'border-gray-200'
+                  }`}
+                  required
+                />
+              </div>
+              {errors.costPrice && <p className="text-[10px] text-[#E52222] mt-1 font-medium">{errors.costPrice}</p>}
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-gray-700 mb-1">
+                Original Price (MRP) (₹)
+                <span className="block text-[10px] text-gray-400 font-normal">Strike-through reference</span>
+              </label>
+              <div className="relative">
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-xs font-bold select-none">₹</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={originalPrice}
+                  onChange={(e) => setOriginalPrice(e.target.value)}
+                  placeholder="Optional"
+                  className="w-full text-xs pl-7 pr-3 py-2.5 border border-gray-200 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Product Margin Calculation Preview */}
+          {price !== '' && costPrice !== '' && !isNaN(Number(price)) && !isNaN(Number(costPrice)) && (
+            <div className={`mt-2.5 p-2.5 rounded-xl text-xs flex items-center justify-between border ${
+              Number(price) >= Number(costPrice) ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-red-50 text-red-800 border-red-200'
+            }`}>
+              <div className="flex items-center gap-1.5 font-semibold">
+                <Sparkles size={14} className={Number(price) >= Number(costPrice) ? 'text-emerald-600' : 'text-red-500'} />
+                <span>Product Margin: ₹{(Number(price) - Number(costPrice)).toFixed(2)}</span>
+              </div>
+              <span className="font-extrabold px-2 py-0.5 rounded-md bg-white/80 border border-current text-[11px]">
+                {Number(price) > 0 ? Math.round(((Number(price) - Number(costPrice)) / Number(price)) * 100) : 0}% margin
+              </span>
+            </div>
+          )}
+        </div>
+
+        {/* Section 3: Inventory & Availability */}
+        <div>
+          <div className="flex items-center gap-2 pb-2 mb-3 border-b border-gray-100">
+            <Package size={16} className="text-[#171717]" />
+            <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#171717]">Inventory & Stock Control</h4>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+            <div>
+              <label className="block text-xs font-bold text-gray-700 mb-1">
+                Stock Quantity (Units) <span className="text-[#E52222]">*</span>
+              </label>
+              <input
+                type="number"
+                step="1"
+                min="0"
+                value={stock}
+                onChange={(e) => setStock(e.target.value)}
+                placeholder="0"
+                className={`w-full text-xs p-2.5 border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500] font-bold ${
+                  errors.stock ? 'border-[#E52222]' : 'border-gray-200'
+                }`}
+                required
+              />
+              {errors.stock && <p className="text-[10px] text-[#E52222] mt-1 font-medium">{errors.stock}</p>}
+              <p className="text-[10px] text-gray-400 mt-1">Products with 0 stock are automatically hidden from customer search.</p>
+            </div>
+
+            <div className="bg-[#F8FAFC] p-3.5 rounded-xl border border-gray-200 flex items-center justify-between">
+              <div>
+                <span className="block text-xs font-bold text-[#171717]">Store Availability</span>
+                <span className="block text-[10px] text-gray-500">Allow customers to buy this item</span>
+              </div>
+              <label className="relative inline-flex items-center cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={isAvailable}
+                  onChange={(e) => setIsAvailable(e.target.checked)}
+                  className="sr-only peer"
+                />
+                <div className="w-10 h-5 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-green-500"></div>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        {/* Section 4: Product Image (Modern Dotted Upload Box) */}
+        <div>
+          <div className="flex items-center justify-between pb-2 mb-3 border-b border-gray-100">
+            <div className="flex items-center gap-2">
+              <ImageIcon size={16} className="text-[#171717]" />
+              <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#171717]">Product Image</h4>
+            </div>
+            {image && !uploadingImage && (
+              <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full flex items-center gap-1">
+                <CheckCircle2 size={12} className="text-emerald-600" /> Image Uploaded
+              </span>
+            )}
+          </div>
+
+          {/* Hidden File Input */}
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*,.png,.jpg,.jpeg,.webp"
+            onChange={handleFileChange}
+            disabled={uploadingImage}
+            className="hidden"
+          />
+
+          {/* Direct Dotted Boundary Upload Box */}
+          <div
+            onDragOver={handleDragOver}
+            onDragLeave={handleDragLeave}
+            onDrop={handleDrop}
+            onClick={() => {
+              if (!uploadingImage) fileInputRef.current?.click();
+            }}
+            className={`relative rounded-2xl border-2 border-dashed transition-all duration-200 cursor-pointer overflow-hidden ${
+              isDragging
+                ? 'border-[#FFE500] bg-amber-50/70 scale-[1.01] shadow-md ring-2 ring-[#FFE500]/30'
+                : image
+                ? 'border-gray-200 bg-gray-50/50 hover:border-amber-400 hover:bg-amber-50/20'
+                : 'border-gray-300 bg-gray-50/60 hover:border-[#FFE500] hover:bg-amber-50/30'
+            }`}
+          >
+            {/* Uploading Loading Effect */}
+            {uploadingImage && (
+              <div className="py-10 px-4 flex flex-col items-center justify-center text-center bg-white/95 backdrop-blur-xs">
+                <div className="w-12 h-12 rounded-2xl bg-[#FFE500]/20 border border-[#FFE500]/50 flex items-center justify-center mb-3">
+                  <Loader2 size={24} className="text-[#171717] animate-spin" />
+                </div>
+                <h5 className="text-xs font-extrabold text-[#171717]">Uploading & Optimizing Image...</h5>
+                <p className="text-[11px] text-gray-500 mt-0.5">Directly uploading to cloud storage</p>
+                <div className="w-44 h-1.5 bg-gray-100 rounded-full mt-3 overflow-hidden">
+                  <div className="h-full bg-[#FFE500] rounded-full animate-pulse w-3/4" />
+                </div>
+              </div>
+            )}
+
+            {/* Uploaded Image Preview */}
+            {!uploadingImage && image && (
+              <div className="p-4 flex flex-col sm:flex-row items-center gap-4">
+                <div className="w-28 h-28 sm:w-32 sm:h-32 rounded-xl bg-white border border-gray-200 overflow-hidden shadow-xs shrink-0 flex items-center justify-center p-1.5">
+                  <img
+                    src={image}
+                    alt={name || 'Product'}
+                    className="w-full h-full object-contain rounded-lg"
+                  />
+                </div>
+                <div className="flex-1 text-center sm:text-left space-y-2 min-w-0">
+                  <div>
+                    <span className="text-xs font-bold text-[#171717] block">Product Image Selected</span>
+                    <span className="text-[11px] text-gray-500 block truncate max-w-sm mt-0.5 font-mono">
+                      {image.split('/').pop() || image}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        fileInputRef.current?.click();
+                      }}
+                      className="px-3.5 py-1.5 bg-white hover:bg-gray-100 border border-gray-200 rounded-xl text-xs font-bold text-gray-800 shadow-2xs transition flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Upload size={13} />
+                      <span>Change Image</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setImage('');
+                      }}
+                      className="px-3 py-1.5 bg-red-50 hover:bg-red-100 border border-red-200 rounded-xl text-xs font-bold text-[#E52222] transition flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Trash2 size={13} />
+                      <span>Remove</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Empty State: Dotted Upload Box */}
+            {!uploadingImage && !image && (
+              <div className="py-8 px-4 flex flex-col items-center justify-center text-center select-none">
+                <div className="w-12 h-12 rounded-2xl bg-amber-100/70 border border-amber-200/60 text-amber-900 flex items-center justify-center mb-2.5 transition-transform group-hover:scale-105">
+                  <Upload size={22} className="text-amber-800" />
+                </div>
+                <p className="text-xs font-extrabold text-[#171717]">
+                  <span className="text-amber-900 underline decoration-[#FFE500] decoration-2 underline-offset-2">Click to upload from device</span> or drag & drop
+                </p>
+                <p className="text-[11px] text-gray-400 mt-1">
+                  PNG, JPG, WEBP up to 5MB · Directly uploaded & optimized
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* Success / Error Feedback */}
+          {uploadProgress && (
+            <div className="mt-2.5 p-2.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs flex items-center gap-2">
+              <CheckCircle2 size={14} className="shrink-0 text-emerald-600" />
+              <span>{uploadProgress}</span>
+            </div>
+          )}
+          {uploadError && (
+            <div className="mt-2.5 p-2.5 bg-red-50 border border-red-200 text-[#E52222] rounded-xl text-xs flex items-center gap-2">
+              <AlertCircle size={14} className="shrink-0" />
+              <span>{uploadError}</span>
+            </div>
+          )}
+
+          {/* Alternative URL Input Toggle */}
+          <div className="mt-2.5 flex items-center justify-between text-[11px]">
+            <span className="text-gray-400">Direct instant upload enabled</span>
+            {!showUrlInput && !image && (
+              <button
+                type="button"
+                onClick={() => setShowUrlInput(true)}
+                className="font-semibold text-gray-500 hover:text-black underline cursor-pointer"
+              >
+                Or paste image URL directly
+              </button>
+            )}
+          </div>
+
+          {showUrlInput && (
+            <div className="mt-2 flex items-center gap-2">
+              <input
+                type="url"
+                value={image}
+                onChange={(e) => setImage(e.target.value)}
+                placeholder="Paste public image URL (https://...)"
+                className="flex-1 text-xs p-2.5 border border-gray-200 rounded-xl bg-white text-gray-700 focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
+              />
+              <button
+                type="button"
+                onClick={() => setShowUrlInput(false)}
+                className="px-2.5 py-2 text-xs font-semibold text-gray-500 hover:text-black cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Modal Actions */}
+        <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2.5 sm:gap-3 pt-4 border-t border-gray-100">
+          <Button variant="secondary" size="md" onClick={onClose} disabled={submitting} className="w-full sm:w-auto justify-center">
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            variant="primary"
+            size="md"
+            loading={submitting}
+            className="w-full sm:w-auto justify-center bg-[#FFE500] hover:bg-[#F2DA00] text-[#171717] font-extrabold"
+          >
+            {isEditing ? 'Save Product Changes' : 'Create Product'}
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}

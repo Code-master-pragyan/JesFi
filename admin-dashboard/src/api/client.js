@@ -17,7 +17,8 @@ const resolveApiBase = () => {
   return 'http://localhost:5000/api';
 };
 
-const API_BASE = resolveApiBase();
+export const API_BASE = resolveApiBase();
+export const API_ORIGIN = API_BASE.replace(/\/api\/?$/, '');
 const TOKEN_KEY = 'jesfi_admin_token';
 
 export const getToken = () => {

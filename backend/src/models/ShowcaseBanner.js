@@ -15,8 +15,13 @@ const showcaseBannerSchema = new mongoose.Schema(
     },
     imageUrl: {
       type: String,
-      required: [true, 'Banner image URL is required'],
+      required: [true, 'Banner media URL is required'],
       trim: true
+    },
+    mediaType: {
+      type: String,
+      enum: ['image', 'video'],
+      default: 'image'
     },
     publicId: {
       type: String,
@@ -31,9 +36,19 @@ const showcaseBannerSchema = new mongoose.Schema(
     },
     aspectRatio: {
       type: Number,
-      default: 2.5,
+      default: 1.65,
       min: [0.5, 'Aspect ratio must be at least 0.5'],
       max: [5, 'Aspect ratio cannot exceed 5']
+    },
+    mediaFraming: {
+      focusX: { type: Number, default: 50, min: 0, max: 100 },
+      focusY: { type: Number, default: 50, min: 0, max: 100 },
+      zoom: { type: Number, default: 1, min: 1, max: 3 }
+    },
+    displayOrder: {
+      type: Number,
+      default: 0,
+      index: true
     },
     targetUrl: {
       type: String,
@@ -64,6 +79,6 @@ const showcaseBannerSchema = new mongoose.Schema(
 /**
  * Index for quickly fetching the single active banner
  */
-showcaseBannerSchema.index({ isActive: 1, createdAt: -1 });
+showcaseBannerSchema.index({ isActive: 1, displayOrder: 1, createdAt: -1 });
 
 module.exports = mongoose.model('ShowcaseBanner', showcaseBannerSchema);

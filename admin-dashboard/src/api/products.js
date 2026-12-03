@@ -12,6 +12,7 @@ export async function getMerchantProducts(params = {}) {
   if (params.search) query.append('search', params.search);
   if (params.category && params.category !== 'All') query.append('category', params.category);
   if (params.status && params.status !== 'all') query.append('status', params.status);
+  if (params.shopId && params.shopId !== 'all') query.append('shopId', params.shopId);
   if (params.sort) query.append('sort', params.sort);
   if (params.page) query.append('page', params.page);
   if (params.limit) query.append('limit', params.limit);

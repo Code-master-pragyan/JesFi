@@ -17,6 +17,7 @@ import {
 import Card from '../common/Card';
 import Button from '../common/Button';
 import Badge from '../common/Badge';
+import { API_ORIGIN } from '../../api/client';
 import {
   getOrderSuccessSound,
   updateOrderSuccessSound,
@@ -24,38 +25,58 @@ import {
   resetOrderSuccessSound
 } from '../../api/admin';
 
+const MAX_AUDIO_SIZE_BYTES = 10 * 1024 * 1024;
+
 export default function OrderSuccessAudioSettingsCard() {
   const [audioConfig, setAudioConfig] = useState(null);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
+  const [savingAction, setSavingAction] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [error, setError] = useState('');
+  const [warning, setWarning] = useState('');
   const [success, setSuccess] = useState('');
 
   const audioRef = useRef(null);
   const fileInputRef = useRef(null);
 
-  // Helper to ensure audio URL is reachable by current browser host
+  // Helper to ensure audio URL targets the configured API origin or HTTPS CDN URL
   const resolveAudioUrl = (rawUrl, relativeUrl) => {
     if (rawUrl && (rawUrl.startsWith('http://') || rawUrl.startsWith('https://'))) {
-      if (typeof window !== 'undefined' && window.location && window.location.hostname !== 'localhost') {
-        try {
-          const parsed = new URL(rawUrl);
-          if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') {
-            parsed.hostname = window.location.hostname;
+      try {
+        const parsed = new URL(rawUrl);
+        if (typeof window !== 'undefined' && window.location) {
+          const isPageHttps = window.location.protocol === 'https:';
+          const isHostLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+          if (isHostLocal && window.location.hostname !== 'localhost') {
+            return `${API_ORIGIN}${parsed.pathname}${parsed.search}`;
+          }
+          if (isPageHttps && parsed.protocol === 'http:' && !isHostLocal) {
+            parsed.protocol = 'https:';
             return parsed.toString();
           }
-        } catch {}
-      }
+        }
+      } catch {}
       return rawUrl;
     }
-    if (typeof window !== 'undefined' && window.location) {
-      const proto = window.location.protocol;
-      const host = window.location.hostname;
-      const cleanPath = (relativeUrl || rawUrl || '').startsWith('/') ? (relativeUrl || rawUrl) : `/${relativeUrl || rawUrl}`;
-      return `${proto}//${host}:5000${cleanPath}`;
+
+    const candidate = relativeUrl || rawUrl || '';
+    if (!candidate) return '';
+    const cleanPath = candidate.startsWith('/') ? candidate : `/${candidate}`;
+    return `${API_ORIGIN}${cleanPath}`;
+  };
+
+  const applyConfigResponse = (data) => {
+    const fullUrl = resolveAudioUrl(data.url, data.relativeUrl);
+    setAudioConfig({
+      ...data,
+      url: fullUrl
+    });
+    if (data.previousTrackLost) {
+      setWarning('Your previously uploaded custom track could not be found on the server. Default celebration music is active until you upload a new track.');
+    } else {
+      setWarning('');
     }
-    return rawUrl || '';
   };
 
   const loadSoundConfig = async () => {
@@ -64,11 +85,7 @@ export default function OrderSuccessAudioSettingsCard() {
     try {
       const res = await getOrderSuccessSound();
       if (res && res.success && res.data) {
-        const fullUrl = resolveAudioUrl(res.data.url, res.data.relativeUrl);
-        setAudioConfig({
-          ...res.data,
-          url: fullUrl
-        });
+        applyConfigResponse(res.data);
       }
     } catch (err) {
       setError(err.message || 'Could not load celebration music settings.');
@@ -129,6 +146,16 @@ export default function OrderSuccessAudioSettingsCard() {
     // Reset input
     e.target.value = '';
 
+    if (file.size === 0) {
+      setError('Selected audio file is empty. Please choose a valid audio file.');
+      return;
+    }
+
+    if (file.size > MAX_AUDIO_SIZE_BYTES) {
+      setError('Audio file exceeds maximum allowed size of 10MB.');
+      return;
+    }
+
     setUploading(true);
     setError('');
     setSuccess('');
@@ -145,11 +172,7 @@ export default function OrderSuccessAudioSettingsCard() {
 
       const res = await updateOrderSuccessSound(formData);
       if (res && res.success && res.data) {
-        const fullUrl = resolveAudioUrl(res.data.url, res.data.relativeUrl);
-        setAudioConfig({
-          ...res.data,
-          url: fullUrl
-        });
+        applyConfigResponse(res.data);
         setSuccess('Celebration music updated successfully! The new track will now play on the customer Order Success page.');
         setTimeout(() => setSuccess(''), 5000);
       } else {
@@ -163,31 +186,32 @@ export default function OrderSuccessAudioSettingsCard() {
   };
 
   const handleToggleEnabled = async () => {
-    if (!audioConfig) return;
+    if (!audioConfig || savingAction || uploading) return;
+    setSavingAction(true);
     setError('');
     setSuccess('');
     try {
       const newEnabled = !audioConfig.enabled;
       const res = await toggleOrderSuccessSound(newEnabled);
       if (res && res.success && res.data) {
-        const fullUrl = resolveAudioUrl(res.data.url, res.data.relativeUrl);
-        setAudioConfig({
-          ...res.data,
-          url: fullUrl
-        });
+        applyConfigResponse(res.data);
         setSuccess(`Celebration music ${newEnabled ? 'enabled' : 'disabled'}.`);
         setTimeout(() => setSuccess(''), 4000);
       }
     } catch (err) {
       setError(err.message || 'Could not toggle music status.');
+    } finally {
+      setSavingAction(false);
     }
   };
 
   const handleResetToDefault = async () => {
+    if (savingAction || uploading) return;
     if (!window.confirm('Reset the Order Placed celebration music back to the original default track?')) {
       return;
     }
 
+    setSavingAction(true);
     setError('');
     setSuccess('');
     // Stop current preview
@@ -199,16 +223,14 @@ export default function OrderSuccessAudioSettingsCard() {
     try {
       const res = await resetOrderSuccessSound();
       if (res && res.success && res.data) {
-        const fullUrl = resolveAudioUrl(res.data.url, res.data.relativeUrl);
-        setAudioConfig({
-          ...res.data,
-          url: fullUrl
-        });
+        applyConfigResponse(res.data);
         setSuccess('Celebration music reset to the original default track.');
         setTimeout(() => setSuccess(''), 5000);
       }
     } catch (err) {
       setError(err.message || 'Could not reset music.');
+    } finally {
+      setSavingAction(false);
     }
   };
 
@@ -232,6 +254,13 @@ export default function OrderSuccessAudioSettingsCard() {
           <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs flex items-center gap-2">
             <AlertCircle size={15} className="shrink-0" />
             <span>{error}</span>
+          </div>
+        )}
+
+        {warning && !error && (
+          <div className="p-3 bg-amber-50 border border-amber-200 text-amber-800 rounded-xl text-xs flex items-center gap-2">
+            <AlertCircle size={15} className="shrink-0" />
+            <span>{warning}</span>
           </div>
         )}
 
@@ -278,6 +307,7 @@ export default function OrderSuccessAudioSettingsCard() {
                 controls
                 preload="metadata"
                 className="w-full h-8 rounded-lg"
+                onCanPlay={() => setError('')}
                 onPlay={() => setIsPlaying(true)}
                 onPause={() => setIsPlaying(false)}
                 onEnded={handleAudioEnded}
@@ -307,7 +337,7 @@ export default function OrderSuccessAudioSettingsCard() {
               type="button"
               variant="primary"
               size="sm"
-              disabled={uploading}
+              disabled={uploading || savingAction}
               onClick={() => fileInputRef.current?.click()}
               className="flex items-center gap-1.5"
             >
@@ -321,6 +351,7 @@ export default function OrderSuccessAudioSettingsCard() {
                 type="button"
                 variant="outline"
                 size="sm"
+                disabled={uploading || savingAction}
                 onClick={handleResetToDefault}
                 className="flex items-center gap-1.5 text-slate-700"
               >
@@ -336,7 +367,7 @@ export default function OrderSuccessAudioSettingsCard() {
             <button
               type="button"
               onClick={handleTogglePlay}
-              disabled={loading || !audioConfig?.url}
+              disabled={loading || uploading || !audioConfig?.url}
               className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-sm border border-[#E5CD00] bg-[#FFE500] hover:bg-[#F5DC00] text-[#171717] active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed`}
               title={isPlaying ? 'Stop listening to music' : 'Listen to celebration music preview'}
             >
@@ -356,8 +387,9 @@ export default function OrderSuccessAudioSettingsCard() {
             {/* Toggle Enable / Disable */}
             <button
               type="button"
+              disabled={loading || uploading || savingAction || !audioConfig}
               onClick={handleToggleEnabled}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition flex items-center gap-1.5 ${
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed ${
                 audioConfig?.enabled
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
                   : 'bg-slate-100 border-slate-200 text-slate-600 hover:bg-slate-200'

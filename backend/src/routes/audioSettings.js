@@ -5,12 +5,31 @@ const path = require('path');
 const { auth, allow } = require('../middleware');
 const { singleAudio } = require('../middleware/upload');
 const AppConfig = require('../models/AppConfig');
-const { uploadImageBuffer, isConfigured: isCloudinaryConfigured } = require('../services/cloudinary');
+const { uploadMediaBuffer, deleteImage, isConfigured: isCloudinaryConfigured } = require('../services/cloudinary');
 
 const CONFIG_KEY = 'order_success_sound';
 const DEFAULT_AUDIO_FILENAME = 'order-success.mp3';
-const DEFAULT_AUDIO_RELATIVE_URL = '/uploads/audio/' + DEFAULT_AUDIO_FILENAME;
+const DEFAULT_AUDIO_RELATIVE_URL = '/assets/audio/' + DEFAULT_AUDIO_FILENAME;
+const DEFAULT_AUDIO_DISK_PATH = path.join(__dirname, '../../assets/audio', DEFAULT_AUDIO_FILENAME);
+const LEGACY_DEFAULT_AUDIO_URL = '/uploads/audio/' + DEFAULT_AUDIO_FILENAME;
 const DEFAULT_AUDIO_NAME = 'Celebration Chime (Default)';
+
+function getDefaultAudioSize() {
+  try {
+    if (fs.existsSync(DEFAULT_AUDIO_DISK_PATH)) {
+      return fs.statSync(DEFAULT_AUDIO_DISK_PATH).size;
+    }
+  } catch {}
+  return 332369;
+}
+
+function localUploadExists(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string' || !rawUrl.startsWith('/uploads/')) return false;
+  const uploadsRoot = path.resolve(__dirname, '../../uploads');
+  const candidate = path.resolve(uploadsRoot, rawUrl.replace(/^\/uploads\/+/, ''));
+  if (!candidate.startsWith(uploadsRoot + path.sep)) return false;
+  return fs.existsSync(candidate);
+}
 
 /**
  * Helper to construct an absolute URL from a relative path or return external URLs directly.
@@ -20,8 +39,9 @@ function resolveFullUrl(req, rawUrl) {
   if (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) {
     return rawUrl;
   }
-  // Construct absolute URL based on incoming request host
-  const protocol = req.protocol || 'http';
+  // Respect reverse-proxy headers (Render, Cloudflare, Nginx) so https URLs stay https
+  const forwardedProto = req.headers['x-forwarded-proto'];
+  const protocol = (typeof forwardedProto === 'string' && forwardedProto.split(',')[0].trim()) || req.protocol || 'http';
   const host = req.get('host') || 'localhost:5000';
   const cleanPath = rawUrl.startsWith('/') ? rawUrl : `/${rawUrl}`;
   return `${protocol}://${host}${cleanPath}`;
@@ -32,16 +52,32 @@ function resolveFullUrl(req, rawUrl) {
  */
 async function getActiveAudioConfig(req) {
   const setting = await AppConfig.getSetting(CONFIG_KEY, null);
+  const defaultSize = getDefaultAudioSize();
 
-  if (!setting || !setting.url) {
+  if (!setting || !setting.url || setting.url === LEGACY_DEFAULT_AUDIO_URL) {
     return {
-      enabled: true,
+      enabled: setting ? setting.enabled !== false : true,
       url: resolveFullUrl(req, DEFAULT_AUDIO_RELATIVE_URL),
       relativeUrl: DEFAULT_AUDIO_RELATIVE_URL,
       name: DEFAULT_AUDIO_NAME,
       isCustom: false,
-      sizeBytes: 332369,
-      updatedAt: null
+      previousTrackLost: false,
+      sizeBytes: defaultSize,
+      updatedAt: setting?.updatedAt || null
+    };
+  }
+
+  // Detect stale local /uploads/ files wiped by ephemeral container restarts
+  if (setting.url.startsWith('/uploads/') && !localUploadExists(setting.url)) {
+    return {
+      enabled: setting.enabled !== false,
+      url: resolveFullUrl(req, DEFAULT_AUDIO_RELATIVE_URL),
+      relativeUrl: DEFAULT_AUDIO_RELATIVE_URL,
+      name: DEFAULT_AUDIO_NAME,
+      isCustom: false,
+      previousTrackLost: true,
+      sizeBytes: defaultSize,
+      updatedAt: setting.updatedAt || null
     };
   }
 
@@ -51,6 +87,7 @@ async function getActiveAudioConfig(req) {
     relativeUrl: setting.url,
     name: setting.name || setting.originalName || 'Custom Order Celebration Sound',
     isCustom: Boolean(setting.isCustom),
+    previousTrackLost: false,
     sizeBytes: setting.sizeBytes || null,
     updatedAt: setting.updatedAt || null
   };
@@ -83,7 +120,9 @@ const handleUploadAudioMiddleware = (req, res, next) => {
 
 const handleUpdateAudioConfig = async (req, res) => {
   try {
+    const previous = await AppConfig.getSetting(CONFIG_KEY, null);
     let savedUrl = '';
+    let publicId = null;
     let originalName = 'Custom Audio';
     let sizeBytes = 0;
 
@@ -91,32 +130,44 @@ const handleUpdateAudioConfig = async (req, res) => {
       originalName = req.file.originalname;
       sizeBytes = req.file.size;
       let ext = path.extname(originalName).toLowerCase() || '.mp3';
-      // Normalize .mpeg to .mp3 so Express automatically serves with audio/mpeg Content-Type
+      // Normalize .mpeg to .mp3 so browsers & mobile players always recognize audio/mpeg
       if (ext === '.mpeg') ext = '.mp3';
-      const safeFilename = `order-success-${Date.now()}${ext}`;
-      const uploadDir = path.join(__dirname, '../../uploads/audio');
 
-      if (!fs.existsSync(uploadDir)) {
-        fs.mkdirSync(uploadDir, { recursive: true });
-      }
-
-      const filePath = path.join(uploadDir, safeFilename);
-      fs.writeFileSync(filePath, req.file.buffer);
-      savedUrl = `/uploads/audio/${safeFilename}`;
-
-      // If Cloudinary is configured, also push to Cloudinary CDN
       if (isCloudinaryConfigured()) {
         try {
-          const cloudResult = await uploadImageBuffer(req.file.buffer, {
+          const cloudResult = await uploadMediaBuffer(req.file.buffer, {
             folder: 'jesfi/audio',
-            cloudinaryOptions: { resource_type: 'video' } // Cloudinary uses resource_type 'video' for audio files
+            resourceType: 'video', // Cloudinary handles audio tracks under resource_type 'video'
+            cloudinaryOptions: ext === '.mp3' ? { format: 'mp3' } : {}
           });
-          if (cloudResult && cloudResult.secure_url) {
-            savedUrl = cloudResult.secure_url;
+
+          if (!cloudResult || !cloudResult.secure_url) {
+            throw new Error('Cloudinary did not return a valid audio URL.');
           }
+
+          savedUrl = cloudResult.secure_url;
+          publicId = cloudResult.public_id || null;
         } catch (cloudErr) {
-          console.warn('[AudioSettings] Cloudinary audio upload fallback to local static file:', cloudErr.message);
+          console.error('[AudioSettings] Cloudinary audio upload failed:', cloudErr.message);
+          return res.status(502).json({
+            success: false,
+            message: `Cloud audio upload failed: ${cloudErr.message || 'Please verify the audio file and try again.'}`
+          });
         }
+      } else if (process.env.NODE_ENV === 'production') {
+        return res.status(503).json({
+          success: false,
+          message: 'Cloudinary media storage is not configured on this server. Audio uploads require Cloudinary in production.'
+        });
+      } else {
+        const safeFilename = `order-success-${Date.now()}${ext}`;
+        const uploadDir = path.join(__dirname, '../../uploads/audio');
+        if (!fs.existsSync(uploadDir)) {
+          fs.mkdirSync(uploadDir, { recursive: true });
+        }
+        const filePath = path.join(uploadDir, safeFilename);
+        fs.writeFileSync(filePath, req.file.buffer);
+        savedUrl = `/uploads/audio/${safeFilename}`;
       }
     } else if (req.body && req.body.url) {
       savedUrl = req.body.url.trim();
@@ -131,6 +182,7 @@ const handleUpdateAudioConfig = async (req, res) => {
     const newSetting = {
       enabled: true,
       url: savedUrl,
+      publicId,
       name: originalName,
       isCustom: true,
       sizeBytes,
@@ -138,6 +190,10 @@ const handleUpdateAudioConfig = async (req, res) => {
     };
 
     await AppConfig.setSetting(CONFIG_KEY, newSetting, req.user._id, 'Order placement celebration music');
+
+    if (previous?.publicId && previous.publicId !== publicId) {
+      await deleteImage(previous.publicId, 'video');
+    }
 
     const config = await getActiveAudioConfig(req);
     res.status(200).json({
@@ -188,6 +244,11 @@ const handleToggleAudioConfig = async (req, res) => {
 
 const handleResetAudioConfig = async (req, res) => {
   try {
+    const current = await AppConfig.getSetting(CONFIG_KEY, null);
+    if (current?.publicId) {
+      await deleteImage(current.publicId, 'video');
+    }
+
     await AppConfig.deleteOne({ key: CONFIG_KEY });
 
     const config = await getActiveAudioConfig(req);

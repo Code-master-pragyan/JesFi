@@ -62,8 +62,9 @@ export default function AppRoutes() {
       {/* Root redirection based on role */}
       <Route path="/" element={<RootRedirect />} />
 
-      {/* Public Login Route */}
+      {/* Public Login & Password Recovery Routes */}
       <Route path="/login" element={<Login />} />
+      <Route path="/forgot-password" element={<Login initialMode="forgot" />} />
 
       {/* Shop Manager Portal — Strictly guarded for shop_manager */}
       <Route

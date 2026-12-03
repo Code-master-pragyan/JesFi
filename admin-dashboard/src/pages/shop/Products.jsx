@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import {
   getMerchantProducts,
@@ -37,7 +37,8 @@ import {
 
 export default function ShopProducts() {
   const { shop, user, town } = useAuth();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
   const urlShopId = searchParams.get('shopId');
   const shopName = shop?.name || 'Assigned Shop';
   const townName = town?.name || shop?.town?.name || 'Town';
@@ -63,8 +64,21 @@ export default function ShopProducts() {
   const [selectedSort, setSelectedSort] = useState('updated_desc');
   const [shopsInLocation, setShopsInLocation] = useState([]);
   const [selectedShopFilter, setSelectedShopFilter] = useState(urlShopId || 'all');
+
+  useEffect(() => {
+    setSelectedShopFilter(urlShopId || 'all');
+    setPage(1);
+  }, [urlShopId]);
+
+  const activeScopedShop =
+    selectedShopFilter !== 'all'
+      ? shopsInLocation.find((s) => (s._id || s.id) === selectedShopFilter) || null
+      : null;
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
+  const [totalMatching, setTotalMatching] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const loadMoreSentinelRef = useRef(null);
 
   // Modal States
   const [productModalOpen, setProductModalOpen] = useState(false);
@@ -77,9 +91,14 @@ export default function ShopProducts() {
   const [productToDelete, setProductToDelete] = useState(null);
   const [deleting, setDeleting] = useState(false);
 
-  // Fetch Products from Backend
+  // Fetch Products from Backend (10 items per page)
   const fetchProducts = useCallback(async () => {
-    setLoading(true);
+    const isInitialPage = page === 1;
+    if (isInitialPage) {
+      setLoading(true);
+    } else {
+      setLoadingMore(true);
+    }
     setError('');
     try {
       const res = await getMerchantProducts({
@@ -89,16 +108,30 @@ export default function ShopProducts() {
         sort: selectedSort,
         shopId: selectedShopFilter !== 'all' ? selectedShopFilter : undefined,
         page,
-        limit: 50
+        limit: 10
       });
 
       if (res && res.success) {
-        setProducts(res.data || []);
+        const incoming = res.data || [];
+        setProducts((prev) => {
+          if (isInitialPage) return incoming;
+          const seen = new Set(prev.map((item) => item._id || item.id));
+          const merged = [...prev];
+          for (const item of incoming) {
+            const key = item._id || item.id;
+            if (!seen.has(key)) {
+              seen.add(key);
+              merged.push(item);
+            }
+          }
+          return merged;
+        });
         if (res.summary) {
           setSummary(res.summary);
         }
         if (res.pagination) {
           setTotalPages(res.pagination.totalPages || 1);
+          setTotalMatching(res.pagination.total !== undefined ? res.pagination.total : incoming.length);
         }
       } else {
         throw new Error(res.message || 'Failed to fetch merchant products.');
@@ -107,6 +140,7 @@ export default function ShopProducts() {
       setError(err.message || 'Failed to load products. Backend might be unreachable.');
     } finally {
       setLoading(false);
+      setLoadingMore(false);
     }
   }, [search, selectedCategory, selectedStatus, selectedSort, selectedShopFilter, page]);
 
@@ -114,6 +148,25 @@ export default function ShopProducts() {
   useEffect(() => {
     fetchProducts();
   }, [fetchProducts]);
+
+  // Infinite scroll observer to load next 10 products when scrolled to bottom
+  useEffect(() => {
+    const sentinel = loadMoreSentinelRef.current;
+    if (!sentinel) return;
+    if (loading || loadingMore || page >= totalPages) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting && !loading && !loadingMore && page < totalPages) {
+          setPage((prev) => prev + 1);
+        }
+      },
+      { rootMargin: '120px' }
+    );
+
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [loading, loadingMore, page, totalPages]);
 
   useEffect(() => {
     getLocationShops()
@@ -213,10 +266,34 @@ export default function ShopProducts() {
     <div>
       {/* Page Header */}
       <PageHeader
-        title={`${townName} Products & Inventory`}
-        subtitle={`Town Location Manager Console · Manage catalog across all ${shopsInLocation.length || ''} local stores`}
+        title={activeScopedShop ? `${activeScopedShop.name} — Products & Stock` : `${townName} Products & Inventory`}
+        subtitle={
+          activeScopedShop
+            ? `${activeScopedShop.category || 'Store'} in ${townName} · Dedicated store catalog & stock control`
+            : `Town Location Manager Console · Manage catalog across all ${shopsInLocation.length || ''} local stores`
+        }
         action={
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {activeScopedShop && (
+              <>
+                <button
+                  onClick={() => navigate('/shop/shops')}
+                  className="px-3 py-2 bg-white hover:bg-gray-50 border border-gray-200 text-gray-700 rounded-xl text-xs font-bold transition shadow-xs"
+                >
+                  ← Back to Shops
+                </button>
+                <button
+                  onClick={() => {
+                    setSelectedShopFilter('all');
+                    setSearchParams({});
+                    setPage(1);
+                  }}
+                  className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition"
+                >
+                  View All Town Products
+                </button>
+              </>
+            )}
             <button
               onClick={fetchProducts}
               disabled={loading}
@@ -234,7 +311,7 @@ export default function ShopProducts() {
                 setProductModalOpen(true);
               }}
             >
-              Add Product
+              {activeScopedShop ? `Add to ${activeScopedShop.name}` : 'Add Product'}
             </Button>
           </div>
         }
@@ -698,14 +775,65 @@ export default function ShopProducts() {
                     </td>
                   </tr>
                 ))}
+                {loadingMore &&
+                  Array.from({ length: 3 }).map((_, idx) => (
+                    <tr key={`skeleton-row-${idx}`} className="animate-pulse">
+                      <td className="p-4">
+                        <div className="flex items-center gap-3">
+                          <div className="w-11 h-11 rounded-xl bg-gray-200 shrink-0" />
+                          <div className="space-y-1.5">
+                            <div className="w-36 h-3.5 bg-gray-200 rounded" />
+                            <div className="w-20 h-3 bg-gray-100 rounded" />
+                          </div>
+                        </div>
+                      </td>
+                      <td className="p-4"><div className="w-24 h-3.5 bg-gray-200 rounded" /></td>
+                      <td className="p-4"><div className="w-16 h-4 bg-gray-200 rounded" /></td>
+                      <td className="p-4"><div className="w-20 h-5 bg-gray-200 rounded-full" /></td>
+                      <td className="p-4"><div className="w-16 h-4 bg-gray-200 rounded" /></td>
+                      <td className="p-4 text-right"><div className="w-14 h-6 bg-gray-200 rounded ml-auto" /></td>
+                    </tr>
+                  ))}
               </tbody>
             </table>
           </div>
 
-          {/* Table Footer with Total Count */}
-          <div className="px-6 py-4 bg-gray-50 border-t border-gray-200 flex items-center justify-between text-xs text-gray-500">
-            <span>Showing {products.length} of {summary.total} products for {shopName}</span>
-            <span className="text-[11px] font-medium text-gray-400">Shop Manager Inventory Authority</span>
+          {/* Mobile Skeleton Rows while loading next 10 */}
+          {loadingMore && (
+            <div className="md:hidden divide-y divide-gray-100 border-t border-gray-100">
+              {Array.from({ length: 2 }).map((_, idx) => (
+                <div key={`m-skel-${idx}`} className="p-4 animate-pulse flex items-center gap-3">
+                  <div className="w-14 h-14 rounded-xl bg-gray-200 shrink-0" />
+                  <div className="flex-1 space-y-2">
+                    <div className="w-36 h-4 bg-gray-200 rounded" />
+                    <div className="w-24 h-3 bg-gray-100 rounded" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Infinite Scroll Sentinel */}
+          <div ref={loadMoreSentinelRef} className="h-1 w-full" />
+
+          {/* Table Footer with Total Count & Load More Fallback */}
+          <div className="px-6 py-4 bg-gray-50 border-t border-gray-200 flex flex-wrap items-center justify-between gap-2 text-xs text-gray-500">
+            <span>
+              Showing {products.length} of {totalMatching || summary.total} products
+              {activeScopedShop ? ` in ${activeScopedShop.name}` : ` in ${townName}`}
+            </span>
+            {page < totalPages ? (
+              <button
+                type="button"
+                disabled={loadingMore}
+                onClick={() => setPage((prev) => prev + 1)}
+                className="px-3 py-1.5 bg-white border border-gray-200 rounded-lg font-bold text-[#171717] hover:bg-gray-100 disabled:opacity-50"
+              >
+                {loadingMore ? 'Loading next 10...' : 'Load next 10 products'}
+              </button>
+            ) : (
+              <span className="text-[11px] font-medium text-gray-400">All matching products loaded</span>
+            )}
           </div>
         </div>
       )}
@@ -721,6 +849,7 @@ export default function ShopProducts() {
         product={editingProduct}
         categories={categories}
         shops={shopsInLocation}
+        defaultShopId={selectedShopFilter !== 'all' ? selectedShopFilter : ''}
       />
 
       {/* Quick Stock Adjustment Modal */}

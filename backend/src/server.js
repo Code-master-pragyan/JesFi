@@ -22,7 +22,7 @@ app.use(cors({
   credentials: true
 }));
 app.use(express.json({ limit: '1mb' }));
-app.use('/uploads', (req, res, next) => {
+const staticMediaHeaders = (req, res, next) => {
   res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
@@ -32,7 +32,9 @@ app.use('/uploads', (req, res, next) => {
     return res.sendStatus(204);
   }
   next();
-}, express.static(path.join(__dirname, '../uploads')));
+};
+app.use('/uploads', staticMediaHeaders, express.static(path.join(__dirname, '../uploads')));
+app.use('/assets', staticMediaHeaders, express.static(path.join(__dirname, '../assets')));
 // Scalable Rate Limiting: 1,500 req / 15 min per IP in production (~100 req/min), 5,000 in development
 // Calibrated for 300-500 daily users browsing shops, categories, and tracking live orders
 const apiLimiter = rateLimit({

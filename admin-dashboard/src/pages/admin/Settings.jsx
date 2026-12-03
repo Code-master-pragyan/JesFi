@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
-import { changePassword } from '../../api/auth';
+import { changePassword, changeEmail } from '../../api/auth';
 
 import PageHeader from '../../components/common/PageHeader';
 import Card from '../../components/common/Card';
@@ -13,6 +13,7 @@ import {
   Shield,
   KeyRound,
   Lock,
+  Mail,
   Eye,
   EyeOff,
   CheckCircle2,
@@ -32,6 +33,13 @@ import {
 export default function AdminSettings() {
   const { user, refreshUser, logout } = useAuth();
   const navigate = useNavigate();
+
+  // Email Form State
+  const [newEmail, setNewEmail] = useState('');
+  const [emailPassword, setEmailPassword] = useState('');
+  const [emailSubmitting, setEmailSubmitting] = useState(false);
+  const [emailError, setEmailError] = useState('');
+  const [emailSuccess, setEmailSuccess] = useState('');
 
   // Password Form State
   const [currentPassword, setCurrentPassword] = useState('');
@@ -134,6 +142,36 @@ export default function AdminSettings() {
     }
   };
 
+  const handleEmailSubmit = async (e) => {
+    e.preventDefault();
+    setEmailError('');
+    setEmailSuccess('');
+
+    const trimmedEmail = newEmail.trim().toLowerCase();
+    if (!trimmedEmail || !emailPassword) {
+      setEmailError('Please enter both your new email address and current password.');
+      return;
+    }
+
+    setEmailSubmitting(true);
+    try {
+      const res = await changeEmail({
+        currentPassword: emailPassword,
+        newEmail: trimmedEmail
+      });
+      setEmailSuccess(res.message || `Super Admin email updated to ${trimmedEmail}.`);
+      setNewEmail('');
+      setEmailPassword('');
+      if (refreshUser) {
+        await refreshUser();
+      }
+    } catch (err) {
+      setEmailError(err.message || 'Failed to update login email.');
+    } finally {
+      setEmailSubmitting(false);
+    }
+  };
+
   const handleSignOutToTest = () => {
     logout();
     navigate('/login', { replace: true });
@@ -170,7 +208,7 @@ export default function AdminSettings() {
                   Bcrypt Cost 12 Encrypted
                 </Badge>
               </div>
-              <p className="text-xs text-slate-400 font-mono mt-0.5">{user?.email || 'admin@jesfi.in'}</p>
+              <p className="text-xs text-slate-400 font-mono mt-0.5">{user?.email || 'Not configured'}</p>
               <div className="flex items-center gap-2 text-xs text-slate-400 mt-2">
                 <Shield size={13} className="text-[#FFE500] shrink-0" />
                 <span>Territory: <strong>Darrang District, Assam</strong> (Full Authority)</span>
@@ -211,6 +249,90 @@ export default function AdminSettings() {
         <div className="lg:col-span-7 space-y-6">
           {/* Order Completion Celebration Music Configuration */}
           <OrderSuccessAudioSettingsCard />
+
+          {/* Super Admin Email Configuration */}
+          <Card
+            title="Super Admin Login Email"
+            subtitle="Update the primary email address used for Super Admin sign-in and password recovery."
+          >
+            {emailError && (
+              <div className="mb-4 p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-800 flex items-start gap-2.5 text-xs">
+                <AlertCircle size={15} className="text-rose-600 shrink-0 mt-0.5" />
+                <span>{emailError}</span>
+              </div>
+            )}
+
+            {emailSuccess && (
+              <div className="mb-4 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-900 flex items-start gap-2.5 text-xs">
+                <CheckCircle2 size={15} className="text-emerald-600 shrink-0 mt-0.5" />
+                <span>{emailSuccess}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleEmailSubmit} className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1.5">
+                  Current Active Email
+                </label>
+                <div className="px-3.5 py-2.5 bg-slate-100 border border-slate-200 rounded-xl text-xs sm:text-sm font-mono text-slate-700">
+                  {user?.email || 'Loading...'}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1.5">
+                  New Email Address <span className="text-rose-500">*</span>
+                </label>
+                <div className="relative">
+                  <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-gray-400">
+                    <Mail size={15} />
+                  </div>
+                  <input
+                    type="email"
+                    value={newEmail}
+                    onChange={(e) => setNewEmail(e.target.value)}
+                    placeholder="shahmdinjamamulalam5@gmail.com"
+                    className="w-full pl-10 pr-3.5 py-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs sm:text-sm font-medium text-slate-900 focus:outline-none focus:bg-white focus:border-slate-900 focus:ring-1 focus:ring-slate-900 transition"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1.5">
+                  Confirm Current Password <span className="text-rose-500">*</span>
+                </label>
+                <div className="relative">
+                  <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-gray-400">
+                    <Lock size={15} />
+                  </div>
+                  <input
+                    type="password"
+                    value={emailPassword}
+                    onChange={(e) => setEmailPassword(e.target.value)}
+                    placeholder="Enter current Super Admin password"
+                    className="w-full pl-10 pr-3.5 py-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs sm:text-sm font-medium text-slate-900 focus:outline-none focus:bg-white focus:border-slate-900 focus:ring-1 focus:ring-slate-900 transition"
+                    autoComplete="current-password"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end">
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  loading={emailSubmitting}
+                  disabled={!newEmail.trim() || !emailPassword || emailSubmitting}
+                  icon={Mail}
+                  className="bg-[#FFE500] hover:bg-[#FFE500]/90 text-slate-950 font-black"
+                >
+                  Update Login Email
+                </Button>
+              </div>
+            </form>
+          </Card>
 
           <Card
             title="Change Super Admin Password"

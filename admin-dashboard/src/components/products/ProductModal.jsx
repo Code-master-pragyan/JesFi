@@ -2,6 +2,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import Modal from '../common/Modal';
 import Button from '../common/Button';
 import { uploadProductImage } from '../../api/products';
+import { JESFI_CATEGORIES } from '../../constants/categories';
+import CustomSelect from '../common/CustomSelect';
 import {
   Upload,
   Image as ImageIcon,
@@ -17,17 +19,7 @@ import {
   ArrowRight
 } from 'lucide-react';
 
-const COMMON_CATEGORIES = [
-  'Grocery',
-  'Fruits & Vegetables',
-  'Bakery',
-  'Dairy',
-  'Meat & Poultry',
-  'Daily Essentials',
-  'Beverages',
-  'Snacks',
-  'General'
-];
+const COMMON_CATEGORIES = JESFI_CATEGORIES;
 
 const COMMON_UNITS = [
   '1 unit',
@@ -47,7 +39,8 @@ export default function ProductModal({
   onSave,
   product = null,
   categories = COMMON_CATEGORIES,
-  shops = []
+  shops = [],
+  defaultShopId = ''
 }) {
   const isEditing = Boolean(product && (product._id || product.id));
 
@@ -60,6 +53,7 @@ export default function ProductModal({
   const [price, setPrice] = useState('');
   const [costPrice, setCostPrice] = useState('0');
   const [originalPrice, setOriginalPrice] = useState('');
+  const [discountPercent, setDiscountPercent] = useState('');
   const [stock, setStock] = useState('10');
   const [isAvailable, setIsAvailable] = useState(true);
   const [image, setImage] = useState('');
@@ -86,21 +80,29 @@ export default function ProductModal({
       setShopId(product.shop?._id || product.shop || (shops[0]?._id || ''));
       setDescription(product.description || '');
       setUnit(product.unit || '1 unit');
-      setPrice(product.retailPrice !== undefined ? String(product.retailPrice) : (product.price !== undefined ? String(product.price) : ''));
+      const initPrice = product.retailPrice !== undefined ? Number(product.retailPrice) : (product.price !== undefined ? Number(product.price) : NaN);
+      const initOriginal = product.originalPrice !== undefined && product.originalPrice !== null ? Number(product.originalPrice) : NaN;
+      setPrice(!isNaN(initPrice) ? String(initPrice) : '');
       setCostPrice(product.wholesalePrice !== undefined ? String(product.wholesalePrice) : (product.costPrice !== undefined ? String(product.costPrice) : '0'));
-      setOriginalPrice(product.originalPrice !== undefined && product.originalPrice !== null ? String(product.originalPrice) : '');
+      setOriginalPrice(!isNaN(initOriginal) ? String(initOriginal) : '');
+      if (!isNaN(initOriginal) && initOriginal > 0 && !isNaN(initPrice) && initOriginal > initPrice) {
+        setDiscountPercent(String(Math.round(((initOriginal - initPrice) / initOriginal) * 100)));
+      } else {
+        setDiscountPercent('');
+      }
       setStock(product.stock !== undefined ? String(product.stock) : '10');
       setIsAvailable(product.isAvailable !== undefined ? Boolean(product.isAvailable) : true);
       setImage(product.image || '');
     } else {
       setName('');
       setCategory('Grocery');
-      setShopId(shops[0]?._id || '');
+      setShopId(defaultShopId || shops[0]?._id || '');
       setDescription('');
       setUnit('1 unit');
       setPrice('');
       setCostPrice('0');
       setOriginalPrice('');
+      setDiscountPercent('');
       setStock('10');
       setIsAvailable(true);
       setImage('');
@@ -258,6 +260,54 @@ export default function ProductModal({
     }
   };
 
+  const categoryOptions = Array.from(
+    new Set([
+      ...COMMON_CATEGORIES,
+      ...(Array.isArray(categories) ? categories.filter(Boolean) : []),
+      ...(product?.category ? [product.category] : [])
+    ])
+  );
+
+  const handlePriceChange = (val) => {
+    setPrice(val);
+    const numPrice = Number(val);
+    const numOriginal = Number(originalPrice);
+    if (val !== '' && !isNaN(numPrice) && originalPrice !== '' && !isNaN(numOriginal) && numOriginal > numPrice && numOriginal > 0) {
+      setDiscountPercent(String(Math.round(((numOriginal - numPrice) / numOriginal) * 100)));
+    } else {
+      setDiscountPercent('');
+    }
+  };
+
+  const handleOriginalPriceChange = (val) => {
+    setOriginalPrice(val);
+    const numOriginal = Number(val);
+    const numPrice = Number(price);
+    if (val !== '' && !isNaN(numOriginal) && numOriginal > 0 && price !== '' && !isNaN(numPrice) && numOriginal > numPrice) {
+      setDiscountPercent(String(Math.round(((numOriginal - numPrice) / numOriginal) * 100)));
+    } else if (val === '' || isNaN(numOriginal) || numOriginal <= numPrice) {
+      setDiscountPercent('');
+    }
+  };
+
+  const handleDiscountChange = (val) => {
+    setDiscountPercent(val);
+    if (val === '') return;
+    const pct = Number(val);
+    if (isNaN(pct) || pct < 0 || pct >= 100) return;
+
+    const numOriginal = Number(originalPrice);
+    const numPrice = Number(price);
+
+    if (originalPrice !== '' && !isNaN(numOriginal) && numOriginal > 0) {
+      const discounted = Math.round(numOriginal * (1 - pct / 100) * 100) / 100;
+      setPrice(String(discounted));
+    } else if (price !== '' && !isNaN(numPrice) && numPrice > 0 && pct > 0) {
+      const mrp = Math.round((numPrice / (1 - pct / 100)) * 100) / 100;
+      setOriginalPrice(String(mrp));
+    }
+  };
+
   return (
     <Modal
       isOpen={isOpen}
@@ -284,21 +334,19 @@ export default function ProductModal({
           <div className="space-y-3">
             {shops && shops.length > 0 && (
               <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">
+                <label className="block text-xs font-bold text-gray-700 mb-1.5">
                   Assign to Shop in Location <span className="text-[#E52222]">*</span>
                 </label>
-                <select
+                <CustomSelect
                   value={shopId}
-                  onChange={(e) => setShopId(e.target.value)}
-                  className="w-full text-xs p-2.5 border border-gray-200 rounded-xl bg-white font-bold text-gray-800 focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
-                  required
-                >
-                  {shops.map((s) => (
-                    <option key={s._id} value={s._id}>
-                      {s.name} ({s.category})
-                    </option>
-                  ))}
-                </select>
+                  onChange={setShopId}
+                  placeholder="Select shop"
+                  options={shops.map((s) => ({
+                    value: s._id,
+                    label: s.name,
+                    subtitle: s.category,
+                  }))}
+                />
               </div>
             )}
 
@@ -321,25 +369,16 @@ export default function ProductModal({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">
+                <label className="block text-xs font-bold text-gray-700 mb-1.5">
                   Category <span className="text-[#E52222]">*</span>
                 </label>
-                <input
-                  type="text"
-                  list="category-suggestions"
+                <CustomSelect
                   value={category}
-                  onChange={(e) => setCategory(e.target.value)}
-                  placeholder="Select or enter category"
-                  className={`w-full text-xs p-2.5 border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500] ${
-                    errors.category ? 'border-[#E52222]' : 'border-gray-200'
-                  }`}
-                  required
+                  onChange={setCategory}
+                  placeholder="Select category"
+                  options={categoryOptions}
+                  error={Boolean(errors.category)}
                 />
-                <datalist id="category-suggestions">
-                  {categories.map((c) => (
-                    <option key={c} value={c} />
-                  ))}
-                </datalist>
                 {errors.category && <p className="text-[10px] text-[#E52222] mt-1 font-medium">{errors.category}</p>}
               </div>
 
@@ -378,27 +417,106 @@ export default function ProductModal({
           </div>
         </div>
 
-        {/* Section 2: Pricing */}
-        <div>
-          <div className="flex items-center gap-2 pb-2 mb-3 border-b border-gray-100">
-            <DollarSign size={16} className="text-[#171717]" />
-            <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#171717]">Pricing Details</h4>
+        {/* Section 2: Pricing & Discount */}
+        <div className="bg-slate-50/70 border border-gray-100 rounded-2xl p-4">
+          <div className="flex items-center justify-between pb-2.5 mb-3.5 border-b border-gray-200/70">
+            <div className="flex items-center gap-2">
+              <DollarSign size={16} className="text-[#171717]" />
+              <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#171717]">Pricing &amp; Discount</h4>
+            </div>
+            {originalPrice !== '' && Number(originalPrice) > Number(price) && Number(price) > 0 && (
+              <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-extrabold">
+                {Math.round(((Number(originalPrice) - Number(price)) / Number(originalPrice)) * 100)}% OFF IN APP
+              </span>
+            )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-bold text-gray-700 mb-1">
-                Retail Selling Price (₹) <span className="text-[#E52222]">*</span>
-                <span className="block text-[10px] text-gray-400 font-normal">Amount customer pays</span>
+              <label className="block text-xs font-bold text-gray-700 mb-0.5">
+                Original Price / MRP (₹)
               </label>
+              <p className="text-[10px] text-gray-400 mb-1.5">Optional strike-through price shown in app</p>
               <div className="relative">
-                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-xs font-bold select-none">₹</span>
+                <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 text-xs font-bold select-none">₹</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={originalPrice}
+                  onChange={(e) => handleOriginalPriceChange(e.target.value)}
+                  placeholder="Optional MRP"
+                  className="w-full text-xs pl-7 pr-3 py-2.5 border border-gray-200 rounded-xl bg-white font-semibold focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
+                />
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-0.5">
+                <label className="block text-xs font-bold text-gray-700">
+                  Discount (%)
+                </label>
+                <div className="flex items-center gap-1">
+                  {[5, 10, 15, 20].map((pct) => (
+                    <button
+                      key={pct}
+                      type="button"
+                      onClick={() => handleDiscountChange(String(pct))}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold transition ${
+                        Number(discountPercent) === pct
+                          ? 'bg-[#171717] text-[#FFE500]'
+                          : 'bg-white border border-gray-200 text-gray-600 hover:border-gray-300'
+                      }`}
+                    >
+                      {pct}%
+                    </button>
+                  ))}
+                  {discountPercent !== '' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDiscountPercent('');
+                        if (originalPrice !== '' && !isNaN(Number(originalPrice)) && Number(originalPrice) > 0) {
+                          setPrice(originalPrice);
+                          setOriginalPrice('');
+                        }
+                      }}
+                      className="px-1.5 py-0.5 rounded text-[10px] font-bold text-rose-600 hover:bg-rose-50"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+              <p className="text-[10px] text-gray-400 mb-1.5">Auto-calculates discounted selling price</p>
+              <div className="relative">
+                <input
+                  type="number"
+                  step="1"
+                  min="0"
+                  max="99"
+                  value={discountPercent}
+                  onChange={(e) => handleDiscountChange(e.target.value)}
+                  placeholder="0"
+                  className="w-full text-xs pl-3.5 pr-7 py-2.5 border border-gray-200 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500] font-bold"
+                />
+                <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-gray-400 text-xs font-bold select-none">%</span>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-gray-700 mb-0.5">
+                Final Selling Price (₹) <span className="text-[#E52222]">*</span>
+              </label>
+              <p className="text-[10px] text-gray-400 mb-1.5">Discounted price customer pays at checkout</p>
+              <div className="relative">
+                <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 text-xs font-bold select-none">₹</span>
                 <input
                   type="number"
                   step="0.01"
                   min="0"
                   value={price}
-                  onChange={(e) => setPrice(e.target.value)}
+                  onChange={(e) => handlePriceChange(e.target.value)}
                   placeholder="0.00"
                   className={`w-full text-xs pl-7 pr-3 py-2.5 border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500] font-bold ${
                     errors.price ? 'border-[#E52222]' : 'border-gray-200'
@@ -410,12 +528,12 @@ export default function ProductModal({
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-gray-700 mb-1">
+              <label className="block text-xs font-bold text-gray-700 mb-0.5">
                 Wholesale / Cost Price (₹) <span className="text-[#E52222]">*</span>
-                <span className="block text-[10px] text-gray-400 font-normal">Amount JesFi pays shop</span>
               </label>
+              <p className="text-[10px] text-gray-400 mb-1.5">Net amount JesFi pays the shop</p>
               <div className="relative">
-                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-xs font-bold select-none">₹</span>
+                <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 text-xs font-bold select-none">₹</span>
                 <input
                   type="number"
                   step="0.01"
@@ -430,25 +548,6 @@ export default function ProductModal({
                 />
               </div>
               {errors.costPrice && <p className="text-[10px] text-[#E52222] mt-1 font-medium">{errors.costPrice}</p>}
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-gray-700 mb-1">
-                Original Price (MRP) (₹)
-                <span className="block text-[10px] text-gray-400 font-normal">Strike-through reference</span>
-              </label>
-              <div className="relative">
-                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-xs font-bold select-none">₹</span>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={originalPrice}
-                  onChange={(e) => setOriginalPrice(e.target.value)}
-                  placeholder="Optional"
-                  className="w-full text-xs pl-7 pr-3 py-2.5 border border-gray-200 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
-                />
-              </div>
             </div>
           </div>
 

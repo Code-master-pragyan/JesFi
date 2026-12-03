@@ -36,3 +36,36 @@ export async function changePassword(data) {
     body: JSON.stringify(data)
   });
 }
+
+/**
+ * Updates authenticated user's login email after verifying current password.
+ * @param {{ currentPassword: string, newEmail: string }} data
+ */
+export async function changeEmail(data) {
+  return apiClient('/auth/change-email', {
+    method: 'PUT',
+    body: JSON.stringify(data)
+  });
+}
+
+/**
+ * Requests a 6-digit password reset verification code via email.
+ * @param {string} email
+ */
+export async function requestPasswordReset(email) {
+  return apiClient('/auth/forgot-password', {
+    method: 'POST',
+    body: JSON.stringify({ email })
+  });
+}
+
+/**
+ * Verifies the 6-digit email OTP and updates password.
+ * @param {{ email: string, otp: string, newPassword: string, confirmPassword: string }} data
+ */
+export async function resetPasswordWithOtp(data) {
+  return apiClient('/auth/reset-password', {
+    method: 'POST',
+    body: JSON.stringify(data)
+  });
+}

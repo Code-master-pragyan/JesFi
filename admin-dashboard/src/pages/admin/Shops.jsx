@@ -39,21 +39,11 @@ import {
   getAdminUsers
 } from '../../api/admin';
 
-const SHOP_CATEGORIES = [
-  'Food',
-  'Grocery',
-  'Vegetables',
-  'Fish & Meat',
-  'Fruits',
-  'Beauty & Fashion',
-  'Electronics',
-  'Medicine',
-  'Bakery',
-  'Meat & Poultry',
-  'Dairy',
-  'Daily Essentials',
-  'General'
-];
+import { JESFI_CATEGORIES } from '../../constants/categories';
+import CustomSelect from '../../components/common/CustomSelect';
+import ShopLocationPickerMap from '../../components/shops/ShopLocationPickerMap';
+
+const SHOP_CATEGORIES = JESFI_CATEGORIES;
 
 export default function AdminShops() {
   const [shops, setShops] = useState([]);
@@ -812,16 +802,11 @@ export default function AdminShops() {
             </div>
             <div>
               <label className="block font-bold text-gray-700 mb-1">Category *</label>
-              <select
-                required
+              <CustomSelect
                 value={formData.category}
-                onChange={(e) => setFormData({ ...formData, category: e.target.value })}
-                className="w-full px-3.5 py-2 bg-gray-50 border border-gray-200 rounded-xl font-semibold text-[#171717]"
-              >
-                {SHOP_CATEGORIES.map((c) => (
-                  <option key={c} value={c}>{c}</option>
-                ))}
-              </select>
+                onChange={(val) => setFormData({ ...formData, category: val })}
+                options={SHOP_CATEGORIES}
+              />
             </div>
           </div>
 
@@ -878,9 +863,22 @@ export default function AdminShops() {
               </Button>
             </div>
             <p className="text-[11px] text-gray-500 mt-1">
-              Auto-calculates storefront GPS coordinates from address for customer discovery and accurate delivery routing.
+              Click Verify GPS to jump near the address, or click/drag the pin on the map for exact storefront coordinates.
             </p>
           </div>
+
+          <ShopLocationPickerMap
+            lat={formData.lat}
+            lng={formData.lng}
+            onChange={({ lat: nextLat, lng: nextLng }) => {
+              setFormData((prev) => ({
+                ...prev,
+                lat: String(nextLat),
+                lng: String(nextLng)
+              }));
+            }}
+            heightClass="h-52"
+          />
 
           {/* Calibrated Coordinates Badge */}
           {formData.lat && formData.lng && (
@@ -1025,16 +1023,11 @@ export default function AdminShops() {
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block font-bold text-gray-700 mb-1">Category *</label>
-              <select
-                required
+              <CustomSelect
                 value={formData.category}
-                onChange={(e) => setFormData({ ...formData, category: e.target.value })}
-                className="w-full px-3.5 py-2 bg-gray-50 border border-gray-200 rounded-xl font-semibold text-[#171717]"
-              >
-                {SHOP_CATEGORIES.map((c) => (
-                  <option key={c} value={c}>{c}</option>
-                ))}
-              </select>
+                onChange={(val) => setFormData({ ...formData, category: val })}
+                options={SHOP_CATEGORIES}
+              />
             </div>
             <div>
               <label className="block font-bold text-gray-700 mb-1">Commission Rate (%) *</label>
@@ -1074,9 +1067,22 @@ export default function AdminShops() {
               </Button>
             </div>
             <p className="text-[11px] text-gray-500 mt-1">
-              Auto-calculates storefront GPS coordinates from address for customer discovery and accurate delivery routing.
+              Click Verify GPS to jump near the address, or click/drag the pin on the map for exact storefront coordinates.
             </p>
           </div>
+
+          <ShopLocationPickerMap
+            lat={formData.lat}
+            lng={formData.lng}
+            onChange={({ lat: nextLat, lng: nextLng }) => {
+              setFormData((prev) => ({
+                ...prev,
+                lat: String(nextLat),
+                lng: String(nextLng)
+              }));
+            }}
+            heightClass="h-52"
+          />
 
           {/* Calibrated Coordinates Badge */}
           {formData.lat && formData.lng && (

@@ -36,20 +36,11 @@ import {
   Building2,
   Compass
 } from 'lucide-react';
-import { geocodeAddress } from '../../api/geocoding';
+import { geocodeAddress, reverseGeocode } from '../../api/geocoding';
+import { JESFI_CATEGORIES } from '../../constants/categories';
+import ShopLocationPickerMap from '../../components/shops/ShopLocationPickerMap';
 
-const CATEGORIES = [
-  'Grocery',
-  'Fruits & Vegetables',
-  'Bakery',
-  'Meat & Poultry',
-  'Dairy',
-  'Daily Essentials',
-  'Food',
-  'Medicine',
-  'Electronics',
-  'General'
-];
+const CATEGORIES = JESFI_CATEGORIES;
 
 export default function ShopShops() {
   const { user, town, shop } = useAuth();
@@ -255,6 +246,29 @@ export default function ShopShops() {
       setFormError(err.message || 'Failed to save shop details.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleToggleShopStatus = async (targetShop) => {
+    const sId = targetShop._id || targetShop.id;
+    if (actionLoadingId) return;
+    setActionLoadingId(sId);
+    const currentlyOpen = targetShop.isActive !== false && targetShop.isAcceptingOrders !== false;
+    const nextOpen = !currentlyOpen;
+    try {
+      await updateLocationShop(sId, {
+        isActive: true,
+        isAcceptingOrders: nextOpen
+      });
+      setFeedback({
+        type: 'success',
+        message: `Shop "${targetShop.name}" is now ${nextOpen ? 'OPEN' : 'CLOSED'} in the customer app.`
+      });
+      await fetchShops(true);
+    } catch (err) {
+      setFeedback({ type: 'error', message: err.message || 'Failed to update shop open/close status.' });
+    } finally {
+      setActionLoadingId(null);
     }
   };
 
@@ -604,18 +618,43 @@ export default function ShopShops() {
                 </div>
 
                 {/* Card Actions */}
-                <div className="pt-4 mt-4 border-t border-gray-100 flex items-center justify-between gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => navigate(`/shop/products?shopId=${sId}`)}
-                    className="flex-1 flex items-center justify-center gap-1.5 text-xs font-bold text-[#171717] hover:bg-gray-50"
-                  >
-                    <Package size={14} />
-                    Manage Products
-                  </Button>
+                <div className="pt-4 mt-4 border-t border-gray-100 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => navigate(`/shop/products?shopId=${sId}`)}
+                      className="flex-1 flex items-center justify-center gap-1.5 text-xs font-bold text-[#171717] hover:bg-gray-50"
+                    >
+                      <Package size={14} />
+                      Manage Products
+                    </Button>
 
-                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={actionLoadingId === sId}
+                      onClick={() => handleToggleShopStatus(s)}
+                      className={`px-3 py-2 rounded-xl text-xs font-extrabold transition border flex items-center gap-1.5 ${
+                        s.isActive !== false && s.isAcceptingOrders !== false
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                          : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                      }`}
+                      title={
+                        s.isActive !== false && s.isAcceptingOrders !== false
+                          ? 'Close this shop'
+                          : 'Open this shop'
+                      }
+                    >
+                      <Power size={13} />
+                      {actionLoadingId === sId
+                        ? 'Updating...'
+                        : s.isActive !== false && s.isAcceptingOrders !== false
+                        ? 'Open'
+                        : 'Closed'}
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-1">
                     <button
                       onClick={() => openEditModal(s)}
                       className="p-2 text-gray-500 hover:text-gray-800 hover:bg-gray-100 rounded-lg transition-all"
@@ -724,9 +763,33 @@ export default function ShopShops() {
               </Button>
             </div>
             <p className="text-[11px] text-gray-500 mt-1">
-              Auto-calculates storefront GPS coordinates from address for customer discovery and accurate delivery routing.
+              Type address &amp; click Verify GPS to jump nearby, then drop or drag the pin below onto the exact storefront.
             </p>
           </div>
+
+          <ShopLocationPickerMap
+            lat={formData.lat}
+            lng={formData.lng}
+            fallbackCenter={
+              Array.isArray(townData?.location?.coordinates) && townData.location.coordinates.length === 2
+                ? { lat: townData.location.coordinates[1], lng: townData.location.coordinates[0] }
+                : undefined
+            }
+            onChange={({ lat: nextLat, lng: nextLng }) => {
+              setFormData((prev) => ({
+                ...prev,
+                lat: String(nextLat),
+                lng: String(nextLng)
+              }));
+              reverseGeocode(nextLat, nextLng)
+                .then((res) => {
+                  if (res?.success && res?.data?.displayName) {
+                    setShopCoords({ lat: nextLat, lng: nextLng, displayName: res.data.displayName });
+                  }
+                })
+                .catch(() => {});
+            }}
+          />
 
           {/* Calculated Coordinates Badge - Fully Responsive for Desktop & Mobile */}
           {formData.lat && formData.lng && (

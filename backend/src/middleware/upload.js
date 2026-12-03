@@ -102,6 +102,7 @@ const ALLOWED_AUDIO_EXTENSIONS = ['.mp3', '.mpeg', '.wav', '.m4a', '.aac', '.ogg
 const ALLOWED_AUDIO_MIME_TYPES = [
   'audio/mpeg',
   'audio/mp3',
+  'audio/x-mp3',
   'audio/wav',
   'audio/x-wav',
   'audio/wave',
@@ -110,11 +111,13 @@ const ALLOWED_AUDIO_MIME_TYPES = [
   'audio/mp4',
   'audio/aac',
   'audio/ogg',
+  'application/ogg',
   'audio/webm',
   'audio/flac',
   'audio/x-mpeg',
   'audio/mp4a-latm',
   'video/mp4',
+  'video/mpeg',
   'video/webm',
   'application/octet-stream' // Browsers sometimes classify MPEG audio as octet-stream
 ];
@@ -155,9 +158,10 @@ function singleAudio(fieldName = 'audio') {
         return res.status(400).json({ message: 'Error processing audio upload: ' + err.message });
       }
 
-      if (!req.file) {
+      if (!req.file || !req.file.buffer || req.file.buffer.length === 0) {
         return res.status(400).json({
-          message: `No audio file provided. Please attach a file under field '${fieldName}'.`
+          success: false,
+          message: `No valid audio file provided. Please attach a non-empty file under field '${fieldName}'.`
         });
       }
 

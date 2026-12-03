@@ -44,6 +44,36 @@ const otpVerifyLimiter = rateLimit({
 });
 
 const otpService = require('../services/otpService');
+const emailService = require('../services/emailService');
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const forgotPasswordLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 8,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: 'Too many password reset requests from this IP. Please try again after 15 minutes.' }
+});
+
+function validateNewPassword(newPassword, confirmPassword) {
+  if (!newPassword || typeof newPassword !== 'string') {
+    return 'New password is required.';
+  }
+  if (confirmPassword !== undefined && newPassword !== confirmPassword) {
+    return 'New password and confirmation password do not match.';
+  }
+  if (newPassword.length < 8) {
+    return 'New password must be at least 8 characters long.';
+  }
+  if (newPassword.length > 128) {
+    return 'New password must not exceed 128 characters.';
+  }
+  if (!/[a-zA-Z]/.test(newPassword) || !/[0-9]/.test(newPassword)) {
+    return 'New password must contain both letters and at least one number.';
+  }
+  return null;
+}
 
 /**
  * Generate a signed JWT token containing canonical user context.
@@ -383,22 +413,9 @@ router.put('/change-password', auth, passwordChangeLimiter, async (req, res) => 
       return res.status(400).json({ message: 'Current password and new password are required.' });
     }
 
-    if (confirmPassword !== undefined && newPassword !== confirmPassword) {
-      return res.status(400).json({ message: 'New password and confirmation password do not match.' });
-    }
-
-    if (typeof newPassword !== 'string' || newPassword.length < 8) {
-      return res.status(400).json({ message: 'New password must be at least 8 characters long.' });
-    }
-
-    if (newPassword.length > 128) {
-      return res.status(400).json({ message: 'New password must not exceed 128 characters.' });
-    }
-
-    const hasLetter = /[a-zA-Z]/.test(newPassword);
-    const hasNumber = /[0-9]/.test(newPassword);
-    if (!hasLetter || !hasNumber) {
-      return res.status(400).json({ message: 'New password must contain both letters and at least one number.' });
+    const passwordErr = validateNewPassword(newPassword, confirmPassword);
+    if (passwordErr) {
+      return res.status(400).json({ message: passwordErr });
     }
 
     const user = await User.findById(req.user._id).select('+passwordHash');
@@ -427,6 +444,211 @@ router.put('/change-password', auth, passwordChangeLimiter, async (req, res) => 
     });
   } catch (err) {
     res.status(500).json({ message: 'Failed to update password.', error: err.message });
+  }
+});
+
+/**
+ * PUT /api/auth/change-email
+ * Securely updates the authenticated user's login email after verifying their current password.
+ */
+router.put('/change-email', auth, passwordChangeLimiter, async (req, res) => {
+  try {
+    const { currentPassword, newEmail } = req.body;
+    const normalizedEmail = typeof newEmail === 'string' ? newEmail.trim().toLowerCase() : '';
+
+    if (!currentPassword || !normalizedEmail) {
+      return res.status(400).json({ message: 'Current password and new email address are required.' });
+    }
+
+    if (!EMAIL_REGEX.test(normalizedEmail)) {
+      return res.status(400).json({ message: 'Please provide a valid email address.' });
+    }
+
+    const user = await User.findById(req.user._id).select('+passwordHash');
+    if (!user) {
+      return res.status(404).json({ message: 'User account not found.' });
+    }
+
+    const isPasswordValid = await bcrypt.compare(currentPassword, user.passwordHash);
+    if (!isPasswordValid) {
+      return res.status(400).json({ message: 'Current password is incorrect. Please verify and try again.' });
+    }
+
+    if (user.email === normalizedEmail) {
+      return res.status(400).json({ message: 'New email address is already active on this account.' });
+    }
+
+    const conflict = await User.findOne({ email: normalizedEmail, _id: { $ne: user._id } }).select('_id');
+    if (conflict) {
+      return res.status(409).json({ message: 'Another account already uses this email address.' });
+    }
+
+    user.email = normalizedEmail;
+    await user.save();
+
+    res.json({
+      success: true,
+      message: `Login email updated to ${normalizedEmail}.`,
+      user: sanitizeUser(user)
+    });
+  } catch (err) {
+    res.status(500).json({ message: 'Failed to update email address.', error: err.message });
+  }
+});
+
+/**
+ * POST /api/auth/forgot-password
+ * Sends a 6-digit password reset verification code to the account's registered email.
+ */
+router.post('/forgot-password', forgotPasswordLimiter, async (req, res) => {
+  try {
+    const rawEmail = req.body?.email;
+    const normalizedEmail = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
+
+    if (!normalizedEmail || !EMAIL_REGEX.test(normalizedEmail)) {
+      return res.status(400).json({ success: false, message: 'Please provide a valid email address.' });
+    }
+
+    if (process.env.NODE_ENV === 'production' && !emailService.isConfigured()) {
+      return res.status(503).json({
+        success: false,
+        message: 'Email delivery service is not configured on this server. Please configure SMTP or Resend/Brevo credentials.'
+      });
+    }
+
+    const user = await User.findOne({ email: normalizedEmail, isActive: true }).select('name email role isActive');
+
+    if (!user) {
+      // Do not enumerate unregistered accounts
+      return res.json({
+        success: true,
+        message: `If an active account exists for ${normalizedEmail}, a 6-digit reset code has been sent.`
+      });
+    }
+
+    const otpResult = await otpService.createOtp({
+      identifier: normalizedEmail,
+      type: 'email',
+      channel: 'email',
+      purpose: 'password_reset',
+      expiryMinutes: 10,
+      cooldownSeconds: 60,
+      metadata: {
+        ip: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent']
+      }
+    });
+
+    if (emailService.isConfigured()) {
+      try {
+        await emailService.sendPasswordResetOtpEmail({
+          toEmail: user.email,
+          recipientName: user.name,
+          otp: otpResult.rawOtp,
+          expiryMinutes: 10
+        });
+      } catch (mailErr) {
+        await otpService.invalidateOtp(normalizedEmail, 'email', 'password_reset').catch(() => {});
+        console.error('[Auth] Failed to dispatch password reset email:', mailErr.message);
+        return res.status(502).json({
+          success: false,
+          message: `Failed to send reset code email: ${mailErr.message}`
+        });
+      }
+
+      return res.json({
+        success: true,
+        message: `Verification code sent to ${normalizedEmail}. Check your inbox (and spam folder).`,
+        expiresAt: otpResult.expiresAt,
+        resendAvailableAt: otpResult.resendAvailableAt
+      });
+    }
+
+    // Development fallback when email provider isn't configured locally
+    return res.json({
+      success: true,
+      message: `Verification code generated for ${normalizedEmail}. (Dev Code: ${otpResult.rawOtp})`,
+      demoCode: otpResult.rawOtp,
+      expiresAt: otpResult.expiresAt,
+      resendAvailableAt: otpResult.resendAvailableAt
+    });
+  } catch (err) {
+    if (err.code === 'COOLDOWN_ACTIVE') {
+      return res.status(429).json({
+        success: false,
+        code: 'COOLDOWN_ACTIVE',
+        message: err.message,
+        remainingSeconds: err.remainingSeconds
+      });
+    }
+    res.status(err.status || 500).json({
+      success: false,
+      message: err.message || 'Failed to process forgot password request.'
+    });
+  }
+});
+
+/**
+ * POST /api/auth/reset-password
+ * Verifies the 6-digit password reset OTP and sets a new Bcrypt-hashed password.
+ */
+router.post('/reset-password', passwordChangeLimiter, async (req, res) => {
+  try {
+    const { email, otp, newPassword, confirmPassword } = req.body;
+    const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+
+    if (!normalizedEmail || !EMAIL_REGEX.test(normalizedEmail)) {
+      return res.status(400).json({ success: false, message: 'Please provide a valid email address.' });
+    }
+
+    if (!otp || String(otp).trim().length !== 6) {
+      return res.status(400).json({ success: false, message: 'Please enter the complete 6-digit verification code.' });
+    }
+
+    const passwordErr = validateNewPassword(newPassword, confirmPassword);
+    if (passwordErr) {
+      return res.status(400).json({ success: false, message: passwordErr });
+    }
+
+    const user = await User.findOne({ email: normalizedEmail, isActive: true }).select('+passwordHash');
+    if (!user) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid or expired verification code. Please request a new code.'
+      });
+    }
+
+    const verification = await otpService.verifyOtp({
+      identifier: normalizedEmail,
+      type: 'email',
+      code: String(otp).trim(),
+      purpose: 'password_reset'
+    });
+
+    if (!verification.success) {
+      return res.status(400).json({
+        success: false,
+        reason: verification.reason,
+        message: verification.message,
+        remainingAttempts: verification.remainingAttempts
+      });
+    }
+
+    user.passwordHash = await bcrypt.hash(newPassword, 12);
+    user.passwordChangedAt = new Date();
+    await user.save();
+
+    res.json({
+      success: true,
+      message: 'Password reset successfully. You can now sign in with your new password.',
+      passwordChangedAt: user.passwordChangedAt
+    });
+  } catch (err) {
+    res.status(500).json({
+      success: false,
+      message: 'Failed to reset password.',
+      error: err.message
+    });
   }
 });
 

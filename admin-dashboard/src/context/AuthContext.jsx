@@ -28,12 +28,14 @@ export function AuthProvider({ children }) {
       // Proceed with local cleanup even if network fails
     } finally {
       clearToken();
-      setTokenState('');
-      setUser(null);
 
       if (isProductionPortalHost()) {
-        window.location.replace(AUTH_LOGIN_URL);
+        window.location.replace(`${AUTH_LOGIN_URL}?logged_out=1`);
+        return;
       }
+
+      setTokenState('');
+      setUser(null);
     }
   }, []);
 
@@ -42,6 +44,17 @@ export function AuthProvider({ children }) {
     let isMounted = true;
 
     async function restoreSession() {
+      if (typeof window !== 'undefined' && window.location.search.includes('logged_out=1')) {
+        clearToken();
+        window.history.replaceState({}, '', window.location.pathname);
+        if (isMounted) {
+          setTokenState('');
+          setUser(null);
+          setLoading(false);
+        }
+        return;
+      }
+
       const storedToken = getToken();
 
       // On localhost without a stored token, skip /auth/me

@@ -192,11 +192,15 @@ router.post('/login', loginLimiter, async (req, res) => {
     }
 
     const token = tokenFor(user);
-    res.cookie('jesfi_token', token, {
+    const cookieOptions = {
       httpOnly: true,
       sameSite: 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000,
+      path: '/',
       ...(process.env.NODE_ENV === 'production' ? { secure: true, domain: '.jesfi.in' } : {})
+    };
+    res.cookie('jesfi_token', token, {
+      ...cookieOptions,
+      maxAge: 7 * 24 * 60 * 60 * 1000
     });
     res.json({
       message: 'Login successful.',
@@ -210,14 +214,21 @@ router.post('/login', loginLimiter, async (req, res) => {
 
 /**
  * POST /api/auth/logout
- * Clears the shared jesfi_token cookie across *.jesfi.in subdomains.
+ * Clears the shared jesfi_token cookie across *.jesfi.in subdomains (and any legacy host-only cookie).
  */
 router.post('/logout', (_req, res) => {
+  const isProd = process.env.NODE_ENV === 'production';
   res.clearCookie('jesfi_token', {
     httpOnly: true,
     sameSite: 'lax',
     path: '/',
-    ...(process.env.NODE_ENV === 'production' ? { secure: true, domain: '.jesfi.in' } : {})
+    ...(isProd ? { secure: true, domain: '.jesfi.in' } : {})
+  });
+  res.clearCookie('jesfi_token', {
+    httpOnly: true,
+    sameSite: 'lax',
+    path: '/',
+    ...(isProd ? { secure: true } : {})
   });
   res.json({ message: 'Logged out successfully.' });
 });

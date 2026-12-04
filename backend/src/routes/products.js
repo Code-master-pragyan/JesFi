@@ -414,10 +414,14 @@ router.get('/', async (req, res) => {
         productFilter.category = { $regex: 'fruit', $options: 'i' };
       } else if (/food/i.test(catTrim)) {
         productFilter.category = { $regex: 'food|bakery|snacks|instant|meals|dairy', $options: 'i' };
-      } else if (/medicine/i.test(catTrim)) {
+      } else if (/pharmacy|medicine/i.test(catTrim)) {
         productFilter.category = { $regex: 'med|health|pharma', $options: 'i' };
       } else if (/electronic/i.test(catTrim)) {
         productFilter.category = { $regex: 'electronic', $options: 'i' };
+      } else if (/furniture/i.test(catTrim)) {
+        productFilter.category = { $regex: 'furniture', $options: 'i' };
+      } else if (/gift.*cake|cake.*gift/i.test(catTrim)) {
+        productFilter.category = { $regex: 'gift|cake|bakery', $options: 'i' };
       } else if (/grocery/i.test(catTrim)) {
         productFilter.category = { $regex: 'grocery|daily essentials', $options: 'i' };
       } else {

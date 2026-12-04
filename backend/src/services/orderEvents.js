@@ -408,6 +408,29 @@ function emitRiderLocationUpdated(orderId, location, customerId) {
   });
 }
 
+/**
+ * Emitted when order payment status changes (COD collected or Razorpay UPI paid).
+ * Targets: order:{orderId} and user:{customerId}
+ */
+function emitOrderPayment(order) {
+  const orderId = (order._id || order.id).toString();
+  const customerId = order.customer?._id || order.customer;
+  withIO(io => {
+    const payload = {
+      orderId,
+      method: order.payment?.method || 'COD',
+      status: order.payment?.status || 'pending',
+      paymentId: order.payment?.razorpay?.paymentId || null,
+      paidAt: order.payment?.razorpay?.paidAt || null
+    };
+    io.to(`order:${orderId}`).emit('order:payment', payload);
+    if (customerId) {
+      const cId = customerId._id ? customerId._id.toString() : customerId.toString();
+      io.to(`user:${cId}`).emit('order:payment', payload);
+    }
+  });
+}
+
 module.exports = {
   sanitizeOrderEventPayload,
   emitOrderCreated,
@@ -419,6 +442,7 @@ module.exports = {
   emitOrderPickedUp,
   emitOrderDelivered,
   emitOrderCancelled,
-  emitRiderLocationUpdated
+  emitRiderLocationUpdated,
+  emitOrderPayment
 };
 

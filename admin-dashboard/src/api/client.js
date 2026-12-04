@@ -85,6 +85,7 @@ export async function apiClient(endpoint, options = {}) {
   try {
     response = await fetch(url, {
       ...options,
+      credentials: options.credentials || 'include',
       headers
     });
   } catch (networkErr) {

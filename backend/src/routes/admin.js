@@ -1405,9 +1405,15 @@ router.get('/orders', async (req, res) => {
     }
     if (req.query.status) {
       filter.status = req.query.status;
+    } else if (req.query.includeAwaitingPayment !== 'true') {
+      // Separate abandoned/unpaid UPI checkouts from fulfillable operational orders by default
+      filter.status = { $ne: 'awaiting_payment' };
     }
     if (req.query.paymentStatus) {
       filter['payment.status'] = req.query.paymentStatus;
+    }
+    if (req.query.refundStatus) {
+      filter['payment.refundStatus'] = req.query.refundStatus;
     }
     if (req.query.depositStatus) {
       filter['payment.depositStatus'] = req.query.depositStatus;
@@ -1423,8 +1429,10 @@ router.get('/orders', async (req, res) => {
       }
     }
 
-    const [total, orders] = await Promise.all([
+    const [total, awaitingPaymentCount, pendingRefundCount, orders] = await Promise.all([
       Order.countDocuments(filter),
+      Order.countDocuments({ status: 'awaiting_payment' }),
+      Order.countDocuments({ 'payment.refundStatus': 'pending_manual' }),
       Order.find(filter)
         .populate('customer', 'name email phone')
         .populate('shop', 'name category address phone')
@@ -1441,6 +1449,8 @@ router.get('/orders', async (req, res) => {
       success: true,
       count: orders.length,
       total,
+      awaitingPaymentCount,
+      pendingRefundCount,
       page,
       limit,
       pages: Math.ceil(total / limit) || 1,

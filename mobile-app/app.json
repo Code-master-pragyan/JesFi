@@ -5,17 +5,60 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
+    "newArchEnabled": false,
+    "splash": {
+      "image": "./assets/branding/jesfi-logo.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#FFE600"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "splash": {
+        "image": "./assets/branding/jesfi-logo.png",
+        "resizeMode": "contain",
+        "backgroundColor": "#FFE600"
+      }
+    },
     "android": {
       "package": "com.jesfi.grocery",
+      "splash": {
+        "image": "./assets/branding/jesfi-logo.png",
+        "resizeMode": "contain",
+        "backgroundColor": "#FFE600"
+      },
       "permissions": [
-        "ACCESS_FINE_LOCATION",
-        "ACCESS_COARSE_LOCATION",
-        "CAMERA",
-        "READ_EXTERNAL_STORAGE",
-        "WRITE_EXTERNAL_STORAGE"
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.CAMERA",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.RECORD_AUDIO"
       ]
     },
     "plugins": [
+      "./plugins/withMappls",
+      [
+        "expo-font",
+        {
+          "fonts": [
+            "./assets/fonts/PlusJakartaSans-Regular.ttf",
+            "./assets/fonts/PlusJakartaSans-Medium.ttf",
+            "./assets/fonts/PlusJakartaSans-SemiBold.ttf",
+            "./assets/fonts/PlusJakartaSans-Bold.ttf",
+            "./assets/fonts/PlusJakartaSans-ExtraBold.ttf"
+          ]
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#FFE600",
+          "image": "./assets/branding/jesfi-logo.png",
+          "imageWidth": 200
+        }
+      ],
       [
         "expo-location",
         {
@@ -28,7 +71,13 @@
           "photosPermission": "JesFi needs access to your photos to upload grocery shopping slips.",
           "cameraPermission": "JesFi needs access to your camera to photograph grocery shopping slips."
         }
-      ]
-    ]
+      ],
+      "expo-video"
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "3ad9c18e-6a7c-4c92-b914-3dbdc3d795d9"
+      }
+    }
   }
 }

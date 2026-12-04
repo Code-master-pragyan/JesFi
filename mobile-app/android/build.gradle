@@ -1,0 +1,38 @@
+// Top-level build file where you can add configuration options common to all sub-projects/modules.
+
+buildscript {
+  repositories {
+    maven { url 'https://maven.mappls.com/repository/mappls/' }
+    google()
+    mavenCentral()
+  }
+  dependencies {
+    classpath('com.android.tools.build:gradle')
+    classpath('com.facebook.react:react-native-gradle-plugin')
+    classpath('org.jetbrains.kotlin:kotlin-gradle-plugin')
+  }
+}
+
+allprojects {
+  repositories {
+    maven { url 'https://maven.mappls.com/repository/mappls/' }
+    google()
+    mavenCentral()
+    maven { url 'https://www.jitpack.io' }
+  }
+}
+
+subprojects {
+  afterEvaluate { p ->
+    if (p.hasProperty('android') && p.android.hasProperty('externalNativeBuild')) {
+      try {
+        if (p.android.externalNativeBuild.cmake) {
+          p.android.externalNativeBuild.cmake.buildStagingDirectory = file("C:/tmp/cxx/${p.name}")
+        }
+      } catch (Exception ignored) {}
+    }
+  }
+}
+
+apply plugin: "expo-root-project"
+apply plugin: "com.facebook.react.rootproject"

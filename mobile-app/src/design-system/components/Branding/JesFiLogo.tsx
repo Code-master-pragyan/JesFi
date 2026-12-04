@@ -17,14 +17,15 @@ export interface JesFiLogoProps {
   style?: ViewStyle;
 }
 
+export const OFFICIAL_JESFI_LOGO = require('../../../../assets/branding/jesfi-logo.png');
+
 /**
  * Reusable JesFi Logo Presentation Component
- * Supports custom asset images while providing a polished, high-contrast
- * provisional placeholder conforming to the yellow/red/charcoal brand identity.
+ * Uses the official brand logo asset with responsive scaling and containment.
  */
 export const JesFiLogo: React.FC<JesFiLogoProps> = ({
   size = 'md',
-  source,
+  source = OFFICIAL_JESFI_LOGO,
   showProvisionalNotice = false,
   style
 }) => {
@@ -121,3 +122,4 @@ const styles = StyleSheet.create({
     fontStyle: 'italic'
   }
 });
+

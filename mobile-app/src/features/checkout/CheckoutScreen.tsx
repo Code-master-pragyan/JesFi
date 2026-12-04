@@ -1,0 +1,693 @@
+import React, { useState, useEffect } from 'react';
+import {
+  Alert,
+  Platform,
+  SafeAreaView,
+  ScrollView,
+  StatusBar,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+  ViewStyle
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { BRAND_COLORS } from '../../design-system/theme/colors';
+import { Icon } from '../../design-system/components/Navigation/Icon';
+import { CartItem, CartShopContext } from '../../services/cartStorageService';
+import { shopDiscoveryService, calculateHaversineKm } from '../../services/shopDiscoveryService';
+import { STANDARD_DELIVERY_FEE } from '../cart/components/CartSummary';
+import {
+  AddressItem,
+  calculateEarnedCoinsPreview,
+  checkoutService,
+  CreatedOrderData
+} from '../../services/checkoutService';
+import { coinService } from '../../services/coinService';
+import { DeliveryAddressSection } from './components/DeliveryAddressSection';
+import { CheckoutCoinsCard } from './components/CheckoutCoinsCard';
+import { CheckoutOrderSummary } from './components/CheckoutOrderSummary';
+import { PlaceOrderButton } from './components/PlaceOrderButton';
+
+export interface CheckoutScreenProps {
+  shop: CartShopContext | null;
+  items: CartItem[];
+  userToken: string;
+  userName?: string;
+  userPhone?: string;
+  userCoins?: number;
+  savedAddresses?: AddressItem[];
+  initialCoords?: { lat: number; lng: number } | null;
+  initialAddress?: string;
+  onBackToCart: () => void;
+  onProceedToPayment?: (checkoutData: {
+    shop: CartShopContext | null;
+    items: CartItem[];
+    totalAmount: number;
+    deliveryFee: number;
+    distanceKm: number;
+    address: string;
+    coords: { lat: number; lng: number };
+  }) => void;
+  onOrderPlaced: (order: CreatedOrderData) => void;
+  style?: ViewStyle;
+}
+
+const extractShopCoords = (shopLoc: any): { lat: number; lng: number } | null => {
+  if (!shopLoc) return null;
+  if ('coordinates' in shopLoc && Array.isArray(shopLoc.coordinates) && shopLoc.coordinates.length >= 2) {
+    const lng = Number(shopLoc.coordinates[0]);
+    const lat = Number(shopLoc.coordinates[1]);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) return { lat, lng };
+  }
+  if ('lat' in shopLoc && 'lng' in shopLoc) {
+    const lat = Number((shopLoc as any).lat);
+    const lng = Number((shopLoc as any).lng);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) return { lat, lng };
+  }
+  return null;
+};
+
+const calculateDynamicDeliveryPricing = (
+  customerCoords: { lat: number; lng: number } | null,
+  shopLoc: any,
+  knownDistance?: number | null
+): { deliveryFee: number; distanceKm: number; isOutOfZone: boolean; warning: string | null } => {
+  if (typeof knownDistance === 'number' && Number.isFinite(knownDistance) && knownDistance > 0) {
+    if (knownDistance > 20) {
+      return {
+        deliveryFee: 0,
+        distanceKm: knownDistance,
+        isOutOfZone: true,
+        warning: `Delivery unavailable: Selected address is ${knownDistance} km away, outside our 20 km bike delivery zone in Darrang District.`
+      };
+    }
+    const fee = Math.max(8, Math.round(knownDistance * 8));
+    return { deliveryFee: fee, distanceKm: knownDistance, isOutOfZone: false, warning: null };
+  }
+
+  if (!customerCoords || !Number.isFinite(customerCoords.lat) || !Number.isFinite(customerCoords.lng)) {
+    return { deliveryFee: 8, distanceKm: 1.0, isOutOfZone: false, warning: null };
+  }
+  const sCoords = extractShopCoords(shopLoc);
+  if (!sCoords) {
+    return { deliveryFee: 8, distanceKm: 1.0, isOutOfZone: false, warning: null };
+  }
+  const straightKm = calculateHaversineKm(customerCoords.lat, customerCoords.lng, sCoords.lat, sCoords.lng);
+  const roadKm = Math.round(straightKm * 1.25 * 10) / 10;
+  if (roadKm > 20) {
+    return {
+      deliveryFee: 0,
+      distanceKm: roadKm,
+      isOutOfZone: true,
+      warning: `Delivery unavailable: Selected address is ${roadKm} km away, outside our 20 km bike delivery zone in Darrang District.`
+    };
+  }
+  const fee = Math.max(8, Math.round(roadKm * 8));
+  return { deliveryFee: fee, distanceKm: roadKm, isOutOfZone: false, warning: null };
+};
+
+/**
+ * Stage 3.3.3 — Customer Checkout Screen
+ * 
+ * Coordinates delivery address selection, GPS location capture,
+ * order summary review, COD payment, and reliable backend order placement.
+ */
+export const CheckoutScreen: React.FC<CheckoutScreenProps> = ({
+  shop,
+  items = [],
+  userToken,
+  userName = 'Customer',
+  userPhone = '',
+  userCoins = 0,
+  savedAddresses = [],
+  initialCoords = null,
+  initialAddress = '',
+  onBackToCart,
+  onProceedToPayment,
+  onOrderPlaced,
+  style
+}) => {
+  const insets = useSafeAreaInsets();
+  const [currentShop, setCurrentShop] = useState<CartShopContext | null>(shop);
+
+  useEffect(() => {
+    setCurrentShop(shop);
+    if (shop) {
+      const updatedPricing = calculateDynamicDeliveryPricing(selectedCoords, shop.location, (shop as any)?.distanceKm);
+      setDeliveryFee(updatedPricing.deliveryFee);
+      setDeliveryDistanceKm(updatedPricing.distanceKm);
+      setIsOutOfZone(updatedPricing.isOutOfZone);
+      setServiceabilityWarning(updatedPricing.warning);
+    }
+  }, [shop]);
+
+  // Real-time synchronization for checkout store status
+  useEffect(() => {
+    const unsubscribe = shopDiscoveryService.subscribeToShopStatus((payload) => {
+      setCurrentShop((prev) => {
+        if (!prev) return null;
+        if (prev.id === payload.shopId) {
+          return {
+            ...prev,
+            ...(payload.isAcceptingOrders !== undefined ? { isAcceptingOrders: payload.isAcceptingOrders } : {}),
+            ...(payload.isActive !== undefined ? { isActive: payload.isActive } : {})
+          };
+        }
+        return prev;
+      });
+    });
+
+    return () => {
+      unsubscribe();
+    };
+  }, []);
+
+  const isShopClosed = currentShop && (currentShop.isActive === false || currentShop.isAcceptingOrders === false);
+  const shopClosedMessage = currentShop?.isActive === false
+    ? 'This store is currently inactive and cannot accept orders.'
+    : 'This store is temporarily closed and not accepting new orders at the moment. Please return to your cart; your items are saved.';
+
+  // Selected address state: Always prioritize the active GPS address set from Home
+  const hasActiveHomeLocation = Boolean(
+    initialCoords &&
+    Number.isFinite(initialCoords.lat) &&
+    Number.isFinite(initialCoords.lng) &&
+    initialAddress &&
+    initialAddress.trim()
+  );
+
+  const activeMatchingSaved = hasActiveHomeLocation && initialCoords && Array.isArray(savedAddresses)
+    ? savedAddresses.find(a => 
+        (a.address && a.address.trim() === initialAddress.trim()) ||
+        (Number.isFinite(a.lat) && Number.isFinite(a.lng) && Math.abs(a.lat - initialCoords.lat) < 0.0001 && Math.abs(a.lng - initialCoords.lng) < 0.0001)
+      )
+    : null;
+
+  const defaultAddr = Array.isArray(savedAddresses)
+    ? (savedAddresses.find(a => a.isDefault) || savedAddresses[0])
+    : null;
+
+  const [selectedAddressId, setSelectedAddressId] = useState<string | null>(
+    hasActiveHomeLocation
+      ? (activeMatchingSaved ? (activeMatchingSaved.id || activeMatchingSaved._id || null) : null)
+      : (defaultAddr ? (defaultAddr.id || defaultAddr._id || null) : null)
+  );
+  const [selectedCoords, setSelectedCoords] = useState<{ lat: number; lng: number } | null>(
+    hasActiveHomeLocation
+      ? initialCoords
+      : (defaultAddr ? { lat: defaultAddr.lat, lng: defaultAddr.lng } : null)
+  );
+  const [customAddress, setCustomAddress] = useState<string>(
+    hasActiveHomeLocation
+      ? initialAddress
+      : (defaultAddr ? defaultAddr.address : '')
+  );
+
+  // GPS acquiring states
+  const [isLocating, setIsLocating] = useState<boolean>(false);
+  const [locationError, setLocationError] = useState<string | null>(null);
+
+  // Initial dynamic pricing computation based on initial active or default address coords
+  const initialTargetCoords = hasActiveHomeLocation
+    ? initialCoords
+    : (defaultAddr ? { lat: defaultAddr.lat, lng: defaultAddr.lng } : null);
+  const initialPricing = calculateDynamicDeliveryPricing(initialTargetCoords, currentShop?.location, currentShop?.distanceKm);
+
+  // Submission & serviceability states
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [serviceabilityWarning, setServiceabilityWarning] = useState<string | null>(initialPricing.warning);
+  const [isOutOfZone, setIsOutOfZone] = useState<boolean>(initialPricing.isOutOfZone);
+
+  // Delivery pricing state (dynamic ₹8/km one-way road distance policy)
+  const [deliveryFee, setDeliveryFee] = useState<number>(() => initialPricing.deliveryFee);
+  const [deliveryDistanceKm, setDeliveryDistanceKm] = useState<number>(() => initialPricing.distanceKm);
+
+  // JesFi Coins wallet & redemption state
+  const [availableCoins, setAvailableCoins] = useState<number>(Math.max(0, Math.floor(Number(userCoins) || 0)));
+  const [isLoadingCoins, setIsLoadingCoins] = useState<boolean>(Boolean(userToken));
+  const [applyCoins, setApplyCoins] = useState<boolean>(false);
+
+  useEffect(() => {
+    let isMounted = true;
+    async function loadCoins() {
+      if (!userToken) {
+        setIsLoadingCoins(false);
+        return;
+      }
+      try {
+        const res = await coinService.fetchCoinBalance(userToken);
+        if (isMounted) {
+          setAvailableCoins(Math.max(0, Math.floor(Number(res.balance) || 0)));
+        }
+      } catch {
+        // Keep initial userCoins fallback cleanly
+      } finally {
+        if (isMounted) setIsLoadingCoins(false);
+      }
+    }
+    loadCoins();
+    return () => {
+      isMounted = false;
+    };
+  }, [userToken]);
+
+  // Calculations
+  const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  const totalBeforeCoins = Math.round(subtotal + deliveryFee);
+  const redeemableCoins = Math.max(0, Math.min(availableCoins, totalBeforeCoins));
+  const coinsApplied = applyCoins ? redeemableCoins : 0;
+  const totalAmount = Math.max(0, totalBeforeCoins - coinsApplied);
+  const earnedCoinsPreview = calculateEarnedCoinsPreview(subtotal);
+
+  // Real-time authoritative delivery fee calculation from backend
+  useEffect(() => {
+    let isMounted = true;
+    async function updateFee() {
+      if (!currentShop?.id || !selectedCoords || !Number.isFinite(selectedCoords.lat) || !Number.isFinite(selectedCoords.lng)) {
+        return;
+      }
+      try {
+        const preview = await checkoutService.getDeliveryFeePreview(
+          currentShop.id,
+          selectedCoords.lat,
+          selectedCoords.lng,
+          userToken
+        );
+        if (isMounted) {
+          if (preview.isOutOfZone || preview.distanceKm > 20 || preview.isAvailable === false) {
+            setIsOutOfZone(true);
+            setDeliveryFee(0);
+            setDeliveryDistanceKm(preview.distanceKm || 0);
+            setServiceabilityWarning(
+              preview.message || `Delivery unavailable: Selected address is outside our 20 km bike delivery zone in Darrang District.`
+            );
+          } else {
+            setIsOutOfZone(false);
+            setServiceabilityWarning(null);
+            if (preview.deliveryFee > 0) {
+              setDeliveryFee(Math.round(preview.deliveryFee));
+              setDeliveryDistanceKm(preview.distanceKm);
+            } else if (preview.distanceKm > 0) {
+              setDeliveryDistanceKm(preview.distanceKm);
+              setDeliveryFee(Math.max(8, Math.round(preview.distanceKm * 8)));
+            }
+          }
+        }
+      } catch (err) {
+        // Safe local estimation fallback using road tortuosity
+        if (isMounted) {
+          const fallback = calculateDynamicDeliveryPricing(selectedCoords, currentShop?.location);
+          setIsOutOfZone(fallback.isOutOfZone);
+          setDeliveryFee(fallback.deliveryFee);
+          setDeliveryDistanceKm(fallback.distanceKm);
+          setServiceabilityWarning(fallback.warning);
+        }
+      }
+    }
+    updateFee();
+    return () => {
+      isMounted = false;
+    };
+  }, [currentShop?.id, selectedCoords?.lat, selectedCoords?.lng, userToken]);
+
+  // Address selection handler
+  const handleSelectSavedAddress = (addr: AddressItem) => {
+    const id = addr.id || addr._id || null;
+    setSelectedAddressId(id);
+    const newCoords = { lat: addr.lat, lng: addr.lng };
+    setSelectedCoords(newCoords);
+    setCustomAddress(addr.address);
+    setLocationError(null);
+    const immediatePricing = calculateDynamicDeliveryPricing(newCoords, currentShop?.location);
+    setDeliveryFee(immediatePricing.deliveryFee);
+    setDeliveryDistanceKm(immediatePricing.distanceKm);
+    setIsOutOfZone(immediatePricing.isOutOfZone);
+    setServiceabilityWarning(immediatePricing.warning);
+  };
+
+  // GPS acquisition handler
+  const handleUseCurrentLocation = async () => {
+    setIsLocating(true);
+    setLocationError(null);
+    try {
+      const result = await checkoutService.requestCurrentGpsLocation();
+      setSelectedCoords(result.coords);
+      setSelectedAddressId(null); // Switch away from saved preset to GPS mode
+      if (result.formattedAddress) {
+        setCustomAddress(result.formattedAddress);
+      }
+      const immediatePricing = calculateDynamicDeliveryPricing(result.coords, currentShop?.location);
+      setDeliveryFee(immediatePricing.deliveryFee);
+      setDeliveryDistanceKm(immediatePricing.distanceKm);
+      setIsOutOfZone(immediatePricing.isOutOfZone);
+      setServiceabilityWarning(immediatePricing.warning);
+    } catch (err: any) {
+      setLocationError(err.message || 'Unable to retrieve your current location.');
+    } finally {
+      setIsLocating(false);
+    }
+  };
+
+  // Order submission handler
+  const handlePlaceOrder = async () => {
+    if (isSubmitting) return;
+
+    // 1. Validate cart emptiness
+    if (!items || items.length === 0) {
+      Alert.alert('Empty Cart', 'Your cart is empty. Please add items before checking out.');
+      return;
+    }
+
+    // 2. Validate shop context & availability
+    if (!currentShop || !currentShop.id) {
+      Alert.alert('Store Unavailable', 'Could not verify the fulfilling store for your items.');
+      return;
+    }
+
+    // 2.5 Validate delivery zone boundary
+    if (isOutOfZone || deliveryDistanceKm > 20) {
+      Alert.alert(
+        'Delivery Not Available',
+        `Your selected address is ${deliveryDistanceKm ? deliveryDistanceKm.toFixed(1) + ' km away, ' : ''}outside our operational bike delivery zone (max 20 km in Darrang District). You can browse the app freely, but orders cannot be placed for this address.`
+      );
+      return;
+    }
+
+    if (currentShop.isActive === false) {
+      Alert.alert('Store Inactive', 'This store is currently inactive and cannot accept new orders.');
+      return;
+    }
+
+    if (currentShop.isAcceptingOrders === false) {
+      Alert.alert(
+        'Store Temporarily Closed',
+        'This store is temporarily closed and not accepting new orders at the moment. Please return to your cart; your items are preserved.'
+      );
+      return;
+    }
+
+    // 3. Validate authentication
+    if (!userToken) {
+      Alert.alert('Sign In Required', 'Please sign in to place your grocery delivery order.');
+      return;
+    }
+
+    // 4. Validate delivery address text
+    const finalAddress = customAddress.trim();
+    if (!finalAddress) {
+      Alert.alert('Delivery Address Required', 'Please enter or select a full delivery address.');
+      return;
+    }
+
+    // 5. Validate coordinates
+    if (!selectedCoords || !Number.isFinite(selectedCoords.lat) || !Number.isFinite(selectedCoords.lng)) {
+      Alert.alert(
+        'GPS Map Pin Required',
+        'Please select a saved address or tap "Use Current Location" to attach accurate delivery coordinates.'
+      );
+      return;
+    }
+
+    // If separate payment selection step is enabled, smoothly transition after swipe animation
+    if (onProceedToPayment) {
+      setIsSubmitting(true);
+      setTimeout(() => {
+        setIsSubmitting(false);
+        onProceedToPayment({
+          shop: currentShop,
+          items,
+          totalAmount: Math.round(totalAmount),
+          deliveryFee: Math.round(deliveryFee),
+          distanceKm: deliveryDistanceKm,
+          address: finalAddress,
+          coords: selectedCoords
+        });
+      }, 700);
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const payload = {
+        shopId: currentShop?.id || items[0]?.shopId,
+        items: items.map(item => ({
+          productId: item.productId,
+          quantity: item.quantity,
+          shopId: item.shopId || currentShop?.id
+        })),
+        customerName: userName,
+        phone: userPhone,
+        address: finalAddress,
+        deliveryLocation: {
+          lat: selectedCoords.lat,
+          lng: selectedCoords.lng
+        },
+        applyCoins: Boolean(applyCoins && coinsApplied > 0),
+        coinsToRedeem: coinsApplied
+      };
+
+      const startTime = Date.now();
+      const result = await checkoutService.createOrder(payload, userToken);
+      if (result && result.success && result.data) {
+        const elapsed = Date.now() - startTime;
+        const remainingAnimTime = Math.max(0, 3500 - elapsed);
+        setTimeout(() => {
+          onOrderPlaced(result.data);
+        }, remainingAnimTime);
+      } else {
+        throw new Error(result?.message || 'Order could not be processed.');
+      }
+    } catch (err: any) {
+      const errMsg = err.message || 'Failed to place order. Please try again.';
+      Alert.alert('Order Placement Notice', errMsg);
+      setIsSubmitting(false);
+    }
+  };
+
+  return (
+    <SafeAreaView style={[styles.root, style]}>
+      <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
+
+      {/* Screen Header */}
+      <View style={[styles.navHeader, { paddingTop: Platform.OS === 'android' ? Math.max(insets.top + 8, 16) : Math.max(insets.top + 4, 12) }]}>
+        <TouchableOpacity
+          onPress={onBackToCart}
+          disabled={isSubmitting}
+          style={styles.backBtn}
+          accessibilityRole="button"
+          accessibilityLabel="Back to cart"
+        >
+          <Icon name="arrow-back" size={20} color={BRAND_COLORS.charcoal} />
+        </TouchableOpacity>
+
+        <View style={styles.headerTitleGroup}>
+          <Text style={styles.headerTitle}>Checkout</Text>
+          <Text style={styles.headerSubtitle}>Cash on Delivery · Verified Store</Text>
+        </View>
+
+        <View style={styles.headerRightPlaceholder} />
+      </View>
+
+      {/* Main Scrollable Content */}
+      <ScrollView
+        style={styles.scrollList}
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+      >
+        {/* Closed Store Warning Banner */}
+        {isShopClosed && (
+          <View style={styles.closedWarningBanner}>
+            <Icon name="alert-circle" size={20} color="#DC2626" style={{ marginRight: 10, marginTop: 2 }} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.closedWarningTitle}>
+                {currentShop?.isActive === false ? 'Store Currently Inactive' : 'Store Temporarily Closed'}
+              </Text>
+              <Text style={styles.closedWarningBody}>
+                {shopClosedMessage}
+              </Text>
+            </View>
+          </View>
+        )}
+
+        {/* Customer Contact Card */}
+        <View style={styles.contactCard}>
+          <View style={styles.contactIconCircle}>
+            <Icon name="person-outline" size={16} color={BRAND_COLORS.charcoal} />
+          </View>
+          <View style={styles.contactTextGroup}>
+            <Text style={styles.contactLabel}>Delivering To</Text>
+            <Text style={styles.contactName}>{userName}</Text>
+            {Boolean(userPhone) && (
+              <Text style={styles.contactPhone}>{userPhone}</Text>
+            )}
+          </View>
+        </View>
+
+        {/* 1. Delivery Address Section */}
+        <DeliveryAddressSection
+          addresses={savedAddresses}
+          selectedAddressId={selectedAddressId}
+          onSelectAddress={handleSelectSavedAddress}
+          onUseCurrentLocation={handleUseCurrentLocation}
+          isLocating={isLocating}
+          locationError={locationError}
+          activeCoords={selectedCoords}
+          customAddressText={customAddress}
+          onChangeCustomAddress={setCustomAddress}
+          serviceabilityWarning={serviceabilityWarning}
+        />
+
+        {/* 2. JesFi Coins Redemption & Reward Preview */}
+        <CheckoutCoinsCard
+          availableCoins={availableCoins}
+          redeemableCoins={redeemableCoins}
+          earnedCoinsPreview={earnedCoinsPreview}
+          isApplied={applyCoins && coinsApplied > 0}
+          isLoadingBalance={isLoadingCoins}
+          disabled={isSubmitting || Boolean(isShopClosed)}
+          onToggleApply={() => setApplyCoins(prev => !prev)}
+        />
+
+        {/* 3. Order Items & Bill Details */}
+        <CheckoutOrderSummary
+          shop={currentShop}
+          items={items}
+          deliveryFee={deliveryFee}
+          deliveryDistanceKm={deliveryDistanceKm}
+          coinsApplied={coinsApplied}
+        />
+      </ScrollView>
+
+      {/* Sticky Bottom Action */}
+      <PlaceOrderButton
+        totalAmount={totalAmount}
+        isSubmitting={isSubmitting}
+        disabled={items.length === 0 || !customAddress.trim() || !selectedCoords || Boolean(isShopClosed) || isOutOfZone}
+        disabledLabel={isOutOfZone ? 'Out of Delivery Zone' : undefined}
+        onPlaceOrder={handlePlaceOrder}
+      />
+    </SafeAreaView>
+  );
+};
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    backgroundColor: '#F9FAFB'
+  },
+  closedWarningBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+    borderRadius: 14,
+    padding: 14,
+    marginHorizontal: 16,
+    marginTop: 12,
+    marginBottom: 4
+  },
+  closedWarningTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#991B1B',
+    marginBottom: 2
+  },
+  closedWarningBody: {
+    fontSize: 12,
+    color: '#7F1D1D',
+    lineHeight: 17
+  },
+  navHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 16,
+    paddingBottom: 16,
+    minHeight: 64,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F3F4F6',
+    zIndex: 10
+  },
+  backBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#F3F4F6',
+    alignItems: 'center',
+    justifyContent: 'center'
+  },
+  headerTitleGroup: {
+    alignItems: 'center'
+  },
+  headerTitle: {
+    fontSize: 18,
+    fontWeight: '900',
+    color: BRAND_COLORS.charcoal
+  },
+  headerSubtitle: {
+    fontSize: 11,
+    color: '#059669',
+    fontWeight: '700',
+    marginTop: 1
+  },
+  headerRightPlaceholder: {
+    width: 38
+  },
+  scrollList: {
+    flex: 1
+  },
+  scrollContent: {
+    padding: 16,
+    paddingBottom: 120
+  },
+  contactCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 16,
+    borderWidth: 1.5,
+    borderColor: '#E5E7EB',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.03,
+    shadowRadius: 2,
+    elevation: 1
+  },
+  contactIconCircle: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: '#F3F4F6',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 10
+  },
+  contactTextGroup: {
+    flex: 1
+  },
+  contactLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#6B7280',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5
+  },
+  contactName: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: BRAND_COLORS.charcoal
+  },
+  contactPhone: {
+    fontSize: 11,
+    color: '#6B7280',
+    marginTop: 1
+  }
+});
+
+export default CheckoutScreen;

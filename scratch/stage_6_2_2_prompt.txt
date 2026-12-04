@@ -1,0 +1,209 @@
+<USER_REQUEST>
+# ANTIGRAVITY IMPLEMENTATION PROMPT
+## JESFI VERSION 2.0 — STAGE 6.2.2
+### Customer Authentication Security Remediation — ISS-02
+
+You are working on JesFi Version 2.0, a district-level, multi-store grocery delivery platform.
+
+Implement ONLY Stage 6.2.2: remediate ISS-02, the Customer Mobile App mock-authentication fallback identified in the Stage 6.1 Complete System Integration Audit.
+
+## 1. OBJECTIVE
+
+Remove any production authentication bypass, malformed mock-token fallback, or silent demo authentication behavior from the Customer Mobile App.
+
+The Customer App must authenticate exclusively through the real backend authentication flow.
+
+A failed authentication request must remain a failed authentication request. The application must never silently substitute a mock token, hardcoded user, demo session, or fabricated authentication response.
+
+## 2. AUDIT BEFORE IMPLEMENTATION
+
+Before changing code:
+
+1. Inspect the complete Customer App authentication implementation.
+2. Locate `demoAuthService.ts` and every import or reference to it.
+3. Inspect:
+   - Login and OTP screens.
+   - Authentication service and API client.
+   - Token persistence and retrieval.
+   - Auth context/provider.
+   - Session restoration on application startup.
+   - Logout and token expiration handling.
+   - Backend OTP/authentication endpoints and response contracts.
+4. Identify every location where a mock token, demo user, hardcoded OTP, or fabricated response can enter the authentication flow.
+5. Confirm the backend's actual authentication contract before modifying frontend code.
+
+Document the findings and implementation plan before making changes.
+
+## 3. BACKEND AUTHENTICATION MUST REMAIN AUTHORITATIVE
+
+Use the existing backend authentication endpoints and actual response formats.
+
+Requirements:
+
+- Phone-number login must use the existing backend OTP workflow.
+- OTP verification must be performed by the backend.
+- The backend must issue the authoritative authentication token.
+- The Customer App must store and use only the genuine backend-issued token.
+- `/api/auth/me` must validate and restore the actual authenticated customer session.
+- The authenticated user's role must be validated as `customer`.
+- A non-customer account must not be allowed to use the Customer App as a customer.
+- Do not introduce a second authentication system.
+- Do not change the established authentication contract unless the audit proves a backend correction is necessary.
+
+If SMS provider credentials are unavailable, preserve the real backend OTP flow and report the configuration dependency. Do not replace it with a fabricated successful login.
+
+## 4. REMOVE MOCK AUTHENTICATION FALLBACKS
+
+Inspect and remove production execution paths involving:
+
+- Mock JWTs or malformed hardcoded tokens.
+- Demo authentication services.
+- Hardcoded customer profiles.
+- Fake successful OTP verification.
+- Automatic login after API failure.
+- Fallback authentication responses.
+- Default authenticated state when token restoration fails.
+- Development-only authentication code accidentally enabled in production.
+
+You may retain an explicitly isolated development/testing utility only if it cannot be imported or executed by the production application.
+
+Do not merely rename `demoAuthService.ts` or hide its usage behind a UI condition. Remove the actual authentication bypass.
+
+Search the entire `mobile-app/` directory for related references, including mock tokens, demo users, hardcoded OTPs and fallback authentication logic.
+
+## 5. SESSION AND ERROR HANDLING
+
+Implement and verify the following behavior:
+
+**Valid session**
+- Restore the stored backend-issued token.
+- Call `/api/auth/me`.
+- Continue to the authenticated customer application only after successful verification.
+
+**Missing token**
+- Show the unauthenticated login screen.
+- Do not create a replacement token.
+
+**Expired or invalid token**
+- Clear the invalid stored session.
+- Return the user to login.
+- Do not silently restore a demo account.
+
+**Network failure**
+- Show a clear connection error.
+- Do not treat the user as authenticated.
+- Do not discard a potentially valid token solely because the server is temporarily unreachable.
+- Provide a safe retry mechanism.
+
+**OTP failure**
+- Display the actual backend error appropriately.
+- Do not proceed to the authenticated application.
+
+**Logout**
+- Clear the stored authentication token and user session.
+- Ensure protected screens cannot remain accessible through stale in-memory authentication state.
+
+## 6. SECURITY REQUIREMENTS
+
+- Never log OTP values, access tokens or sensitive authentication responses.
+- Do not expose tokens in UI error messages.
+- Do not store fabricated tokens in AsyncStorage or other persistence mechanisms.
+- Ensure all protected API calls use the real stored bearer token.
+- Verify that an authentication failure cannot leave the application in an authenticated state.
+- Keep customer authentication separate from rider, shop_manager and super_admin authentication roles.
+
+## 7. TESTING REQUIREMENTS
+
+Create a dedicated authentication remediation test suite.
+
+Test at minimum:
+
+1. Successful backend OTP verification.
+2. Genuine backend-issued token persistence.
+3. Successful `/api/auth/me` session restoration.
+4. Missing-token behavior.
+5. Invalid-token behavior.
+6. Expired-token behavior.
+7. OTP verification failure.
+8. Backend/network unavailable behavior.
+9. Non-customer role rejection.
+10. Logout and session cleanup.
+11. Protected API request authorization.
+12. No mock-token fallback after backend failure.
+13. No demo authentication path in the production application bundle.
+
+Run existing Customer App authentication and regression tests.
+
+Run the TypeScript checks and production build where supported.
+
+Clearly distinguish:
+- Source-level assertions.
+- Unit tests.
+- API integration tests.
+- Physical-device tests.
+
+Do not claim live OTP/SMS verification unless an actual configured provider was tested.
+
+## 8. DOCUMENTATION
+
+Create:
+
+`docs/STAGE_6.2.2_CUSTOMER_AUTHENTICATION_REMEDIATION_REPORT.md`
+
+Include:
+
+- Original audit finding and root cause.
+- Files inspected and changed.
+- Mock authentication paths removed.
+- Actual backend authentication endpoints used.
+- Token lifecycle and session restoration behavior.
+- Role validation.
+- Error handling.
+- Security improvements.
+- Test commands and exact results.
+- Remaining external configuration dependencies.
+- Limitations and unverified behavior.
+
+Update the documentation changelog with the Stage 6.2.2 remediation entry.
+
+## 9. STRICT SCOPE BOUNDARY
+
+This task is ONLY for ISS-02.
+
+Do not start:
+- Super Admin portal integration (ISS-01).
+- Order cancellation remediation (ISS-05).
+- Delivery fee policy changes (ISS-06).
+- Environment and physical-device configuration (ISS-07 and ISS-08).
+- Shop-status listener (ISS-09).
+- Inventory concurrency remediation (ISS-10).
+
+Do not redesign the Customer App UI or modify unrelated workflows.
+
+## 10. STOP CONDITION
+
+After implementation:
+
+1. Run the dedicated authentication test suite.
+2. Run relevant regression tests.
+3. Inspect the final authentication flow for remaining mock fallbacks.
+4. Produce the implementation report.
+5. Stop and wait for review.
+
+Do not begin Stage 6.2.3 without explicit approval after the Stage 6.2.2 report is reviewed.
+
+**Priority: Real backend authentication, security, session reliability, and zero silent authentication bypasses.**
+</USER_REQUEST>
+<ADDITIONAL_METADATA>
+The current local time is: 2026-11-19T20:58:52+05:30.
+
+The user's current state is as follows:
+Active Document: c:\Users\ASUS\Downloads\JesFi-Android-Delivery-Updated\JesFi-Android-Delivery\docs\DOCUMENTATION_CHANGELOG.md (LANGUAGE_UNSPECIFIED)
+Cursor is on line: 1
+Other open documents:
+- c:\Users\ASUS\Downloads\JesFi-Android-Delivery-Updated\JesFi-Android-Delivery\docs\PRODUCT_SPECIFICATION_AND_AUDIT_REPORT.md (LANGUAGE_UNSPECIFIED)
+- c:\Users\ASUS\Downloads\JesFi-Android-Delivery-Updated\JesFi-Android-Delivery\docs\TASK_2.1_FOUNDATION_REPORT.md (LANGUAGE_UNSPECIFIED)
+- c:\Users\ASUS\Downloads\JesFi-Android-Delivery-Updated\JesFi-Android-Delivery\backend\.env.example (LANGUAGE_UNSPECIFIED)
+- c:\Users\ASUS\Downloads\JesFi-Android-Delivery-Updated\JesFi-Android-Delivery\backend\.env (LANGUAGE_UNSPECIFIED)
+- c:\Users\ASUS\Downloads\JesFi-Android-Delivery-Updated\JesFi-Android-Delivery\backend\src\config\cloudinary.js (LANGUAGE_UNSPECIFIED)
+</ADDITIONAL_METADATA>

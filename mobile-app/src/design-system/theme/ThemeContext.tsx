@@ -1,5 +1,6 @@
-import React, { createContext, useContext, useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { useColorScheme } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { DARK_THEME_COLORS, LIGHT_THEME_COLORS } from './colors';
 import {
   BUTTON_HEIGHTS,
@@ -40,16 +41,22 @@ export const darkTheme: JesFiTheme = buildTheme('dark');
 interface ThemeContextValue {
   theme: JesFiTheme;
   mode: ThemeMode;
+  isDark: boolean;
   preference: ThemePreference;
+  themeMode: ThemePreference;
   setPreference: (pref: ThemePreference) => void;
+  setThemeMode: (pref: ThemePreference) => void;
   toggleTheme: () => void;
 }
 
 const ThemeContext = createContext<ThemeContextValue>({
   theme: lightTheme,
   mode: 'light',
+  isDark: false,
   preference: 'light',
+  themeMode: 'light',
   setPreference: () => {},
+  setThemeMode: () => {},
   toggleTheme: () => {}
 });
 
@@ -62,12 +69,29 @@ export interface ThemeProviderProps {
  * Global JesFi Theme Provider
  * Defaults to Light theme as per brand specification.
  */
+const THEME_STORAGE_KEY = 'jesfi_theme_preference';
+
 export const ThemeProvider: React.FC<ThemeProviderProps> = ({
   children,
   initialPreference = 'light'
 }) => {
   const systemColorScheme = useColorScheme();
-  const [preference, setPreference] = useState<ThemePreference>(initialPreference);
+  const [preference, setPreferenceState] = useState<ThemePreference>(initialPreference);
+
+  useEffect(() => {
+    AsyncStorage.getItem(THEME_STORAGE_KEY)
+      .then((saved) => {
+        if (saved === 'light' || saved === 'dark' || saved === 'system') {
+          setPreferenceState(saved);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const setPreference = (pref: ThemePreference) => {
+    setPreferenceState(pref);
+    AsyncStorage.setItem(THEME_STORAGE_KEY, pref).catch(() => {});
+  };
 
   const resolvedMode: ThemeMode = useMemo(() => {
     if (preference === 'system') {
@@ -79,14 +103,17 @@ export const ThemeProvider: React.FC<ThemeProviderProps> = ({
   const theme = useMemo(() => buildTheme(resolvedMode), [resolvedMode]);
 
   const toggleTheme = () => {
-    setPreference(prev => (prev === 'dark' ? 'light' : 'dark'));
+    setPreference(preference === 'dark' ? 'light' : 'dark');
   };
 
   const contextValue = useMemo<ThemeContextValue>(() => ({
     theme,
     mode: resolvedMode,
+    isDark: theme.isDark,
     preference,
+    themeMode: preference,
     setPreference,
+    setThemeMode: setPreference,
     toggleTheme
   }), [theme, resolvedMode, preference]);
 
@@ -115,3 +142,4 @@ export function useThemeColors(): ThemeColors {
   const { theme } = useTheme();
   return theme.colors;
 }
+

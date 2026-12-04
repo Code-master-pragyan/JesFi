@@ -24,7 +24,19 @@ const mockVectorIcons = {
   Ionicons: { glyphMap: {} }
 };
 
+const mockSafeAreaContext = {
+  SafeAreaView: 'SafeAreaView',
+  SafeAreaProvider: ({ children }) => children,
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 })
+};
+
 // Register on-the-fly TypeScript loader using installed TypeScript package
+['.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp'].forEach(ext => {
+  require.extensions[ext] = function(module) {
+    module.exports = 1;
+  };
+});
+
 require.extensions['.ts'] = function(module, filename) {
   const source = fs.readFileSync(filename, 'utf8');
   const compiled = ts.transpileModule(source, {
@@ -46,6 +58,55 @@ try {
 try {
   const viPath = require.resolve('@expo/vector-icons');
   require.cache[viPath] = { id: viPath, filename: viPath, loaded: true, exports: mockVectorIcons };
+} catch {}
+try {
+  const saPath = require.resolve('react-native-safe-area-context');
+  require.cache[saPath] = { id: saPath, filename: saPath, loaded: true, exports: mockSafeAreaContext };
+} catch {}
+try {
+  const ssPath = require.resolve('expo-splash-screen');
+  require.cache[ssPath] = {
+    id: ssPath,
+    filename: ssPath,
+    loaded: true,
+    exports: {
+      preventAutoHideAsync: async () => true,
+      hideAsync: async () => true
+    }
+  };
+} catch {}
+try {
+  const lgPath = require.resolve('expo-linear-gradient');
+  require.cache[lgPath] = {
+    id: lgPath,
+    filename: lgPath,
+    loaded: true,
+    exports: {
+      LinearGradient: 'LinearGradient'
+    }
+  };
+} catch {}
+
+try {
+  const asMock = {
+    getItem: async () => null,
+    setItem: async () => {},
+    removeItem: async () => {},
+    clear: async () => {},
+    default: {
+      getItem: async () => null,
+      setItem: async () => {},
+      removeItem: async () => {},
+      clear: async () => {}
+    }
+  };
+  const asPath = require.resolve('@react-native-async-storage/async-storage');
+  require.cache[asPath] = {
+    id: asPath,
+    filename: asPath,
+    loaded: true,
+    exports: asMock
+  };
 } catch {}
 
 console.log('=== STARTING JESFI DESIGN SYSTEM VALIDATION SUITE ===\n');

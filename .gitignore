@@ -11,12 +11,24 @@ node_modules/
 *.env
 !*.env.example
 
+# Mappls binary configuration files (credentials & license files)
+mobile-app/mappls/
+rider-app/mappls/
+*/mappls/
+mappls/
+*.conf
+*.olf
+
 # Build and distribution outputs
 dist/
 build/
 web-build/
 *.apk
 *.aab
+.gradle/
+.gradle-user/
+*/.gradle/
+*/.gradle-user/
 
 # Expo and Metro
 .expo/
@@ -38,3 +50,14 @@ Thumbs.db
 *.njsproj
 *.sln
 *.sw?
+
+# Android Signing Credentials & Keystores (Never commit passwords or keys)
+*.keystore
+*.jks
+credentials/
+*/credentials/
+key.properties
+*/key.properties
+credentials.json
+*/credentials.json
+

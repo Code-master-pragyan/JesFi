@@ -1,0 +1,81 @@
+{
+  "expo": {
+    "name": "JesFi Rider",
+    "slug": "jesfi-rider",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": false,
+    "splash": {
+      "image": "./assets/branding/jesfi-logo.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#FFE500"
+    },
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.jesfi.rider",
+      "splash": {
+        "image": "./assets/branding/jesfi-logo.png",
+        "resizeMode": "contain",
+        "backgroundColor": "#FFE500"
+      }
+    },
+    "android": {
+      "package": "com.jesfi.rider",
+      "splash": {
+        "image": "./assets/branding/jesfi-logo.png",
+        "resizeMode": "contain",
+        "backgroundColor": "#FFE500"
+      },
+      "permissions": [
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_LOCATION",
+        "VIBRATE",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_BACKGROUND_LOCATION",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_LOCATION"
+      ]
+    },
+    "plugins": [
+      "./plugins/withMappls",
+      [
+        "expo-font",
+        {
+          "fonts": [
+            "./assets/fonts/PlusJakartaSans-Regular.ttf",
+            "./assets/fonts/PlusJakartaSans-Medium.ttf",
+            "./assets/fonts/PlusJakartaSans-SemiBold.ttf",
+            "./assets/fonts/PlusJakartaSans-Bold.ttf",
+            "./assets/fonts/PlusJakartaSans-ExtraBold.ttf"
+          ]
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#FFE500",
+          "image": "./assets/branding/jesfi-logo.png",
+          "imageWidth": 200
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationAlwaysAndWhenInUsePermission": "JesFi Rider uses your location to track live parcel delivery progress for customers.",
+          "isAndroidBackgroundLocationEnabled": true
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "4bd527dd-b6a0-4f7c-8b75-a18fc9adea7a"
+      }
+    },
+    "owner": "pragyan007"
+  }
+}

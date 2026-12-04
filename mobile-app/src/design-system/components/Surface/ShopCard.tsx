@@ -18,6 +18,7 @@ export interface ShopCardProps {
   opensAt?: string;
   closesAt?: string;
   isActive?: boolean;
+  isAcceptingOrders?: boolean;
   onPress?: () => void;
   style?: ViewStyle;
 }
@@ -30,10 +31,12 @@ export const ShopCard: React.FC<ShopCardProps> = ({
   opensAt = '08:00',
   closesAt = '21:00',
   isActive = true,
+  isAcceptingOrders = true,
   onPress,
   style
 }) => {
   const { theme } = useTheme();
+  const isOpen = Boolean(isActive) && Boolean(isAcceptingOrders);
 
   return (
     <TouchableOpacity
@@ -118,8 +121,8 @@ export const ShopCard: React.FC<ShopCardProps> = ({
         </View>
 
         <Badge
-          label={isActive ? 'Open Now' : 'Closed'}
-          variant={isActive ? 'success' : 'neutral'}
+          label={isOpen ? 'Open Now' : 'Closed'}
+          variant={isOpen ? 'success' : 'neutral'}
           size="sm"
         />
       </View>
@@ -168,3 +171,4 @@ const styles = StyleSheet.create({
     fontWeight: '500'
   }
 });
+

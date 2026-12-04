@@ -107,3 +107,4 @@ export const DARK_THEME_COLORS: ThemeColors = {
 
   semantic: DARK_SEMANTIC_COLORS
 };
+

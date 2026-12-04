@@ -1,0 +1,14 @@
+node_modules/
+.expo/
+dist/
+web-build/
+*.apk
+*.aab
+mappls/
+*.conf
+*.olf
+*.keystore
+*.jks
+credentials/
+key.properties
+credentials.json

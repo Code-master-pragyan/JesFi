@@ -61,6 +61,7 @@ export interface TypographyToken {
   fontSize: number;
   lineHeight: number;
   fontWeight: '400' | '500' | '600' | '700' | '800' | '900';
+  fontFamily?: string;
   letterSpacing?: number;
 }
 
@@ -147,3 +148,4 @@ export interface JesFiTheme {
   icons: IconSizes;
   buttonHeight: ButtonHeights;
 }
+

@@ -2,11 +2,11 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import { loginUser, getMe } from '../api/auth';
 import apiClient, { getToken, setToken, clearToken } from '../api/client';
 import {
-  AUTH_PORTAL_URL,
+  AUTH_LOGIN_URL,
   isAuthHost,
   isProductionPortalHost,
   isRoleAllowedOnHost,
-  getPortalInfoForRole
+  getPortalInfoForRole,
 } from '../utils/portalDomain';
 
 const AuthContext = createContext(null);
@@ -23,17 +23,23 @@ export function AuthProvider({ children }) {
     setTokenState('');
     setUser(null);
     apiClient('/auth/logout', { method: 'POST' }).catch(() => {});
-    if (isProductionPortalHost() && !isAuthHost()) {
-      window.location.replace(AUTH_PORTAL_URL);
+
+    if (isProductionPortalHost()) {
+      // Always land on https://authentication.jesfi.in/login in production
+      if (window.location.href !== AUTH_LOGIN_URL) {
+        window.location.replace(AUTH_LOGIN_URL);
+      }
     }
   }, []);
 
-  // Restore authenticated session on mount
+  // Restore authenticated session on mount (via HttpOnly cookie on *.jesfi.in or localStorage on localhost)
   useEffect(() => {
     let isMounted = true;
 
     async function restoreSession() {
       const storedToken = getToken();
+
+      // On localhost without a stored token, skip /auth/me
       if (!storedToken && !isProductionPortalHost()) {
         if (isMounted) setLoading(false);
         return;
@@ -41,11 +47,17 @@ export function AuthProvider({ children }) {
 
       try {
         const userData = await getMe();
+
         if (!userData || !ALLOWED_ROLES.includes(userData.role)) {
+          if (isMounted) {
+            setUser(null);
+            setLoading(false);
+          }
           logout();
           return;
         }
 
+        // If already logged in and visiting authentication.jesfi.in -> bounce to role portal
         if (isAuthHost()) {
           const targetPortal = getPortalInfoForRole(userData.role);
           if (targetPortal?.homeUrl) {
@@ -54,6 +66,7 @@ export function AuthProvider({ children }) {
           }
         }
 
+        // If logged in with wrong role for this subdomain -> bounce to correct subdomain
         if (!isRoleAllowedOnHost(userData.role)) {
           const targetPortal = getPortalInfoForRole(userData.role);
           if (targetPortal?.homeUrl) {
@@ -67,18 +80,25 @@ export function AuthProvider({ children }) {
         if (isMounted) {
           setUser(userData);
           if (storedToken) setTokenState(storedToken);
+          setLoading(false);
         }
       } catch (err) {
-        // Token invalid, expired, or backend unreachable
-        logout();
-      } finally {
-        if (isMounted) setLoading(false);
+        // Not logged in or cookie expired
+        clearToken();
+        if (isMounted) {
+          setTokenState('');
+          setUser(null);
+          setLoading(false);
+        }
+        // If on admin.jesfi.in or manager.jesfi.in while logged out -> redirect to authentication.jesfi.in/login
+        if (isProductionPortalHost() && !isAuthHost()) {
+          window.location.replace(AUTH_LOGIN_URL);
+        }
       }
     }
 
     restoreSession();
 
-    // Listen for 401 expiration events dispatched by API client
     const handleAuthExpired = () => {
       logout();
     };
@@ -92,9 +112,6 @@ export function AuthProvider({ children }) {
 
   /**
    * Universal Login Handler
-   * @param {string} email
-   * @param {string} password
-   * @returns {Promise<{ user: object, role: string }>}
    */
   const login = async (email, password) => {
     setLoading(true);
@@ -106,12 +123,13 @@ export function AuthProvider({ children }) {
         throw new Error('Access denied: Portal access is restricted to store managers and administrators.');
       }
 
-      // Persist token and state only after role checks pass
-      setToken(result.token);
-      setTokenState(result.token);
+      if (result.token) {
+        setToken(result.token);
+        setTokenState(result.token);
+      }
       setUser(authenticatedUser);
 
-      // On production portals (authentication.jesfi.in or mismatched role host), redirect to the role's subdomain
+      // Redirect to role's subdomain on production portals
       if (isAuthHost() || !isRoleAllowedOnHost(authenticatedUser.role)) {
         const targetPortal = getPortalInfoForRole(authenticatedUser.role);
         if (targetPortal?.homeUrl) {
@@ -121,16 +139,13 @@ export function AuthProvider({ children }) {
 
       return {
         user: authenticatedUser,
-        role: authenticatedUser.role
+        role: authenticatedUser.role,
       };
     } finally {
       setLoading(false);
     }
   };
 
-  /**
-   * Refreshes user details from backend (e.g. after shop profile update)
-   */
   const refreshUser = async () => {
     try {
       const updated = await getMe();
@@ -148,18 +163,15 @@ export function AuthProvider({ children }) {
     role: user?.role || null,
     shop: user?.shop || null,
     town: user?.town || null,
-    isAuthenticated: Boolean(tokenState && user),
+    // IMPORTANT: On *.jesfi.in subdomains, auth is backed by the HttpOnly cookie so `user` alone confirms authentication
+    isAuthenticated: Boolean(user && (tokenState || isProductionPortalHost())),
     loading,
     login,
     logout,
-    refreshUser
+    refreshUser,
   };
 
-  return (
-    <AuthContext.Provider value={value}>
-      {children}
-    </AuthContext.Provider>
-  );
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth() {

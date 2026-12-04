@@ -3,6 +3,10 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { requestPasswordReset, resetPasswordWithOtp } from '../../api/auth';
 import {
+  getPortalInfoForRole,
+  isProductionPortalHost,
+} from '../../utils/portalDomain';
+import {
   AlertCircle,
   CheckCircle2,
   Lock,
@@ -54,20 +58,28 @@ export default function Login({ initialMode = 'login' }) {
     return () => clearInterval(timer);
   }, [resendCooldown]);
 
-  // If already authenticated, immediately redirect to legitimate portal
+  // If already authenticated, immediately redirect to legitimate portal (subdomain in prod, route on localhost)
   useEffect(() => {
-    if (isAuthenticated && role) {
-      if (role === 'super_admin') {
-        const dest = location.state?.from?.pathname?.startsWith('/admin')
-          ? location.state.from.pathname
-          : '/admin';
-        navigate(dest, { replace: true });
-      } else if (role === 'shop_manager') {
-        const dest = location.state?.from?.pathname?.startsWith('/shop')
-          ? location.state.from.pathname
-          : '/shop';
-        navigate(dest, { replace: true });
+    if (!isAuthenticated || !role) return;
+
+    if (isProductionPortalHost()) {
+      const targetPortal = getPortalInfoForRole(role);
+      if (targetPortal?.homeUrl) {
+        window.location.replace(targetPortal.homeUrl);
       }
+      return;
+    }
+
+    if (role === 'super_admin') {
+      const dest = location.state?.from?.pathname?.startsWith('/admin')
+        ? location.state.from.pathname
+        : '/admin';
+      navigate(dest, { replace: true });
+    } else if (role === 'shop_manager') {
+      const dest = location.state?.from?.pathname?.startsWith('/shop')
+        ? location.state.from.pathname
+        : '/shop';
+      navigate(dest, { replace: true });
     }
   }, [isAuthenticated, role, navigate, location]);
 
@@ -106,6 +118,17 @@ export default function Login({ initialMode = 'login' }) {
     setSubmitting(true);
     try {
       const result = await login(email.trim(), password);
+
+      // On production subdomains (authentication.jesfi.in), AuthContext.login() already triggers window.location.replace()
+      if (isProductionPortalHost()) {
+        const targetPortal = getPortalInfoForRole(result.role);
+        if (targetPortal?.homeUrl) {
+          window.location.replace(targetPortal.homeUrl);
+        }
+        return;
+      }
+
+      // Localhost development routing
       if (result.role === 'super_admin') {
         navigate('/admin', { replace: true });
       } else if (result.role === 'shop_manager') {

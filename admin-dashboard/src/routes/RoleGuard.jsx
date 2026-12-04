@@ -2,25 +2,17 @@ import React from 'react';
 import { Navigate, useLocation, Outlet } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import {
-  AUTH_PORTAL_URL,
+  AUTH_LOGIN_URL,
+  getPortalInfoForRole,
   isAuthHost,
   isProductionPortalHost,
-  isRoleAllowedOnHost
+  isRoleAllowedOnHost,
 } from '../utils/portalDomain';
 
-/**
- * Role-Based Access Control Route Guard
- * Enforces authenticated session and authorized role access.
- *
- * @param {object} props
- * @param {string[]} props.allowedRoles - e.g. ['super_admin'] or ['shop_manager']
- * @param {React.ReactNode} [props.children] - Child elements or renders Outlet
- */
 export default function RoleGuard({ allowedRoles = [], children }) {
   const { isAuthenticated, role, loading } = useAuth();
   const location = useLocation();
 
-  // Display clean loading indicator during initial session restoration
   if (loading) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center bg-[#F3F4F6]">
@@ -30,25 +22,41 @@ export default function RoleGuard({ allowedRoles = [], children }) {
     );
   }
 
-  // If not authenticated or role is not permitted on this production domain, redirect to /login (or authentication.jesfi.in)
-  if (!isAuthenticated || !isRoleAllowedOnHost(role)) {
+  // Not authenticated -> send to https://authentication.jesfi.in/login in production
+  if (!isAuthenticated) {
     if (isProductionPortalHost() && !isAuthHost()) {
-      window.location.replace(AUTH_PORTAL_URL);
+      window.location.replace(AUTH_LOGIN_URL);
       return null;
     }
     return <Navigate to="/login" state={{ from: location }} replace />;
   }
 
-  // Cross-role boundary enforcement
+  // Authenticated, but on wrong subdomain for their role
+  if (!isRoleAllowedOnHost(role)) {
+    const targetPortal = getPortalInfoForRole(role);
+    if (targetPortal?.homeUrl) {
+      window.location.replace(targetPortal.homeUrl);
+      return null;
+    }
+    window.location.replace(AUTH_LOGIN_URL);
+    return null;
+  }
+
+  // Cross-role route boundary enforcement (for localhost or sub-routes)
   if (allowedRoles.length > 0 && !allowedRoles.includes(role)) {
-    // Redirect authorized users to their respective legitimate portal
+    if (isProductionPortalHost()) {
+      const targetPortal = getPortalInfoForRole(role);
+      if (targetPortal?.homeUrl) {
+        window.location.replace(targetPortal.homeUrl);
+        return null;
+      }
+    }
     if (role === 'super_admin') {
       return <Navigate to="/admin" replace />;
     }
     if (role === 'shop_manager') {
       return <Navigate to="/shop" replace />;
     }
-    // Reject unknown or unauthorized roles
     return <Navigate to="/login" replace />;
   }
 

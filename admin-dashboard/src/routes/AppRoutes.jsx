@@ -1,7 +1,13 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import RoleGuard from './RoleGuard';
+import {
+  AUTH_LOGIN_URL,
+  getPortalInfoForRole,
+  isAuthHost,
+  isProductionPortalHost,
+} from '../utils/portalDomain';
 
 // Auth Pages
 import Login from '../pages/auth/Login';
@@ -27,8 +33,20 @@ import AdminRiders from '../pages/admin/Riders';
 import AdminFinance from '../pages/admin/Finance';
 import AdminSettings from '../pages/admin/Settings';
 
+function ExternalRedirect({ to }) {
+  useEffect(() => {
+    window.location.replace(to);
+  }, [to]);
+
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-[#F3F4F6]">
+      <div className="w-10 h-10 border-4 border-gray-200 border-t-[#FFE500] rounded-full animate-spin" />
+    </div>
+  );
+}
+
 /**
- * Root Redirector: inspects active authenticated role and directs user to legitimate portal
+ * Root Redirector: inspects active authenticated role and host to direct user to legitimate portal
  */
 function RootRedirect() {
   const { isAuthenticated, role, loading } = useAuth();
@@ -41,10 +59,36 @@ function RootRedirect() {
     );
   }
 
+  // Unauthenticated visits:
   if (!isAuthenticated) {
+    // On manager.jesfi.in or admin.jesfi.in -> jump across subdomains to authentication.jesfi.in/login
+    if (isProductionPortalHost() && !isAuthHost()) {
+      return <ExternalRedirect to={AUTH_LOGIN_URL} />;
+    }
+    // On authentication.jesfi.in or localhost -> open /login locally
     return <Navigate to="/login" replace />;
   }
 
+  // Authenticated visits on production subdomains:
+  if (isProductionPortalHost()) {
+    // If on authentication.jesfi.in while already logged in -> send to role subdomain
+    if (isAuthHost()) {
+      const targetPortal = getPortalInfoForRole(role);
+      if (targetPortal?.homeUrl) {
+        return <ExternalRedirect to={targetPortal.homeUrl} />;
+      }
+    }
+    // Already on admin.jesfi.in or manager.jesfi.in -> go straight to that portal's route
+    if (role === 'super_admin') {
+      return <Navigate to="/admin" replace />;
+    }
+    if (role === 'shop_manager') {
+      return <Navigate to="/shop" replace />;
+    }
+    return <ExternalRedirect to={AUTH_LOGIN_URL} />;
+  }
+
+  // Localhost development routing:
   if (role === 'super_admin') {
     return <Navigate to="/admin" replace />;
   }
@@ -57,14 +101,34 @@ function RootRedirect() {
 }
 
 export default function AppRoutes() {
+  const isNonAuthProductionHost = isProductionPortalHost() && !isAuthHost();
+
   return (
     <Routes>
-      {/* Root redirection based on role */}
+      {/* Root redirection based on role & subdomain */}
       <Route path="/" element={<RootRedirect />} />
 
-      {/* Public Login & Password Recovery Routes */}
-      <Route path="/login" element={<Login />} />
-      <Route path="/forgot-password" element={<Login initialMode="forgot" />} />
+      {/* Public Login & Password Recovery Routes (only allowed on authentication.jesfi.in or localhost) */}
+      <Route
+        path="/login"
+        element={
+          isNonAuthProductionHost ? (
+            <ExternalRedirect to={AUTH_LOGIN_URL} />
+          ) : (
+            <Login />
+          )
+        }
+      />
+      <Route
+        path="/forgot-password"
+        element={
+          isNonAuthProductionHost ? (
+            <ExternalRedirect to="https://authentication.jesfi.in/forgot-password" />
+          ) : (
+            <Login initialMode="forgot" />
+          )
+        }
+      />
 
       {/* Shop Manager Portal — Strictly guarded for shop_manager */}
       <Route

@@ -216,6 +216,7 @@ router.post('/logout', (_req, res) => {
   res.clearCookie('jesfi_token', {
     httpOnly: true,
     sameSite: 'lax',
+    path: '/',
     ...(process.env.NODE_ENV === 'production' ? { secure: true, domain: '.jesfi.in' } : {})
   });
   res.json({ message: 'Logged out successfully.' });

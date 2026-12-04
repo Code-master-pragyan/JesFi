@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import { isProductionPortalHost } from '../../utils/portalDomain';
 import {
   LayoutDashboard,
   Store,
@@ -34,9 +35,11 @@ export default function ShopLayout() {
   const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const handleLogout = () => {
-    logout();
-    navigate('/login', { replace: true });
+  const handleLogout = async () => {
+    await logout();
+    if (!isProductionPortalHost()) {
+      navigate('/login', { replace: true });
+    }
   };
 
   // Derive authoritative location identity
@@ -80,9 +83,8 @@ export default function ShopLayout() {
 
       {/* Sidebar Navigation */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-64 bg-white border-r border-[#E2E8F0] flex flex-col justify-between transform transition-transform duration-200 ease-in-out md:translate-x-0 md:static md:h-screen md:shrink-0 ${
-          mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
-        }`}
+        className={`fixed inset-y-0 left-0 z-40 w-64 bg-white border-r border-[#E2E8F0] flex flex-col justify-between transform transition-transform duration-200 ease-in-out md:translate-x-0 md:static md:h-screen md:shrink-0 ${mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
+          }`}
       >
         <div className="flex-1 flex flex-col min-h-0">
           {/* Brand & Location Header */}
@@ -136,10 +138,9 @@ export default function ShopLayout() {
                   end={item.end}
                   onClick={() => setMobileMenuOpen(false)}
                   className={({ isActive }) =>
-                    `flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs font-bold transition duration-150 ${
-                      isActive
-                        ? 'bg-[#171717] text-[#FFE500] shadow-sm'
-                        : 'text-slate-600 hover:bg-slate-100 hover:text-[#171717]'
+                    `flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs font-bold transition duration-150 ${isActive
+                      ? 'bg-[#171717] text-[#FFE500] shadow-sm'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-[#171717]'
                     }`
                   }
                 >
@@ -210,8 +211,7 @@ export default function ShopLayout() {
             to="/shop"
             end
             className={({ isActive }) =>
-              `flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition ${
-                isActive ? 'text-[#171717] font-black' : 'text-slate-500 font-semibold hover:text-slate-800'
+              `flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition ${isActive ? 'text-[#171717] font-black' : 'text-slate-500 font-semibold hover:text-slate-800'
               }`
             }
           >
@@ -227,8 +227,7 @@ export default function ShopLayout() {
           <NavLink
             to="/shop/shops"
             className={({ isActive }) =>
-              `flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition ${
-                isActive ? 'text-[#171717] font-black' : 'text-slate-500 font-semibold hover:text-slate-800'
+              `flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition ${isActive ? 'text-[#171717] font-black' : 'text-slate-500 font-semibold hover:text-slate-800'
               }`
             }
           >
@@ -244,8 +243,7 @@ export default function ShopLayout() {
           <NavLink
             to="/shop/orders"
             className={({ isActive }) =>
-              `flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition ${
-                isActive ? 'text-[#171717] font-black' : 'text-slate-500 font-semibold hover:text-slate-800'
+              `flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition ${isActive ? 'text-[#171717] font-black' : 'text-slate-500 font-semibold hover:text-slate-800'
               }`
             }
           >
@@ -261,8 +259,7 @@ export default function ShopLayout() {
           <NavLink
             to="/shop/products"
             className={({ isActive }) =>
-              `flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition ${
-                isActive ? 'text-[#171717] font-black' : 'text-slate-500 font-semibold hover:text-slate-800'
+              `flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition ${isActive ? 'text-[#171717] font-black' : 'text-slate-500 font-semibold hover:text-slate-800'
               }`
             }
           >

@@ -18,15 +18,20 @@ export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  const logout = useCallback(() => {
-    clearToken();
-    setTokenState('');
-    setUser(null);
-    apiClient('/auth/logout', { method: 'POST' }).catch(() => {});
+  const logout = useCallback(async () => {
+    try {
+      await Promise.race([
+        apiClient('/auth/logout', { method: 'POST' }),
+        new Promise((resolve) => setTimeout(resolve, 1500)),
+      ]);
+    } catch (_) {
+      // Proceed with local cleanup even if network fails
+    } finally {
+      clearToken();
+      setTokenState('');
+      setUser(null);
 
-    if (isProductionPortalHost()) {
-      // Always land on https://authentication.jesfi.in/login in production
-      if (window.location.href !== AUTH_LOGIN_URL) {
+      if (isProductionPortalHost()) {
         window.location.replace(AUTH_LOGIN_URL);
       }
     }

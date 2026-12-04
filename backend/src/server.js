@@ -21,6 +21,8 @@ app.use(cors({
   origin: createCorsOriginValidator(allowedOrigins),
   credentials: true
 }));
+// Mount Razorpay webhooks BEFORE global express.json() so raw request bytes are preserved for HMAC verification
+app.use('/api/webhooks', require('./routes/webhooks'));
 app.use(express.json({ limit: '1mb' }));
 const staticMediaHeaders = (req, res, next) => {
   res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
@@ -64,6 +66,7 @@ app.use('/api/admin/settings', require('./routes/audioSettings'));
 app.use('/api/geocoding', require('./routes/geocoding'));
 const socketModule = require('./socket');
 const networkDiscovery = require('./utils/networkDiscovery');
+const { startCheckoutExpiryScheduler } = require('./services/checkoutExpiryService');
 
 app.get('/api/health', (_req, res) => {
   const dbState = mongoose.connection.readyState;
@@ -115,9 +118,14 @@ mongoose.connection.on('error', (err) => {
 
 // Production Graceful Shutdown for Container Restarts & Deployments (Railway, Render, Docker, PM2)
 let isShuttingDown = false;
+let expirySchedulerTimer = null;
 function gracefulShutdown(signal) {
   if (isShuttingDown) return;
   isShuttingDown = true;
+  if (expirySchedulerTimer) {
+    clearInterval(expirySchedulerTimer);
+    expirySchedulerTimer = null;
+  }
   console.log(`[JesFi-Backend] Received ${signal}. Starting graceful shutdown...`);
 
   // Stop accepting new connections
@@ -160,6 +168,7 @@ process.on('uncaughtException', (error) => {
     await mongoose.connect(process.env.MONGODB_URI, mongoOptions);
     console.log('[JesFi-Backend] [OK] MongoDB connected successfully to database:', mongoose.connection.name || 'jesfi');
     socketModule.init(server, allowedOrigins);
+    expirySchedulerTimer = startCheckoutExpiryScheduler();
     server.listen(PORT, '0.0.0.0', () => {
       networkDiscovery.printNetworkBanner(PORT, process.env.DEV_HOST_IP);
       console.log(`[JesFi-Backend] [OK] HTTP & WebSocket Server active on 0.0.0.0:${PORT}`);

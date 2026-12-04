@@ -1,29 +1,44 @@
+export const AUTH_PORTAL_HOST = 'authentication.jesfi.in';
+export const AUTH_PORTAL_URL = 'https://authentication.jesfi.in/';
+
 export const PRODUCTION_PORTAL_HOSTS = {
   'admin.jesfi.in': {
     requiredRole: 'super_admin',
     label: 'Super Admin Portal',
-    loginUrl: 'https://admin.jesfi.in/login',
+    homeUrl: 'https://admin.jesfi.in/',
+    loginUrl: AUTH_PORTAL_URL,
   },
   'manager.jesfi.in': {
     requiredRole: 'shop_manager',
     label: 'Shop Manager Portal',
-    loginUrl: 'https://manager.jesfi.in/login',
+    homeUrl: 'https://manager.jesfi.in/',
+    loginUrl: AUTH_PORTAL_URL,
   },
 };
 
 export function getCurrentHostname() {
-  if (typeof window !== 'undefined' && window.location && window.location.hostname) {
-    return window.location.hostname.toLowerCase();
+  if (typeof window === 'undefined' || !window.location) {
+    return '';
   }
-  return '';
+  return window.location.hostname.toLowerCase();
+}
+
+export function isAuthHost(hostname = getCurrentHostname()) {
+  return hostname === AUTH_PORTAL_HOST;
+}
+
+export function isProductionPortalHost(hostname = getCurrentHostname()) {
+  return isAuthHost(hostname) || Boolean(PRODUCTION_PORTAL_HOSTS[hostname]);
 }
 
 export function getRequiredRoleForHost(hostname = getCurrentHostname()) {
-  const entry = PRODUCTION_PORTAL_HOSTS[String(hostname || '').toLowerCase()];
-  return entry ? entry.requiredRole : null;
+  return PRODUCTION_PORTAL_HOSTS[hostname]?.requiredRole || null;
 }
 
 export function isRoleAllowedOnHost(role, hostname = getCurrentHostname()) {
+  if (isAuthHost(hostname)) {
+    return true;
+  }
   const requiredRole = getRequiredRoleForHost(hostname);
   if (!requiredRole) {
     return true;
@@ -32,11 +47,7 @@ export function isRoleAllowedOnHost(role, hostname = getCurrentHostname()) {
 }
 
 export function getPortalInfoForRole(role) {
-  if (role === 'super_admin') {
-    return PRODUCTION_PORTAL_HOSTS['admin.jesfi.in'];
-  }
-  if (role === 'shop_manager') {
-    return PRODUCTION_PORTAL_HOSTS['manager.jesfi.in'];
-  }
-  return null;
+  return (
+    Object.values(PRODUCTION_PORTAL_HOSTS).find((entry) => entry.requiredRole === role) || null
+  );
 }

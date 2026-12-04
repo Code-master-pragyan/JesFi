@@ -5,11 +5,31 @@ const Product = require('../models/Product');
 const Shop = require('../models/Shop');
 const Town = require('../models/Town');
 const User = require('../models/User');
+const PaymentAttempt = require('../models/PaymentAttempt');
 const { auth, allow } = require('../middleware');
 const orderEvents = require('../services/orderEvents');
 const { updateRiderLocation } = require('../services/location');
 const deliveryPricingService = require('../services/deliveryPricingService');
+const orderPaymentService = require('../services/orderPaymentService');
+const { CHECKOUT_EXPIRY_MS, reverseOrderCoinsOnCancel } = require('../services/checkoutExpiryService');
+const { isTransactionUnsupportedError } = require('../services/razorpayWebhookProcessor');
 const { isValidCoordinate, calculateDistanceKm } = require('../utils/geo');
+
+/**
+ * Calculates JesFi Coins earned for an order based on item subtotal:
+ * - Below ₹50 -> 2 coins
+ * - ₹50 to ₹99.99 -> 3 coins
+ * - ₹100 to ₹199.99 -> 4 coins
+ * - ₹200 and above -> 5 coins
+ */
+function calculateEarnedCoins(orderSubtotal) {
+  const amount = Number(orderSubtotal) || 0;
+  if (amount <= 0) return 0;
+  if (amount < 50) return 2;
+  if (amount < 100) return 3;
+  if (amount < 200) return 4;
+  return 5;
+}
 
 /**
  * Helper to emit Socket.IO events safely if Socket is initialized.
@@ -41,13 +61,13 @@ function sanitizeOrderForCustomer(order) {
     instructions: o.instructions || '',
     shop: o.shop && typeof o.shop === 'object'
       ? {
-          id: o.shop._id || o.shop.id,
-          name: o.shop.name,
-          category: o.shop.category,
-          address: o.shop.address,
-          phone: o.shop.phone,
-          location: o.shop.location
-        }
+        id: o.shop._id || o.shop.id,
+        name: o.shop.name,
+        category: o.shop.category,
+        address: o.shop.address,
+        phone: o.shop.phone,
+        location: o.shop.location
+      }
       : { id: o.shop },
     shops: rawShops.map(s => (s && typeof s === 'object') ? {
       id: s._id || s.id,
@@ -59,10 +79,10 @@ function sanitizeOrderForCustomer(order) {
     } : { id: s }),
     town: o.town && typeof o.town === 'object'
       ? {
-          id: o.town._id || o.town.id,
-          name: o.town.name,
-          district: o.town.district
-        }
+        id: o.town._id || o.town.id,
+        name: o.town.name,
+        district: o.town.district
+      }
       : { id: o.town },
     items: (o.items || []).map(item => ({
       product: item.product,
@@ -76,6 +96,10 @@ function sanitizeOrderForCustomer(order) {
     subtotal: o.subtotal,
     deliveryDistanceKm: o.deliveryDistanceKm !== undefined ? o.deliveryDistanceKm : 0,
     deliveryFee: o.deliveryFee,
+    totalBeforeCoins: o.totalBeforeCoins !== undefined ? o.totalBeforeCoins : o.totalAmount,
+    coinsApplied: o.coinsApplied || 0,
+    coinDiscount: o.coinDiscount || 0,
+    coinsEarned: o.coinsEarned || 0,
     totalAmount: o.totalAmount,
     status: o.status,
     statusHistory: o.statusHistory,
@@ -84,15 +108,28 @@ function sanitizeOrderForCustomer(order) {
     estimatedDeliveryAt: o.estimatedDeliveryAt || null,
     rider: o.rider && typeof o.rider === 'object'
       ? {
-          id: o.rider._id || o.rider.id,
-          name: o.rider.name,
-          phone: o.rider.phone || ''
-        }
+        id: o.rider._id || o.rider.id,
+        name: o.rider.name,
+        phone: o.rider.phone || ''
+      }
       : (o.rider ? { id: o.rider } : null),
     riderLocation: o.riderLocation || null,
     payment: {
       method: o.payment?.method || 'COD',
-      status: o.payment?.status || 'pending'
+      status: o.payment?.status || 'pending',
+      ...(o.payment?.razorpay && (o.payment.razorpay.razorpayOrderId || o.payment.razorpay.qrCodeId || o.payment.razorpay.paymentId)
+        ? {
+          razorpay: {
+            razorpayOrderId: o.payment.razorpay.razorpayOrderId || null,
+            qrCodeId: o.payment.razorpay.qrCodeId || null,
+            qrImageUrl: o.payment.razorpay.qrImageUrl || '',
+            qrStatus: o.payment.razorpay.qrStatus || '',
+            expiresAt: o.payment.razorpay.expiresAt || null,
+            paidAt: o.payment.razorpay.paidAt || null,
+            paymentId: o.payment.razorpay.paymentId || null
+          }
+        }
+        : {})
     },
     createdAt: o.createdAt,
     updatedAt: o.updatedAt
@@ -113,31 +150,31 @@ function sanitizeOrderForRider(order) {
     instructions: o.instructions || '',
     shop: o.shop && typeof o.shop === 'object'
       ? {
-          id: o.shop._id || o.shop.id,
-          name: o.shop.name,
-          category: o.shop.category,
-          address: o.shop.address,
-          phone: o.shop.phone,
-          location: o.shop.location
-        }
+        id: o.shop._id || o.shop.id,
+        name: o.shop.name,
+        category: o.shop.category,
+        address: o.shop.address,
+        phone: o.shop.phone,
+        location: o.shop.location
+      }
       : { id: o.shop },
     shops: Array.isArray(o.shops) && o.shops.length > 0
       ? o.shops.map(s => (s && typeof s === 'object') ? {
-          id: s._id || s.id,
-          name: s.name,
-          category: s.category,
-          address: s.address,
-          phone: s.phone,
-          location: s.location
-        } : { id: s })
+        id: s._id || s.id,
+        name: s.name,
+        category: s.category,
+        address: s.address,
+        phone: s.phone,
+        location: s.location
+      } : { id: s })
       : (o.shop ? [typeof o.shop === 'object' && o.shop ? {
-          id: o.shop._id || o.shop.id,
-          name: o.shop.name,
-          category: o.shop.category,
-          address: o.shop.address,
-          phone: o.shop.phone,
-          location: o.shop.location
-        } : { id: o.shop }] : []),
+        id: o.shop._id || o.shop.id,
+        name: o.shop.name,
+        category: o.shop.category,
+        address: o.shop.address,
+        phone: o.shop.phone,
+        location: o.shop.location
+      } : { id: o.shop }] : []),
     town: o.town,
     items: (o.items || []).map(item => ({
       product: item.product,
@@ -158,7 +195,19 @@ function sanitizeOrderForRider(order) {
     payment: {
       method: o.payment?.method || 'COD',
       status: o.payment?.status || 'pending',
-      depositStatus: o.payment?.depositStatus || 'not_collected'
+      depositStatus: o.payment?.depositStatus || (o.payment?.method === 'UPI' ? 'not_applicable' : 'not_collected'),
+      ...(o.payment?.razorpay && (o.payment.razorpay.qrCodeId || o.payment.razorpay.paymentId)
+        ? {
+          razorpay: {
+            qrCodeId: o.payment.razorpay.qrCodeId || null,
+            qrImageUrl: o.payment.razorpay.qrImageUrl || '',
+            qrStatus: o.payment.razorpay.qrStatus || '',
+            expiresAt: o.payment.razorpay.expiresAt || null,
+            paidAt: o.payment.razorpay.paidAt || null,
+            paymentId: o.payment.razorpay.paymentId || null
+          }
+        }
+        : {})
     },
     createdAt: o.createdAt,
     updatedAt: o.updatedAt
@@ -183,8 +232,23 @@ router.post('/', auth, allow('customer'), async (req, res) => {
       phone,
       address,
       deliveryLocation,
-      instructions
+      instructions,
+      applyCoins,
+      coinsToRedeem,
+      paymentMethod
     } = req.body;
+
+    // Validate paymentMethod (default to COD for backward compatibility)
+    const normalizedPaymentMethod =
+      paymentMethod === undefined || paymentMethod === null || String(paymentMethod).trim() === ''
+        ? 'COD'
+        : String(paymentMethod).trim().toUpperCase();
+    if (!['COD', 'UPI'].includes(normalizedPaymentMethod)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid paymentMethod. Allowed values are 'COD' or 'UPI'."
+      });
+    }
 
     // 1. Validate items array
     if (!Array.isArray(items) || items.length === 0) {
@@ -439,66 +503,256 @@ router.post('/', auth, allow('customer'), async (req, res) => {
       });
     }
 
-    const totalAmount = Math.round(subtotal + deliveryFee);
+    const totalBeforeCoins = Math.round(subtotal + deliveryFee);
 
-    const orderData = {
-      customer: req.user._id,
-      customerName: finalCustomerName,
-      phone: finalPhone,
-      address: finalAddress,
-      deliveryLocation: finalLocation,
-      instructions: (instructions || '').trim(),
-      shop: primaryShop._id,
-      shops: uniqueShopIds,
-      town: commonTown._id,
-      items: orderLines,
-      subtotal,
-      deliveryDistanceKm,
-      deliveryRatePerKm: feeResult.ratePerKm,
-      deliveryDistanceSource: feeResult.provider,
-      deliveryFee,
-      totalAmount,
-      status: 'pending',
-      statusHistory: [{
-        status: 'pending',
-        at: new Date(),
-        actor: req.user._id
-      }],
-      financials: {
-        totalRetailValue: subtotal,
-        totalWholesaleValue,
-        totalProductMargin,
-        platformCommissionRate: 0,
-        platformCommissionAmount: totalProductMargin,
-        shopPayoutAmount: totalWholesaleValue,
-        riderPayoutAmount: 0,
-        riderPayoutStatus: 'pending_policy',
-        platformNetProfit: totalProductMargin
-      },
-      inventory: {
-        reserved: false,
-        reservedAt: null,
-        restored: false,
-        requiresReconciliation: false
-      },
-      payment: {
-        method: 'COD',
-        status: 'pending',
-        depositStatus: 'not_collected'
+    // Server-authoritative JesFi Coin Redemption (1 Coin = ₹1)
+    let candidateCoins = 0;
+    const wantsRedeem = Boolean(applyCoins) || (Number(coinsToRedeem) > 0);
+    if (wantsRedeem && totalBeforeCoins > 0) {
+      const freshCustomer = await User.findById(req.user._id).select('coins').lean();
+      const availableCoins = Math.max(0, Math.floor(Number(freshCustomer?.coins) || 0));
+      const requestedCoins = Number(coinsToRedeem) > 0 ? Math.floor(Number(coinsToRedeem)) : availableCoins;
+      candidateCoins = Math.max(0, Math.min(requestedCoins, availableCoins, totalBeforeCoins));
+    }
+
+    const coinsEarned = calculateEarnedCoins(subtotal);
+    const initialOrderStatus = normalizedPaymentMethod === 'UPI' ? 'awaiting_payment' : 'pending';
+    const shouldCreditCoinsNow = normalizedPaymentMethod === 'COD' && coinsEarned > 0;
+    const paymentExpiresAt = normalizedPaymentMethod === 'UPI' ? new Date(Date.now() + CHECKOUT_EXPIRY_MS) : null;
+
+    let newOrder;
+    let coinsApplied = 0;
+
+    if (normalizedPaymentMethod === 'UPI') {
+      const session = await mongoose.startSession();
+      try {
+        session.startTransaction();
+
+        if (candidateCoins > 0) {
+          const deductedUser = await User.findOneAndUpdate(
+            { _id: req.user._id, coins: { $gte: candidateCoins } },
+            { $inc: { coins: -candidateCoins } },
+            { session, new: true }
+          );
+          if (!deductedUser) {
+            const coinErr = new Error('Insufficient JesFi Coins balance. Please refresh and try again.');
+            coinErr.statusCode = 400;
+            throw coinErr;
+          }
+          coinsApplied = candidateCoins;
+        }
+
+        for (const line of orderLines) {
+          const reservedProduct = await Product.findOneAndUpdate(
+            { _id: line.product, isAvailable: true, stock: { $gte: line.quantity } },
+            { $inc: { stock: -line.quantity } },
+            { session, new: true }
+          );
+          if (!reservedProduct) {
+            const stockErr = new Error(`Insufficient stock for product '${line.name}'.`);
+            stockErr.statusCode = 400;
+            stockErr.code = 'INSUFFICIENT_STOCK';
+            throw stockErr;
+          }
+        }
+
+        const coinDiscount = coinsApplied;
+        const totalAmount = Math.max(0, totalBeforeCoins - coinDiscount);
+
+        const orderData = {
+          customer: req.user._id,
+          customerName: finalCustomerName,
+          phone: finalPhone,
+          address: finalAddress,
+          deliveryLocation: finalLocation,
+          instructions: (instructions || '').trim(),
+          shop: primaryShop._id,
+          shops: uniqueShopIds,
+          town: commonTown._id,
+          items: orderLines,
+          subtotal,
+          deliveryDistanceKm,
+          deliveryRatePerKm: feeResult.ratePerKm,
+          deliveryDistanceSource: feeResult.provider,
+          deliveryFee,
+          totalBeforeCoins,
+          coinsApplied,
+          coinDiscount,
+          coinsEarned,
+          coinsCredited: false,
+          coinsReversed: false,
+          totalAmount,
+          status: initialOrderStatus,
+          paymentExpiresAt,
+          statusHistory: [{
+            status: initialOrderStatus,
+            at: new Date(),
+            actor: req.user._id
+          }],
+          financials: {
+            totalRetailValue: subtotal,
+            totalWholesaleValue,
+            totalProductMargin,
+            platformCommissionRate: 0,
+            platformCommissionAmount: totalProductMargin,
+            shopPayoutAmount: totalWholesaleValue,
+            riderPayoutAmount: 0,
+            riderPayoutStatus: 'pending_policy',
+            platformNetProfit: totalProductMargin
+          },
+          inventory: {
+            reserved: true,
+            reservedAt: new Date(),
+            restored: false,
+            requiresReconciliation: false
+          },
+          payment: {
+            method: 'UPI',
+            status: 'pending',
+            depositStatus: 'not_applicable'
+          }
+        };
+
+        const createdArr = await Order.create([orderData], { session });
+        newOrder = Array.isArray(createdArr) ? createdArr[0] : createdArr;
+        await session.commitTransaction();
+      } catch (upiTxErr) {
+        if (session.inTransaction()) {
+          await session.abortTransaction().catch(() => {});
+        }
+        if (isTransactionUnsupportedError(upiTxErr)) {
+          return res.status(503).json({
+            success: false,
+            code: 'MONGODB_TRANSACTIONS_REQUIRED',
+            message: 'MongoDB replica set transactions are required for UPI checkout inventory reservation.'
+          });
+        }
+        if (upiTxErr.statusCode === 400) {
+          return res.status(400).json({
+            success: false,
+            code: upiTxErr.code || 'UPI_ORDER_CREATION_FAILED',
+            message: upiTxErr.message
+          });
+        }
+        throw upiTxErr;
+      } finally {
+        await session.endSession().catch(() => {});
       }
-    };
+    } else {
+      if (candidateCoins > 0) {
+        const deductedUser = await User.findOneAndUpdate(
+          { _id: req.user._id, coins: { $gte: candidateCoins } },
+          { $inc: { coins: -candidateCoins } },
+          { new: true }
+        );
+        if (!deductedUser) {
+          return res.status(400).json({
+            success: false,
+            message: 'Insufficient JesFi Coins balance. Please refresh and try again.'
+          });
+        }
+        coinsApplied = candidateCoins;
+      }
 
-    const newOrder = await Order.create(orderData);
+      const coinDiscount = coinsApplied;
+      const totalAmount = Math.max(0, totalBeforeCoins - coinDiscount);
+
+      const orderData = {
+        customer: req.user._id,
+        customerName: finalCustomerName,
+        phone: finalPhone,
+        address: finalAddress,
+        deliveryLocation: finalLocation,
+        instructions: (instructions || '').trim(),
+        shop: primaryShop._id,
+        shops: uniqueShopIds,
+        town: commonTown._id,
+        items: orderLines,
+        subtotal,
+        deliveryDistanceKm,
+        deliveryRatePerKm: feeResult.ratePerKm,
+        deliveryDistanceSource: feeResult.provider,
+        deliveryFee,
+        totalBeforeCoins,
+        coinsApplied,
+        coinDiscount,
+        coinsEarned,
+        coinsCredited: shouldCreditCoinsNow,
+        coinsReversed: false,
+        totalAmount,
+        status: initialOrderStatus,
+        paymentExpiresAt: null,
+        statusHistory: [{
+          status: initialOrderStatus,
+          at: new Date(),
+          actor: req.user._id
+        }],
+        financials: {
+          totalRetailValue: subtotal,
+          totalWholesaleValue,
+          totalProductMargin,
+          platformCommissionRate: 0,
+          platformCommissionAmount: totalProductMargin,
+          shopPayoutAmount: totalWholesaleValue,
+          riderPayoutAmount: 0,
+          riderPayoutStatus: 'pending_policy',
+          platformNetProfit: totalProductMargin
+        },
+        inventory: {
+          reserved: false,
+          reservedAt: null,
+          restored: false,
+          requiresReconciliation: false
+        },
+        payment: {
+          method: 'COD',
+          status: 'pending',
+          depositStatus: 'not_collected'
+        }
+      };
+
+      try {
+        newOrder = await Order.create(orderData);
+      } catch (createErr) {
+        if (coinsApplied > 0) {
+          await User.findByIdAndUpdate(req.user._id, { $inc: { coins: coinsApplied } }).catch(() => { });
+        }
+        throw createErr;
+      }
+    }
+
+    // Credit earned JesFi Coins to customer wallet (deferred for UPI until payment verification)
+    let updatedCoinBalance = null;
+    if (shouldCreditCoinsNow) {
+      const creditedUser = await User.findByIdAndUpdate(
+        req.user._id,
+        { $inc: { coins: coinsEarned } },
+        { new: true }
+      ).select('coins').lean();
+      updatedCoinBalance = creditedUser?.coins ?? null;
+    } else {
+      const latestUser = await User.findById(req.user._id).select('coins').lean();
+      updatedCoinBalance = latestUser?.coins ?? null;
+    }
+
     await newOrder.populate('shop', 'name category address phone location');
     await newOrder.populate('shops', 'name category address phone location');
     await newOrder.populate('town', 'name district');
 
-    orderEvents.emitOrderCreated(newOrder);
+    // Only broadcast to shop/town fulfillment once paid (or immediately for COD)
+    if (normalizedPaymentMethod === 'COD') {
+      orderEvents.emitOrderCreated(newOrder);
+    }
+
+    const payload = sanitizeOrderForCustomer(newOrder);
+    if (updatedCoinBalance !== null) {
+      payload.updatedCoinBalance = updatedCoinBalance;
+    }
 
     res.status(201).json({
       success: true,
       message: 'Order created successfully and is pending store confirmation.',
-      data: sanitizeOrderForCustomer(newOrder)
+      data: payload
     });
   } catch (err) {
     res.status(500).json({
@@ -684,8 +938,8 @@ router.patch('/:orderId/cancel', auth, allow('customer', 'shop_manager', 'super_
       if (!initialOrder.customer.equals(req.user._id)) {
         return res.status(403).json({ success: false, message: 'Access denied. You can only cancel your own orders.' });
       }
-      // Customer can ONLY cancel if order is in pending status
-      if (initialOrder.status !== 'pending') {
+      // Customer can ONLY cancel if order is in awaiting_payment or pending status
+      if (!['awaiting_payment', 'pending'].includes(initialOrder.status)) {
         return res.status(400).json({
           success: false,
           message: `Order cannot be cancelled in status '${initialOrder.status}'. Customers may only cancel pending orders before store confirmation. Please contact the store or support.`
@@ -737,13 +991,38 @@ router.patch('/:orderId/cancel', auth, allow('customer', 'shop_manager', 'super_
       return res.status(403).json({ success: false, message: 'Unauthorized role for order cancellation.' });
     }
 
-    // Execute Cancellation & Atomic Stock Restoration
+    // Execute Cancellation, Atomic Stock Restoration & Paid-Order Refund Flagging
     let cancelledOrder = null;
     const shouldRestoreStock = initialOrder.inventory?.reserved &&
       !initialOrder.inventory?.restored &&
-      ['confirmed', 'preparing', 'ready_for_pickup'].includes(initialOrder.status);
+      ['awaiting_payment', 'pending', 'confirmed', 'preparing', 'ready_for_pickup'].includes(initialOrder.status);
 
     const isTransitCancellation = initialOrder.status === 'out_for_delivery';
+
+    const flagPaidOrderForRefund = async (txOrder, sessionArg) => {
+      if (txOrder.payment?.status === 'paid') {
+        if (!txOrder.payment.refundStatus || txOrder.payment.refundStatus === 'none') {
+          txOrder.payment.refundStatus = 'pending_manual';
+          txOrder.payment.refundReason = finalReason;
+          txOrder.payment.refundFlaggedAt = new Date();
+        }
+        const paidNote = `Paid order cancelled by ${role}: ${finalReason}`;
+        const paidFilter = txOrder.payment?.razorpay?.paymentId
+          ? { order: txOrder._id, razorpayPaymentId: txOrder.payment.razorpay.paymentId }
+          : { order: txOrder._id, status: 'paid' };
+        await PaymentAttempt.updateMany(
+          paidFilter,
+          { $set: { requiresRefund: true, reconciliationNotes: paidNote } },
+          sessionArg ? { session: sessionArg } : {}
+        );
+      } else if (txOrder.status === 'awaiting_payment') {
+        await PaymentAttempt.updateMany(
+          { order: txOrder._id, status: { $in: ['created', 'active'] } },
+          { $set: { status: 'closed', reconciliationNotes: `Cancelled before payment by ${role}: ${finalReason}` } },
+          sessionArg ? { session: sessionArg } : {}
+        );
+      }
+    };
 
     const session = await mongoose.startSession();
     try {
@@ -756,7 +1035,7 @@ router.patch('/:orderId/cancel', auth, allow('customer', 'shop_manager', 'super_
         }
 
         // Restore reserved inventory exactly once
-        if (shouldRestoreStock) {
+        if (shouldRestoreStock && txOrder.inventory?.reserved && !txOrder.inventory?.restored) {
           for (const item of txOrder.items) {
             await Product.findByIdAndUpdate(
               item.product,
@@ -777,6 +1056,8 @@ router.patch('/:orderId/cancel', auth, allow('customer', 'shop_manager', 'super_
           };
         }
 
+        await flagPaidOrderForRefund(txOrder, session);
+
         txOrder.status = 'cancelled';
         txOrder.cancellationReason = finalReason;
         txOrder.cancelledBy = req.user._id;
@@ -787,11 +1068,14 @@ router.patch('/:orderId/cancel', auth, allow('customer', 'shop_manager', 'super_
           reason: finalReason
         });
 
+        await reverseOrderCoinsOnCancel(txOrder, session);
+
         cancelledOrder = await txOrder.save({ session });
       });
     } catch (txErr) {
-      // Standalone MongoDB fallback if replica-set transactions are unsupported
-      if (txErr.message?.includes('Transaction numbers are only allowed') || txErr.message?.includes('replica set') || txErr.code === 20) {
+      // Standalone MongoDB fallback only for unpaid COD orders; paid/UPI cancellations require transactions
+      const isPaidOrUpi = initialOrder.payment?.status === 'paid' || initialOrder.payment?.method === 'UPI';
+      if (!isPaidOrUpi && (txErr.message?.includes('Transaction numbers are only allowed') || txErr.message?.includes('replica set') || txErr.code === 20)) {
         const fallbackOrder = await Order.findById(orderId);
         if (!fallbackOrder || fallbackOrder.status === 'cancelled' || fallbackOrder.status === 'delivered') {
           return res.status(400).json({ success: false, message: 'Cannot cancel order; state has already changed.' });
@@ -823,7 +1107,15 @@ router.patch('/:orderId/cancel', auth, allow('customer', 'shop_manager', 'super_
           reason: finalReason
         });
 
+        await reverseOrderCoinsOnCancel(fallbackOrder, null);
+
         cancelledOrder = await fallbackOrder.save();
+      } else if (isPaidOrUpi && isTransactionUnsupportedError(txErr)) {
+        return res.status(503).json({
+          success: false,
+          code: 'MONGODB_TRANSACTIONS_REQUIRED',
+          message: 'MongoDB replica set transactions are required to cancel paid or UPI orders safely.'
+        });
       } else {
         throw txErr;
       }
@@ -881,7 +1173,7 @@ router.get('/shop', auth, allow('shop_manager'), async (req, res) => {
     }
 
     const { status, search, shopId, page = 1, limit = 20 } = req.query;
-    
+
     // Construct town-scoped order filter
     let filter = {};
     if (shopId && shopId !== 'all') {
@@ -909,7 +1201,24 @@ router.get('/shop', auth, allow('shop_manager'), async (req, res) => {
     }
 
     if (status && String(status).trim() && String(status).trim() !== 'all') {
-      filter.status = String(status).trim();
+      const requestedStatus = String(status).trim();
+      if (requestedStatus === 'awaiting_payment') {
+        // Unpaid UPI orders must never enter shop/town fulfillment queues
+        return res.json({
+          success: true,
+          count: 0,
+          total: 0,
+          page: 1,
+          limit: Math.min(100, Math.max(1, parseInt(limit) || 20)),
+          totalPages: 0,
+          counts: {},
+          data: []
+        });
+      }
+      filter.status = requestedStatus;
+    } else {
+      // Unpaid UPI orders must never enter shop/town fulfillment queues
+      filter.status = { $ne: 'awaiting_payment' };
     }
 
     if (search && String(search).trim()) {
@@ -922,8 +1231,9 @@ router.get('/shop', auth, allow('shop_manager'), async (req, res) => {
         searchConditions.push({ _id: new mongoose.Types.ObjectId(q) });
       }
       if (filter.$or) {
+        const preservedStatus = filter.status;
         filter = { $and: [{ $or: filter.$or }, { $or: searchConditions }] };
-        if (filter.status) filter.$and.push({ status: filter.status });
+        if (preservedStatus) filter.$and.push({ status: preservedStatus });
       } else {
         filter.$or = searchConditions;
       }
@@ -932,11 +1242,12 @@ router.get('/shop', auth, allow('shop_manager'), async (req, res) => {
     const parsedPage = Math.max(1, parseInt(page) || 1);
     const parsedLimit = Math.min(100, Math.max(1, parseInt(limit) || 20));
 
-    // Base match condition for summary aggregation across all town shops
+    // Base match condition for summary aggregation across all town shops (excluding awaiting_payment)
     const allowedOids = allowedShopIds.map(id => new mongoose.Types.ObjectId(id));
-    const aggMatch = managerTownId
+    const aggBaseMatch = managerTownId
       ? { $or: [{ town: new mongoose.Types.ObjectId(managerTownId) }, { shop: { $in: allowedOids } }, { shops: { $in: allowedOids } }] }
       : { $or: [{ shop: new mongoose.Types.ObjectId(managerShopId) }, { shops: new mongoose.Types.ObjectId(managerShopId) }] };
+    const aggMatch = { $and: [aggBaseMatch, { status: { $ne: 'awaiting_payment' } }] };
 
     // Compute status counts for manager dashboard tab badges
     const [countsByStatus, total, orders] = await Promise.all([
@@ -1020,6 +1331,13 @@ router.patch('/:orderId/confirm', auth, allow('shop_manager', 'super_admin'), as
     }
   }
 
+  if (initialOrder.payment?.method === 'UPI' && initialOrder.payment?.status !== 'paid') {
+    return res.status(400).json({
+      success: false,
+      message: 'Cannot confirm an unpaid UPI order. Payment verification is required first.'
+    });
+  }
+
   if (initialOrder.status !== 'pending') {
     return res.status(400).json({
       success: false,
@@ -1047,35 +1365,38 @@ router.patch('/:orderId/confirm', auth, allow('shop_manager', 'super_admin'), as
           throw err;
         }
 
-        if (order.inventory?.reserved) {
+        const isPreReservedUpi = order.payment?.method === 'UPI' && Boolean(order.inventory?.reserved);
+        if (order.inventory?.reserved && !isPreReservedUpi) {
           const err = new Error('Inventory has already been reserved for this order.');
           err.code = 'ALREADY_RESERVED';
           throw err;
         }
 
-        // Atomically decrement stock for every item with conditional stock check
-        for (const item of order.items) {
-          const updatedProduct = await Product.findOneAndUpdate(
-            {
-              _id: item.product,
-              isAvailable: true,
-              stock: { $gte: item.quantity }
-            },
-            { $inc: { stock: -item.quantity } },
-            { session, new: true }
-          );
+        // Atomically decrement stock only if not already pre-reserved (COD orders)
+        if (!isPreReservedUpi) {
+          for (const item of order.items) {
+            const updatedProduct = await Product.findOneAndUpdate(
+              {
+                _id: item.product,
+                isAvailable: true,
+                stock: { $gte: item.quantity }
+              },
+              { $inc: { stock: -item.quantity } },
+              { session, new: true }
+            );
 
-          if (!updatedProduct) {
-            const err = new Error(`Insufficient stock for product '${item.name}'. Order confirmation aborted.`);
-            err.code = 'INSUFFICIENT_STOCK';
-            throw err;
+            if (!updatedProduct) {
+              const err = new Error(`Insufficient stock for product '${item.name}'. Order confirmation aborted.`);
+              err.code = 'INSUFFICIENT_STOCK';
+              throw err;
+            }
           }
+          order.inventory.reserved = true;
+          order.inventory.reservedAt = new Date();
         }
 
-        // Update Order Status & Inventory tracking
+        // Update Order Status
         order.status = 'confirmed';
-        order.inventory.reserved = true;
-        order.inventory.reservedAt = new Date();
         order.statusHistory.push({
           status: 'confirmed',
           at: new Date(),
@@ -1537,31 +1858,179 @@ router.patch('/:orderId/collect-cod', auth, allow('rider'), async (req, res) => 
       });
     }
 
-    if (order.payment?.status === 'collected') {
+    if (order.payment?.method !== 'COD') {
       return res.status(400).json({
         success: false,
-        message: 'COD payment has already been collected for this order.'
+        message: `Cannot collect COD for payment method '${order.payment?.method || 'unknown'}'. Only COD orders support cash collection.`
       });
     }
 
-    order.payment.status = 'collected';
-    order.payment.collectedAt = new Date();
-    order.payment.collectedBy = req.user._id;
-    order.payment.depositStatus = 'held_by_rider';
+    // P6: Atomic conditional COD collection update so cash collection and QR payment cannot both succeed
+    const collectedOrder = await Order.findOneAndUpdate(
+      {
+        _id: orderId,
+        rider: req.user._id,
+        status: 'out_for_delivery',
+        'payment.method': 'COD',
+        'payment.status': { $in: ['pending', 'qr_created', 'expired'] }
+      },
+      {
+        $set: {
+          'payment.status': 'collected',
+          'payment.collectedAt': new Date(),
+          'payment.collectedBy': req.user._id,
+          'payment.depositStatus': 'held_by_rider'
+        }
+      },
+      { new: true }
+    );
 
-    await order.save();
+    if (!collectedOrder) {
+      const latest = await Order.findById(orderId);
+      if (!latest) {
+        return res.status(404).json({ success: false, message: 'Order not found.' });
+      }
+      if (!latest.rider || !latest.rider.equals(req.user._id)) {
+        return res.status(403).json({ success: false, message: 'Access denied. Order is not assigned to you.' });
+      }
+      if (latest.status !== 'out_for_delivery') {
+        return res.status(400).json({
+          success: false,
+          message: `Cannot collect COD in status '${latest.status}'. Order must be 'out_for_delivery'.`
+        });
+      }
+      if (latest.payment?.method !== 'COD') {
+        return res.status(400).json({
+          success: false,
+          message: `Cannot collect COD for payment method '${latest.payment?.method || 'unknown'}'. Only COD orders support cash collection.`
+        });
+      }
+      return res.status(400).json({
+        success: false,
+        message: 'Payment has already been completed for this order.'
+      });
+    }
 
-    safeEmit(io => {
-      io.to(`order:${order._id}`).emit('order:payment', { status: 'collected' });
-    });
+    await PaymentAttempt.updateMany(
+      { order: orderId, flowType: 'COD_QR_FALLBACK', status: { $in: ['created', 'active'] } },
+      { $set: { status: 'closed', reconciliationNotes: 'Closed because rider collected cash via COD.' } }
+    );
+
+    orderEvents.emitOrderPayment(collectedOrder);
 
     res.json({
       success: true,
-      message: `COD payment of ₹${order.totalAmount} collected successfully.`,
-      data: sanitizeOrderForRider(order)
+      message: `COD payment of ₹${collectedOrder.totalAmount} collected successfully.`,
+      data: sanitizeOrderForRider(collectedOrder)
     });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to record COD collection.' });
+  }
+});
+
+/**
+ * POST /api/orders/:orderId/razorpay-order
+ * Customer creates (or idempotently fetches) a Razorpay Order for Standard Checkout.
+ */
+router.post('/:orderId/razorpay-order', auth, allow('customer'), async (req, res) => {
+  try {
+    const result = await orderPaymentService.createCheckoutRazorpayOrder({
+      orderId: req.params.orderId,
+      customerId: req.user._id
+    });
+    return res.status(200).json({
+      success: true,
+      isExisting: result.isExisting,
+      data: result.data
+    });
+  } catch (err) {
+    const statusCode = err?.statusCode || 500;
+    return res.status(statusCode).json({
+      success: false,
+      code: err?.code || 'RAZORPAY_ORDER_ERROR',
+      message: err?.message || 'Failed to initiate Razorpay checkout order.'
+    });
+  }
+});
+
+/**
+ * POST /api/orders/:orderId/verify-payment
+ * Customer submits Razorpay Standard Checkout callback for independent backend verification.
+ */
+router.post('/:orderId/verify-payment', auth, allow('customer'), async (req, res) => {
+  try {
+    const razorpayOrderId = req.body?.razorpay_order_id || req.body?.razorpayOrderId;
+    const razorpayPaymentId = req.body?.razorpay_payment_id || req.body?.razorpayPaymentId;
+    const razorpaySignature = req.body?.razorpay_signature || req.body?.razorpaySignature;
+
+    const result = await orderPaymentService.verifyCheckoutPayment({
+      orderId: req.params.orderId,
+      customerId: req.user._id,
+      razorpayOrderId,
+      razorpayPaymentId,
+      razorpaySignature
+    });
+    return res.status(200).json({
+      success: true,
+      alreadyVerified: result.alreadyVerified,
+      data: result.data
+    });
+  } catch (err) {
+    const statusCode = err?.statusCode || 500;
+    return res.status(statusCode).json({
+      success: false,
+      code: err?.code || 'PAYMENT_VERIFICATION_ERROR',
+      message: err?.message || 'Failed to verify Razorpay payment.'
+    });
+  }
+});
+
+/**
+ * POST /api/orders/:orderId/upi-qr
+ * Assigned rider generates (or idempotently fetches) a single-use fixed-amount Razorpay UPI QR fallback for a COD order.
+ */
+router.post('/:orderId/upi-qr', auth, allow('rider'), async (req, res) => {
+  try {
+    const result = await orderPaymentService.generateCodQrFallback({
+      orderId: req.params.orderId,
+      riderId: req.user._id
+    });
+    return res.status(200).json({
+      success: true,
+      isExisting: result.isExisting,
+      data: result.data
+    });
+  } catch (err) {
+    const statusCode = err?.statusCode || 500;
+    return res.status(statusCode).json({
+      success: false,
+      code: err?.code || 'UPI_QR_ERROR',
+      message: err?.message || 'Failed to generate UPI QR fallback.'
+    });
+  }
+});
+
+/**
+ * GET /api/orders/:orderId/payment-status
+ * Fetches & reconciles order payment status for owning customer, assigned rider, or super_admin.
+ */
+router.get('/:orderId/payment-status', auth, async (req, res) => {
+  try {
+    const data = await orderPaymentService.getOrderPaymentStatus({
+      orderId: req.params.orderId,
+      requester: req.user
+    });
+    return res.json({
+      success: true,
+      data
+    });
+  } catch (err) {
+    const statusCode = err?.statusCode || 500;
+    return res.status(statusCode).json({
+      success: false,
+      code: err?.code || 'PAYMENT_STATUS_ERROR',
+      message: err?.message || 'Failed to retrieve order payment status.'
+    });
   }
 });
 
@@ -1592,11 +2061,28 @@ router.patch('/:orderId/delivered', auth, allow('rider'), async (req, res) => {
       });
     }
 
-    // Financial Integrity: COD payment must be collected before marking delivered
-    if (order.payment?.status !== 'collected') {
+    // Financial Integrity: Payment must be verified before marking delivered
+    const payMethod = order.payment?.method || 'COD';
+    const payStatus = order.payment?.status || 'pending';
+
+    if (payMethod === 'COD' && !['collected', 'paid'].includes(payStatus)) {
       return res.status(400).json({
         success: false,
-        message: 'Cannot mark order as delivered before collecting Cash on Delivery payment.'
+        message: 'Cannot mark COD order as delivered before collecting cash or verifying UPI QR payment.'
+      });
+    }
+
+    if (payMethod === 'UPI' && payStatus !== 'paid') {
+      return res.status(400).json({
+        success: false,
+        message: 'Cannot mark UPI order as delivered before verified Razorpay payment.'
+      });
+    }
+
+    if (!['COD', 'UPI'].includes(payMethod)) {
+      return res.status(400).json({
+        success: false,
+        message: `Unsupported payment method '${payMethod}'.`
       });
     }
 

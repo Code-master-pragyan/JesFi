@@ -192,6 +192,12 @@ router.post('/login', loginLimiter, async (req, res) => {
     }
 
     const token = tokenFor(user);
+    res.cookie('jesfi_token', token, {
+      httpOnly: true,
+      sameSite: 'lax',
+      maxAge: 7 * 24 * 60 * 60 * 1000,
+      ...(process.env.NODE_ENV === 'production' ? { secure: true, domain: '.jesfi.in' } : {})
+    });
     res.json({
       message: 'Login successful.',
       token,
@@ -200,6 +206,19 @@ router.post('/login', loginLimiter, async (req, res) => {
   } catch (err) {
     res.status(500).json({ message: 'Login failed.', error: err.message });
   }
+});
+
+/**
+ * POST /api/auth/logout
+ * Clears the shared jesfi_token cookie across *.jesfi.in subdomains.
+ */
+router.post('/logout', (_req, res) => {
+  res.clearCookie('jesfi_token', {
+    httpOnly: true,
+    sameSite: 'lax',
+    ...(process.env.NODE_ENV === 'production' ? { secure: true, domain: '.jesfi.in' } : {})
+  });
+  res.json({ message: 'Logged out successfully.' });
 });
 
 /**

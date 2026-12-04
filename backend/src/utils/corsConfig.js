@@ -6,17 +6,24 @@
  * @param {string | undefined} nodeEnv
  * @returns {string[] | '*'}
  */
+const PRODUCTION_PORTAL_ORIGINS = [
+  'https://authentication.jesfi.in',
+  'https://manager.jesfi.in',
+  'https://admin.jesfi.in',
+];
+
 function parseAllowedOrigins(clientOriginEnv, nodeEnv = process.env.NODE_ENV) {
   if (nodeEnv !== 'production') {
     return '*';
   }
-  if (!clientOriginEnv || typeof clientOriginEnv !== 'string') {
-    return [];
-  }
-  return clientOriginEnv
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const envOrigins =
+    clientOriginEnv && typeof clientOriginEnv === 'string'
+      ? clientOriginEnv
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+  return Array.from(new Set([...envOrigins, ...PRODUCTION_PORTAL_ORIGINS]));
 }
 
 /**

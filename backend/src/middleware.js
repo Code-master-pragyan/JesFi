@@ -3,15 +3,29 @@ const User = require('./models/User');
 require('./models/Shop');
 require('./models/Town');
 
+function getCookieValue(cookieHeader, name) {
+  if (!cookieHeader || typeof cookieHeader !== 'string') return null;
+  const prefix = `${name}=`;
+  const parts = cookieHeader.split(';');
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(prefix)) {
+      return decodeURIComponent(trimmed.slice(prefix.length));
+    }
+  }
+  return null;
+}
+
 /**
  * Authentication Middleware
- * Validates Bearer JWT, resolves database user, verifies active status,
+ * Validates Bearer JWT (or jesfi_token cookie), resolves database user, verifies active status,
  * and attaches authenticated user context to req.user.
  */
 async function auth(req, res, next) {
   try {
     const authHeader = req.headers.authorization || '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+    const token = bearerToken || getCookieValue(req.headers.cookie, 'jesfi_token');
     
     if (!token) {
       return res.status(401).json({ message: 'Authentication required. Missing token.' });

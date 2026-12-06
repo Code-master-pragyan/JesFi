@@ -10,6 +10,7 @@ const { auth, allow } = require('../middleware');
 const orderEvents = require('../services/orderEvents');
 const { updateRiderLocation } = require('../services/location');
 const deliveryPricingService = require('../services/deliveryPricingService');
+const { getGoogleTrackingRoute } = require('../services/googleRoutesService');
 const orderPaymentService = require('../services/orderPaymentService');
 const { CHECKOUT_EXPIRY_MS, reverseOrderCoinsOnCancel } = require('../services/checkoutExpiryService');
 const { isTransactionUnsupportedError } = require('../services/razorpayWebhookProcessor');
@@ -2196,7 +2197,17 @@ router.get('/:orderId/route', auth, async (req, res) => {
       })
       .filter(Boolean);
 
-    const routeData = await deliveryPricingService.getShortestRoute(originCoords, destCoords);
+    let routeData = null;
+    if (process.env.GOOGLE_ROUTES_API_KEY) {
+      try {
+        routeData = await getGoogleTrackingRoute(originCoords, destCoords);
+      } catch (googleErr) {
+        console.warn(`[orders/:orderId/route] Google Routes API failed, falling back to Mappls: ${googleErr.message}`);
+      }
+    }
+    if (!routeData) {
+      routeData = await deliveryPricingService.getShortestRoute(originCoords, destCoords);
+    }
     res.json({
       success: true,
       data: {

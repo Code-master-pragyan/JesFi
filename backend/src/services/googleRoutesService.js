@@ -1,0 +1,180 @@
+/**
+ * Google Routes API Service (Backend-Only Live Tracking Polylines)
+ *
+ * Strictly used for live order tracking polylines (GET /api/orders/:orderId/route).
+ * Delivery fee pricing remains exclusively on Mappls in deliveryPricingService.js.
+ */
+
+const { isValidCoordinate } = require('../utils/geo');
+
+const GOOGLE_ROUTES_ENDPOINT = 'https://routes.googleapis.com/directions/v2:computeRoutes';
+const ROUTE_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const MAX_ROUTE_CACHE_ENTRIES = 2000;
+const REQUEST_TIMEOUT_MS = 8000;
+const DEFAULT_DAILY_CAP = 1500;
+
+const routeCache = new Map();
+let dailyQuotaState = {
+  date: new Date().toISOString().slice(0, 10),
+  count: 0,
+};
+
+function getDailyCap() {
+  const parsed = parseInt(process.env.GOOGLE_ROUTES_DAILY_CAP, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_DAILY_CAP;
+}
+
+function checkAndIncrementDailyQuota() {
+  const today = new Date().toISOString().slice(0, 10);
+  if (dailyQuotaState.date !== today) {
+    dailyQuotaState = { date: today, count: 0 };
+  }
+  const cap = getDailyCap();
+  if (dailyQuotaState.count >= cap) {
+    throw new Error(`Google Routes API daily cap (${cap}) reached`);
+  }
+  dailyQuotaState.count += 1;
+}
+
+function normalizeCoords(point) {
+  if (!point) return null;
+  if (Array.isArray(point.coordinates) && point.coordinates.length >= 2) {
+    const lng = Number(point.coordinates[0]);
+    const lat = Number(point.coordinates[1]);
+    if (isValidCoordinate(lat, lng) && !(lat === 0 && lng === 0)) {
+      return { lat, lng };
+    }
+  }
+  const lat = Number(point.lat !== undefined ? point.lat : point.latitude);
+  const lng = Number(point.lng !== undefined ? point.lng : point.longitude);
+  if (isValidCoordinate(lat, lng) && !(lat === 0 && lng === 0)) {
+    return { lat, lng };
+  }
+  return null;
+}
+
+function getCacheKey(originCoords, destCoords) {
+  return `${originCoords.lat.toFixed(3)},${originCoords.lng.toFixed(3)}->${destCoords.lat.toFixed(3)},${destCoords.lng.toFixed(3)}`;
+}
+
+function parseDurationSeconds(durationStr) {
+  if (typeof durationStr === 'number' && Number.isFinite(durationStr)) {
+    return durationStr;
+  }
+  if (typeof durationStr === 'string') {
+    const parsed = parseFloat(durationStr.replace(/s$/i, ''));
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
+}
+
+/**
+ * Fetches a driving route polyline, distance, and duration from Google Routes API v2
+ * using TRAFFIC_UNAWARE routing (Essentials SKU).
+ *
+ * @param {{ lat: number, lng: number }} origin
+ * @param {{ lat: number, lng: number }} destination
+ */
+async function getGoogleTrackingRoute(origin, destination) {
+  const apiKey = process.env.GOOGLE_ROUTES_API_KEY;
+  if (!apiKey) {
+    throw new Error('GOOGLE_ROUTES_API_KEY is not configured');
+  }
+
+  const originCoords = normalizeCoords(origin);
+  const destCoords = normalizeCoords(destination);
+  if (!originCoords || !destCoords) {
+    throw new Error('Invalid origin or destination coordinates');
+  }
+
+  const cacheKey = getCacheKey(originCoords, destCoords);
+  const cached = routeCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value;
+  }
+
+  checkAndIncrementDailyQuota();
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(GOOGLE_ROUTES_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Goog-Api-Key': apiKey,
+        'X-Goog-FieldMask': 'routes.polyline.encodedPolyline,routes.distanceMeters,routes.duration',
+      },
+      body: JSON.stringify({
+        origin: {
+          location: {
+            latLng: {
+              latitude: originCoords.lat,
+              longitude: originCoords.lng,
+            },
+          },
+        },
+        destination: {
+          location: {
+            latLng: {
+              latitude: destCoords.lat,
+              longitude: destCoords.lng,
+            },
+          },
+        },
+        travelMode: 'DRIVE',
+        routingPreference: 'TRAFFIC_UNAWARE',
+      }),
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text().catch(() => '');
+      throw new Error(`Google Routes API HTTP ${response.status}: ${errorText || response.statusText}`);
+    }
+
+    const payload = await response.json();
+    const route = Array.isArray(payload?.routes) ? payload.routes[0] : null;
+    const encodedPolyline = route?.polyline?.encodedPolyline || null;
+
+    if (!route || !encodedPolyline) {
+      throw new Error('Google Routes API returned no route polyline');
+    }
+
+    const distanceMeters = Number(route.distanceMeters || 0);
+    const durationSeconds = parseDurationSeconds(route.duration);
+    const distanceKm = Math.round((distanceMeters / 1000) * 100) / 100;
+    const durationMinutes = durationSeconds > 0 ? Math.max(1, Math.round(durationSeconds / 60)) : 0;
+
+    const result = {
+      encodedPolyline,
+      geometry: encodedPolyline,
+      distanceMeters,
+      durationSeconds,
+      distanceKm,
+      durationMinutes,
+      steps: [],
+      provider: 'google_routes',
+    };
+
+    if (routeCache.size >= MAX_ROUTE_CACHE_ENTRIES) {
+      const oldestKey = routeCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        routeCache.delete(oldestKey);
+      }
+    }
+    routeCache.set(cacheKey, {
+      value: result,
+      expiresAt: Date.now() + ROUTE_CACHE_TTL_MS,
+    });
+
+    return result;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+module.exports = {
+  getGoogleTrackingRoute,
+};

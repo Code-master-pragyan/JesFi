@@ -85,7 +85,8 @@ function tokenFor(user) {
     shop: user.shop ? (user.shop._id || user.shop) : null,
     town: user.town ? (user.town._id || user.town) : null
   };
-  return jwt.sign(payload, process.env.JWT_SECRET, { expiresIn: '7d' });
+  const expiresIn = user.role === 'customer' ? '3650d' : '7d';
+  return jwt.sign(payload, process.env.JWT_SECRET, { expiresIn });
 }
 
 /**
@@ -241,7 +242,8 @@ router.post('/logout', (_req, res) => {
  */
 router.post('/otp/request', otpRequestLimiter, async (req, res) => {
   try {
-    const { phone, identifier, type = 'phone', channel = 'whatsapp' } = req.body;
+    const { phone, identifier, type = 'phone', channel } = req.body;
+    const resolvedChannel = channel || (type === 'email' ? 'email' : 'whatsapp');
     const targetIdentifier = identifier || phone;
 
     if (!targetIdentifier) {
@@ -259,11 +261,35 @@ router.post('/otp/request', otpRequestLimiter, async (req, res) => {
       });
     }
 
+    if (type === 'email') {
+      const normPhone = otpService.normalizeIdentifier(phone, 'phone');
+      if (!otpService.isValidIdentifier(normPhone, 'phone')) {
+        return res.status(400).json({
+          success: false,
+          message: 'Please provide a valid 10-digit delivery phone number.'
+        });
+      }
+
+      const [emailUser, phoneUser] = await Promise.all([
+        User.findOne({ email: normId }).select('_id'),
+        User.findOne({
+          $or: [{ phone: normPhone }, { phone: `+91${normPhone}` }, { phone: `+91 ${normPhone}` }]
+        }).select('_id')
+      ]);
+
+      if (emailUser && phoneUser && !emailUser._id.equals(phoneUser._id)) {
+        return res.status(409).json({
+          success: false,
+          message: 'This email and phone number are already linked to different accounts.'
+        });
+      }
+    }
+
     // Create persistent, hashed OTP in MongoDB with 60s cooldown enforcement
     const otpResult = await otpService.createOtp({
       identifier: normId,
       type,
-      channel,
+      channel: resolvedChannel,
       purpose: 'authentication',
       metadata: {
         ip: req.ip || req.connection?.remoteAddress,
@@ -271,7 +297,24 @@ router.post('/otp/request', otpRequestLimiter, async (req, res) => {
       }
     });
 
-    // In production, dispatch via delivery provider (Phase 2); never expose raw code
+    if (type === 'email') {
+      if (process.env.BREVO_API_KEY && process.env.BREVO_API_KEY !== 'your_brevo_api_key') {
+        await emailService.sendOtpEmail({
+          to: normId,
+          code: otpResult.rawOtp,
+          expiryMinutes: 5
+        });
+      } else if (process.env.NODE_ENV === 'production') {
+        return res.status(503).json({
+          success: false,
+          message: 'Email OTP service is currently unavailable. Please try WhatsApp login.'
+        });
+      } else {
+        console.warn(`[auth/otp/request] BREVO_API_KEY not configured in dev; skipping email dispatch for ${normId}`);
+      }
+    }
+
+    // In production, dispatch via delivery provider; never expose raw code
     if (process.env.NODE_ENV === 'production') {
       return res.json({
         success: true,
@@ -309,14 +352,15 @@ router.post('/otp/request', otpRequestLimiter, async (req, res) => {
  * POST /api/auth/otp/verify
  * Authoritatively verifies OTP against persistent MongoDB storage and issues genuine session token.
  * Protected by dedicated rate limiter against brute-force attacks.
- * Creates customer account automatically if not previously registered.
+ * Supports WhatsApp (phone) primary flow and Brevo Email + delivery phone fallback with deduplication.
  */
 router.post('/otp/verify', otpVerifyLimiter, async (req, res) => {
   try {
-    const { phone, identifier, otp, type = 'phone' } = req.body;
+    const { phone, identifier, otp, code, type = 'phone' } = req.body;
+    const rawOtp = code || otp;
     const targetIdentifier = identifier || phone;
 
-    if (!targetIdentifier || !otp) {
+    if (!targetIdentifier || !rawOtp) {
       return res.status(400).json({
         success: false,
         message: 'Recipient identifier and verification code are required.'
@@ -324,13 +368,24 @@ router.post('/otp/verify', otpVerifyLimiter, async (req, res) => {
     }
 
     const normId = otpService.normalizeIdentifier(targetIdentifier, type);
-    const cleanedOtp = String(otp).trim();
+    const cleanedOtp = String(rawOtp).trim();
 
     if (!otpService.isValidIdentifier(normId, type)) {
       return res.status(400).json({
         success: false,
         message: type === 'phone' ? 'Please provide a valid 10-digit mobile number.' : 'Please provide a valid email address.'
       });
+    }
+
+    let normPhone = '';
+    if (type === 'email') {
+      normPhone = otpService.normalizeIdentifier(phone, 'phone');
+      if (!otpService.isValidIdentifier(normPhone, 'phone')) {
+        return res.status(400).json({
+          success: false,
+          message: 'Please provide a valid 10-digit delivery phone number.'
+        });
+      }
     }
 
     if (cleanedOtp.length !== 6) {
@@ -342,7 +397,7 @@ router.post('/otp/verify', otpVerifyLimiter, async (req, res) => {
 
     // In development mode, allow static demo code 123456 specifically for seed customer 9999900000 for test harnesses
     let isDevDemoBypass = false;
-    if (process.env.NODE_ENV !== 'production' && normId === '9999900000' && cleanedOtp === '123456') {
+    if (process.env.NODE_ENV !== 'production' && type === 'phone' && normId === '9999900000' && cleanedOtp === '123456') {
       isDevDemoBypass = true;
     }
 
@@ -365,31 +420,98 @@ router.post('/otp/verify', otpVerifyLimiter, async (req, res) => {
       }
     }
 
-    // Find existing customer by phone or default synthetic email pattern
-    const syntheticEmail = `customer_${normId}@jesfi.app`;
-    let user = await User.findOne({
-      $or: [
-        { phone: normId },
-        { phone: `+91${normId}` },
-        { phone: `+91 ${normId}` },
-        { email: syntheticEmail }
-      ]
-    });
+    let user = null;
 
-    if (!user) {
-      // Auto-provision new customer with secure random passwordHash
-      const randomSecret = require('crypto').randomBytes(16).toString('hex');
-      const passwordHash = await bcrypt.hash(randomSecret, 10);
-
-      user = await User.create({
-        name: normId === '9999900000' ? 'JesFi Valued Customer' : `Customer ${normId.slice(-4)}`,
-        email: syntheticEmail,
-        phone: normId,
-        passwordHash,
-        role: 'customer',
-        isActive: true,
-        addresses: []
+    if (type === 'phone') {
+      const syntheticEmail = `customer_${normId}@jesfi.app`;
+      user = await User.findOne({
+        $or: [
+          { phone: normId },
+          { phone: `+91${normId}` },
+          { phone: `+91 ${normId}` },
+          { email: syntheticEmail }
+        ]
       });
+
+      if (!user) {
+        const randomSecret = require('crypto').randomBytes(16).toString('hex');
+        const passwordHash = await bcrypt.hash(randomSecret, 10);
+
+        user = await User.create({
+          name: normId === '9999900000' ? 'JesFi Valued Customer' : `Customer ${normId.slice(-4)}`,
+          email: syntheticEmail,
+          phone: normId,
+          passwordHash,
+          role: 'customer',
+          isActive: true,
+          isVerified: true,
+          authProvider: 'whatsapp',
+          addresses: []
+        });
+      } else {
+        let dirty = false;
+        if (!user.isVerified) {
+          user.isVerified = true;
+          dirty = true;
+        }
+        if (user.phone !== normId) {
+          user.phone = normId;
+          dirty = true;
+        }
+        if (dirty) await user.save();
+      }
+    } else {
+      // Email OTP + Delivery Phone Number flow with cross-channel deduplication
+      const [emailUser, phoneUser] = await Promise.all([
+        User.findOne({ email: normId }),
+        User.findOne({
+          $or: [{ phone: normPhone }, { phone: `+91${normPhone}` }, { phone: `+91 ${normPhone}` }]
+        })
+      ]);
+
+      if (emailUser && phoneUser && !emailUser._id.equals(phoneUser._id)) {
+        return res.status(409).json({
+          success: false,
+          message: 'This email and phone number are already linked to different accounts.'
+        });
+      }
+
+      if (phoneUser && !emailUser) {
+        // Case A: WhatsApp user upgrading to real email (or linking email)
+        if (phoneUser.email && phoneUser.email.endsWith('@jesfi.app')) {
+          phoneUser.email = normId;
+        }
+        phoneUser.isVerified = true;
+        if (phoneUser.phone !== normPhone) phoneUser.phone = normPhone;
+        await phoneUser.save();
+        user = phoneUser;
+      } else if (emailUser) {
+        // Case B: Existing email user
+        if (!emailUser.phone) {
+          emailUser.phone = normPhone;
+        }
+        emailUser.isVerified = true;
+        await emailUser.save();
+        user = emailUser;
+      } else {
+        // Case C: Brand new customer via Email + Phone
+        const randomSecret = require('crypto').randomBytes(16).toString('hex');
+        const passwordHash = await bcrypt.hash(randomSecret, 10);
+        const localPart = normId.split('@')[0] || 'Customer';
+        const displayName = localPart.slice(0, 30);
+
+        user = await User.create({
+          name: displayName,
+          email: normId,
+          phone: normPhone,
+          passwordHash,
+          role: 'customer',
+          isActive: true,
+          isVerified: true,
+          authProvider: 'email',
+          addresses: []
+        });
+      }
     }
 
     if (!user.isActive) {
@@ -403,7 +525,7 @@ router.post('/otp/verify', otpVerifyLimiter, async (req, res) => {
 
     res.json({
       success: true,
-      message: 'Phone verified successfully.',
+      message: type === 'phone' ? 'Phone verified successfully.' : 'Email verified successfully.',
       token,
       user: sanitizeUser(user)
     });
@@ -418,10 +540,14 @@ router.post('/otp/verify', otpVerifyLimiter, async (req, res) => {
 
 /**
  * GET /api/auth/me
- * Retrieves current authenticated user context.
+ * Retrieves current authenticated user context (and refreshes customer token so active customers stay signed in).
  */
 router.get('/me', auth, (req, res) => {
-  res.json(sanitizeUser(req.user));
+  const payload = sanitizeUser(req.user);
+  if (req.user.role === 'customer') {
+    payload.token = tokenFor(req.user);
+  }
+  res.json(payload);
 });
 
 /**

@@ -242,9 +242,69 @@ async function sendPasswordResetOtpEmail({ toEmail, recipientName, otp, expiryMi
   });
 }
 
+/**
+ * Dispatches a branded 6-digit Customer Login OTP email via Brevo REST API.
+ */
+async function sendOtpEmail({ to, code, expiryMinutes = 5 }) {
+  const apiKey = cleanEnv(process.env.BREVO_API_KEY);
+  const fromEnv = cleanEnv(process.env.EMAIL_FROM);
+  if (!apiKey) {
+    console.error('[emailService.sendOtpEmail] Missing BREVO_API_KEY in environment.');
+    throw new Error('Email OTP service is not configured (missing BREVO_API_KEY).');
+  }
+  if (!fromEnv) {
+    console.warn('[emailService.sendOtpEmail] EMAIL_FROM is not set; using fallback sender address.');
+  }
+
+  const safeCode = escapeHtml(code);
+  const subject = `${code} is your JesFi verification code`;
+
+  const text = [
+    'Welcome to JesFi!',
+    '',
+    `Your 6-digit verification code is: ${code}`,
+    `This code expires in ${expiryMinutes} minutes.`,
+    '',
+    'If you did not request this code, you can safely ignore this email.'
+  ].join('\n');
+
+  const html = `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background:#f8fafc; padding:24px; color:#171717;">
+      <div style="max-width:480px; margin:0 auto; background:#ffffff; border:1px solid #e2e8f0; border-radius:20px; overflow:hidden;">
+        <div style="background:#171717; padding:20px 24px; border-bottom:4px solid #FFE500;">
+          <span style="display:inline-block; background:#FFE500; color:#171717; font-weight:900; font-size:13px; padding:4px 10px; border-radius:8px; letter-spacing:0.5px;">JESFI</span>
+          <h1 style="color:#ffffff; font-size:18px; margin:12px 0 0 0;">Your Login Verification Code</h1>
+        </div>
+        <div style="padding:24px;">
+          <p style="margin:0 0 18px 0; font-size:14px; line-height:1.6; color:#475569;">
+            Enter the 6-digit code below in the JesFi app to sign in:
+          </p>
+          <div style="background:#fefce8; border:2px dashed #facc15; border-radius:14px; padding:18px; text-align:center; margin-bottom:20px;">
+            <span style="font-family:monospace; font-size:32px; font-weight:900; letter-spacing:8px; color:#171717;">${safeCode}</span>
+          </div>
+          <p style="margin:0 0 8px 0; font-size:12px; color:#64748b;">
+            This code will expire in <strong>${expiryMinutes} minutes</strong> and can only be used once.
+          </p>
+          <p style="margin:0; font-size:12px; color:#94a3b8;">
+            If you did not request this code, you can safely ignore this email.
+          </p>
+        </div>
+      </div>
+    </div>
+  `;
+
+  try {
+    return await sendViaBrevo({ to, subject, html, text });
+  } catch (err) {
+    console.error(`[emailService.sendOtpEmail] Brevo delivery failed for ${to}:`, err.message);
+    throw err;
+  }
+}
+
 module.exports = {
   isConfigured,
   getActiveProvider,
   sendEmail,
+  sendOtpEmail,
   sendPasswordResetOtpEmail
 };

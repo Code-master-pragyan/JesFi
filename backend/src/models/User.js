@@ -48,7 +48,23 @@ const userSchema = new mongoose.Schema({
   phone: { 
     type: String, 
     default: '', 
-    trim: true 
+    trim: true,
+    set: (val) => {
+      if (typeof val !== 'string') return '';
+      const digits = val.replace(/\D/g, '');
+      if (!digits) return '';
+      if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2);
+      return digits.length >= 10 ? digits.slice(-10) : digits;
+    }
+  },
+  isVerified: {
+    type: Boolean,
+    default: false
+  },
+  authProvider: {
+    type: String,
+    enum: ['whatsapp', 'email', 'password'],
+    default: 'whatsapp'
   },
   passwordHash: { 
     type: String, 
@@ -107,5 +123,13 @@ const userSchema = new mongoose.Schema({
     deliveryUpdates: { type: Boolean, default: true }
   }
 }, { timestamps: true });
+
+userSchema.index(
+  { phone: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { phone: { $type: 'string', $gt: '' } }
+  }
+);
 
 module.exports = mongoose.models.User || mongoose.model('User', userSchema);

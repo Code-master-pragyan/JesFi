@@ -421,13 +421,21 @@ export default function OrderDetailsModal({
               {order.deliveryDistanceKm ? ` (${order.deliveryDistanceKm} km)` : ''}
             </span>
           </div>
+          {(order.coinDiscount > 0 || order.coinsApplied > 0) && (
+            <div className="flex justify-between text-xs text-emerald-700 font-semibold">
+              <span>JesFi Coins Used ({order.coinsApplied || order.coinDiscount} Coins)</span>
+              <span>-₹{Math.round(order.coinDiscount || order.coinsApplied || 0)}</span>
+            </div>
+          )}
           <div className="pt-2 border-t border-gray-200 flex justify-between text-sm font-extrabold text-[#171717]">
-            <span>Total Payable (COD)</span>
+            <span>Total Payable {order.payment?.method === 'UPI' ? '(UPI)' : '(COD)'}</span>
             <span className="text-base text-green-700">₹{Math.round(order.totalAmount || 0)}</span>
           </div>
           <div className="pt-1 flex items-center justify-between text-xs text-gray-500">
             <span>Payment Method:</span>
-            <span className="font-bold text-[#171717]">Cash on Delivery (COD)</span>
+            <span className="font-bold text-[#171717]">
+              {order.payment?.method === 'UPI' ? 'UPI / Online' : 'Cash on Delivery (COD)'}
+            </span>
           </div>
           <div className="flex items-center justify-between text-xs text-gray-500">
             <span>Collection Status:</span>

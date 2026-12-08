@@ -85,7 +85,7 @@ function tokenFor(user) {
     shop: user.shop ? (user.shop._id || user.shop) : null,
     town: user.town ? (user.town._id || user.town) : null
   };
-  const expiresIn = user.role === 'customer' ? '3650d' : '7d';
+  const expiresIn = user.role === 'customer' ? '3650d' : user.role === 'rider' ? '30d' : '7d';
   return jwt.sign(payload, process.env.JWT_SECRET, { expiresIn });
 }
 
@@ -544,7 +544,7 @@ router.post('/otp/verify', otpVerifyLimiter, async (req, res) => {
  */
 router.get('/me', auth, (req, res) => {
   const payload = sanitizeUser(req.user);
-  if (req.user.role === 'customer') {
+  if (req.user.role === 'customer' || req.user.role === 'rider') {
     payload.token = tokenFor(req.user);
   }
   res.json(payload);

@@ -770,6 +770,7 @@ export default function ShopShops() {
           <ShopLocationPickerMap
             lat={formData.lat}
             lng={formData.lng}
+            entityLabel="Shop"
             fallbackCenter={
               Array.isArray(townData?.location?.coordinates) && townData.location.coordinates.length === 2
                 ? { lat: townData.location.coordinates[1], lng: townData.location.coordinates[0] }

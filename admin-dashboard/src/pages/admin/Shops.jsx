@@ -870,6 +870,7 @@ export default function AdminShops() {
           <ShopLocationPickerMap
             lat={formData.lat}
             lng={formData.lng}
+            entityLabel="Shop"
             onChange={({ lat: nextLat, lng: nextLng }) => {
               setFormData((prev) => ({
                 ...prev,
@@ -1074,6 +1075,7 @@ export default function AdminShops() {
           <ShopLocationPickerMap
             lat={formData.lat}
             lng={formData.lng}
+            entityLabel="Shop"
             onChange={({ lat: nextLat, lng: nextLng }) => {
               setFormData((prev) => ({
                 ...prev,

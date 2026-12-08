@@ -38,6 +38,7 @@ import {
   deleteLocationManager
 } from '../../api/admin';
 import { geocodeAddress } from '../../api/geocoding';
+import ShopLocationPickerMap from '../../components/shops/ShopLocationPickerMap';
 
 export default function AdminTowns() {
   const [towns, setTowns] = useState([]);
@@ -864,6 +865,20 @@ export default function AdminTowns() {
             </p>
           </div>
 
+          <ShopLocationPickerMap
+            lat={formData.lat}
+            lng={formData.lng}
+            entityLabel="Town"
+            onChange={({ lat: nextLat, lng: nextLng }) => {
+              setFormData((prev) => ({
+                ...prev,
+                lat: String(nextLat),
+                lng: String(nextLng),
+              }));
+              setGeocodedData({ lat: nextLat, lng: nextLng });
+            }}
+          />
+
           {/* Optional Manual GPS Fine-Tuning */}
           <div className="flex items-center justify-between pt-0.5">
             <button
@@ -1167,6 +1182,20 @@ export default function AdminTowns() {
           )}
 
           {/* Optional Manual GPS Fine-Tuning in Edit Modal */}
+          <ShopLocationPickerMap
+            lat={formData.lat}
+            lng={formData.lng}
+            entityLabel="Town"
+            onChange={({ lat: nextLat, lng: nextLng }) => {
+              setFormData((prev) => ({
+                ...prev,
+                lat: String(nextLat),
+                lng: String(nextLng),
+              }));
+              setGeocodedData({ lat: nextLat, lng: nextLng });
+            }}
+          />
+
           <div className="flex items-center justify-between pt-0.5">
             <button
               type="button"

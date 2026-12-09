@@ -1950,10 +1950,18 @@ router.post('/:orderId/razorpay-order', auth, allow('customer'), async (req, res
     });
   } catch (err) {
     const statusCode = err?.statusCode || 500;
+    const detail = err?.error?.description || err?.message || String(err);
+    console.error('[POST /api/orders/:orderId/razorpay-order] Error:', {
+      orderId: req.params.orderId,
+      statusCode,
+      code: err?.code,
+      detail
+    });
     return res.status(statusCode).json({
       success: false,
       code: err?.code || 'RAZORPAY_ORDER_ERROR',
-      message: err?.message || 'Failed to initiate Razorpay checkout order.'
+      message: err?.message || 'Failed to initiate Razorpay checkout order.',
+      ...(process.env.NODE_ENV !== 'production' ? { detail } : {})
     });
   }
 });

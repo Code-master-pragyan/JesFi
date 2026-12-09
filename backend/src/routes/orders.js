@@ -1950,7 +1950,7 @@ router.post('/:orderId/razorpay-order', auth, allow('customer'), async (req, res
     });
   } catch (err) {
     const statusCode = err?.statusCode || 500;
-    const detail = err?.error?.description || err?.message || String(err);
+    const detail = err?.detail || err?.error?.description || err?.message || String(err);
     console.error('[POST /api/orders/:orderId/razorpay-order] Error:', {
       orderId: req.params.orderId,
       statusCode,

@@ -16,12 +16,13 @@ const LOCK_TTL_MS = 30 * 1000;
 const QR_DEFAULT_EXPIRY_SECONDS = 600; // 10 minutes
 
 class OrderPaymentError extends Error {
-  constructor(message, { statusCode = 400, code = 'ORDER_PAYMENT_ERROR', data = null } = {}) {
+  constructor(message, { statusCode = 400, code = 'ORDER_PAYMENT_ERROR', data = null, detail = null } = {}) {
     super(message);
     this.name = 'OrderPaymentError';
     this.statusCode = statusCode;
     this.code = code;
     this.data = data;
+    this.detail = detail;
   }
 }
 
@@ -272,10 +273,12 @@ async function createCheckoutRazorpayOrder({ orderId, customerId }, deps = {}) {
 
     return { isExisting: false, data: formatCheckoutOrderResponse(updatedOrder, keyId) };
   } catch (persistErr) {
+    console.error('[CHECKOUT_ORDER_PERSIST_FAILED] Root error:', persistErr);
     await releaseLock();
     throw new OrderPaymentError('Failed to initialize Razorpay checkout order.', {
       statusCode: 500,
-      code: 'CHECKOUT_ORDER_PERSIST_FAILED'
+      code: 'CHECKOUT_ORDER_PERSIST_FAILED',
+      detail: persistErr?.message || String(persistErr)
     });
   }
 }

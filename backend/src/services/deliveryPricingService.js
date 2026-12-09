@@ -30,6 +30,7 @@ let tokenExpiresAt = 0;
 
 // In-memory route distance cache (15-minute TTL to unify shop browsing, cart, and checkout distances)
 const routeCache = new Map();
+const inFlightRoutes = new Map();
 const ROUTE_CACHE_TTL_MS = 15 * 60 * 1000;
 const MAX_ROUTE_CACHE_ENTRIES = 2000;
 
@@ -348,28 +349,42 @@ async function getRoadDistanceKm(origin, destination) {
     routeCache.delete(cacheKey);
   }
 
-  // Query Mappls for the shortest road route
-  const mapplsResult = await queryMapplsRoute(originCoords, destCoords);
-  const distanceKm = Math.round((mapplsResult.distanceMeters / 1000) * 100) / 100;
-  const durationMinutes = Math.max(1, Math.round(mapplsResult.durationSeconds / 60));
-
-  const result = {
-    distanceKm: Math.max(0.1, distanceKm),
-    durationMinutes,
-    provider: 'mappls_shortest_route',
-    isConfigured: true,
-    geometry: mapplsResult.geometry,
-    steps: mapplsResult.steps
-  };
-
-  // Manage cache capacity & store
-  if (routeCache.size >= MAX_ROUTE_CACHE_ENTRIES) {
-    const firstKey = routeCache.keys().next().value;
-    if (firstKey) routeCache.delete(firstKey);
+  // Coalesce concurrent in-flight requests for the same uncached route key
+  if (inFlightRoutes.has(cacheKey)) {
+    return inFlightRoutes.get(cacheKey);
   }
-  routeCache.set(cacheKey, { data: result, timestamp: now });
 
-  return result;
+  const routePromise = (async () => {
+    // Query Mappls for the shortest road route
+    const mapplsResult = await queryMapplsRoute(originCoords, destCoords);
+    const distanceKm = Math.round((mapplsResult.distanceMeters / 1000) * 100) / 100;
+    const durationMinutes = Math.max(1, Math.round(mapplsResult.durationSeconds / 60));
+
+    const result = {
+      distanceKm: Math.max(0.1, distanceKm),
+      durationMinutes,
+      provider: 'mappls_shortest_route',
+      isConfigured: true,
+      geometry: mapplsResult.geometry,
+      steps: mapplsResult.steps
+    };
+
+    // Manage cache capacity & store
+    if (routeCache.size >= MAX_ROUTE_CACHE_ENTRIES) {
+      const firstKey = routeCache.keys().next().value;
+      if (firstKey) routeCache.delete(firstKey);
+    }
+    routeCache.set(cacheKey, { data: result, timestamp: Date.now() });
+
+    return result;
+  })();
+
+  inFlightRoutes.set(cacheKey, routePromise);
+  try {
+    return await routePromise;
+  } finally {
+    inFlightRoutes.delete(cacheKey);
+  }
 }
 
 /**

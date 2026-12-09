@@ -106,7 +106,7 @@ export const OrderDetailsScreen: React.FC<OrderDetailsScreenProps> = ({
     );
   };
 
-  const shortId = String(order?.id || orderId || '').slice(-8).toUpperCase();
+  const shortId = String(order?.id || orderId || '').slice(-6).toUpperCase();
 
   return (
     <SafeAreaView style={[styles.root, style]}>
@@ -156,14 +156,10 @@ export const OrderDetailsScreen: React.FC<OrderDetailsScreenProps> = ({
           <View style={styles.topCard}>
             <View style={styles.topCardHeader}>
               <View style={styles.storeTextGroup}>
-                <Text style={styles.storePretext}>
-                  {order.shops && order.shops.length > 1
-                    ? `${order.shops.length} Fulfilling Stores (Same Town)`
-                    : 'Fulfilling Store'}
-                </Text>
+                <Text style={styles.storePretext}>Fulfilling Store</Text>
                 <Text style={styles.storeName}>
-                  {order.shops && order.shops.length > 1
-                    ? order.shops.map((s: any) => s.name || s).join(', ')
+                  {order.shops && order.shops.length > 0
+                    ? order.shops.map((s: any) => s.name || s).filter(Boolean).join(', ')
                     : (order.shop?.name || 'Local Store')}
                 </Text>
                 {Boolean(order.shop?.address) && (!order.shops || order.shops.length <= 1) && (
@@ -182,9 +178,11 @@ export const OrderDetailsScreen: React.FC<OrderDetailsScreenProps> = ({
                 <Text style={styles.metaValue}>{formatOrderDateTime(order.createdAt)}</Text>
               </View>
 
-              <View style={{ alignItems: 'flex-end' }}>
+              <View style={{ alignItems: 'flex-end', flexShrink: 1 }}>
                 <Text style={styles.metaLabel}>Order Number</Text>
-                <Text style={styles.metaValue}>#{order.id}</Text>
+                <Text style={styles.metaValue} numberOfLines={1} adjustsFontSizeToFit>
+                  #{shortId}
+                </Text>
               </View>
             </View>
 
@@ -264,6 +262,8 @@ export const OrderDetailsScreen: React.FC<OrderDetailsScreenProps> = ({
           <OrderPriceSummary
             subtotal={order.subtotal}
             deliveryFee={order.deliveryFee}
+            totalBeforeCoins={order.totalBeforeCoins}
+            coinDiscount={order.coinDiscount || order.coinsApplied || 0}
             totalAmount={order.totalAmount}
             paymentMethod={order.payment?.method || 'COD'}
             paymentStatus={order.payment?.status || 'pending'}
@@ -377,13 +377,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     borderRadius: 16,
     padding: 16,
-    borderWidth: 1.5,
-    borderColor: '#E5E7EB',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 2,
-    elevation: 1,
     marginBottom: 16
   },
   topCardHeader: {
@@ -438,8 +431,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'flex-start',
     backgroundColor: '#FEE2E2',
-    borderWidth: 1,
-    borderColor: '#FECACA',
     borderRadius: 8,
     padding: 8,
     marginTop: 10
@@ -458,11 +449,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     marginBottom: 16,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.08,
-    shadowRadius: 4,
-    elevation: 2,
   },
   trackOrderContent: {
     flexDirection: 'row',
@@ -495,13 +481,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     borderRadius: 16,
     padding: 16,
-    borderWidth: 1.5,
-    borderColor: '#E5E7EB',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 2,
-    elevation: 1,
     marginBottom: 16
   },
   cardHeader: {
@@ -537,8 +516,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#ECFDF5',
-    borderWidth: 1,
-    borderColor: '#A7F3D0',
     borderRadius: 10,
     padding: 10,
     marginTop: 12
@@ -566,8 +543,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingVertical: 14,
     borderRadius: 14,
-    borderWidth: 1.5,
-    borderColor: '#FCA5A5',
     backgroundColor: '#FEF2F2',
     marginTop: 8
   },

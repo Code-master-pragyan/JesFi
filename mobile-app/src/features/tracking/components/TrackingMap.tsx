@@ -3,7 +3,7 @@ import { View, Text, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { OrderStatus } from '../../../services/orderService';
 import { formatDistanceKm } from '../../../services/trackingSocketService';
-import { MapplsInAppMap, ShopMapWaypoint } from '../../../components/MapplsInAppMap';
+import { GoogleInAppMap, ShopMapWaypoint } from '../../../components/GoogleInAppMap';
 
 export interface TrackingMapProps {
   orderStatus: OrderStatus;
@@ -73,8 +73,8 @@ export const TrackingMap: React.FC<TrackingMapProps> = ({
   const hasValidShopCoords = isValidCoordinatePair(shopLat, shopLng);
   const hasValidDestCoords = isValidCoordinatePair(destLat, destLng);
 
-  // Show interactive Mappls road map whenever order has valid coordinates and is not cancelled
-  const canShowMap = !isCancelled && (hasValidDestCoords || hasValidShopCoords || hasValidRiderCoords);
+  // Show live Google Map ONLY when rider has picked up all items and is out_for_delivery
+  const canShowMap = isOutForDelivery && (hasValidDestCoords || hasValidShopCoords || hasValidRiderCoords);
 
   return (
     <View style={styles.container}>
@@ -82,7 +82,7 @@ export const TrackingMap: React.FC<TrackingMapProps> = ({
       <View style={styles.headerRow}>
         <View style={styles.headerTitleWrap}>
           <Ionicons name="map-outline" size={15} color="#171717" style={{ marginRight: 6 }} />
-          <Text style={styles.sectionHeader}>Live Mappls Route & Tracking</Text>
+          <Text style={styles.sectionHeader}>Live Route & Tracking</Text>
         </View>
         <View style={styles.inAppOnlyPill}>
           <Ionicons name="shield-checkmark-outline" size={11} color="#065F46" style={{ marginRight: 3 }} />
@@ -92,7 +92,7 @@ export const TrackingMap: React.FC<TrackingMapProps> = ({
 
       {/* Embedded Mappls In-App Map or Fallback Information Card */}
       {canShowMap ? (
-        <MapplsInAppMap
+        <GoogleInAppMap
           riderLocation={isOutForDelivery && hasValidRiderCoords ? riderLocation : null}
           deliveryLocation={hasValidDestCoords ? { lat: destLat!, lng: destLng! } : undefined}
           shopLocation={hasValidShopCoords ? { lat: shopLat!, lng: shopLng! } : undefined}
@@ -117,7 +117,7 @@ export const TrackingMap: React.FC<TrackingMapProps> = ({
           </View>
           <Text style={styles.preAssignmentTitle}>Live Map Tracking</Text>
           <Text style={styles.preAssignmentSubtitle}>
-            Live map tracking will be available when a delivery partner accepts and picks up your order.
+            Live map tracking will appear once your delivery partner picks up all items and is out for delivery.
           </Text>
           <View style={styles.preAssignmentStatusPill}>
             <View style={styles.preAssignmentDot} />

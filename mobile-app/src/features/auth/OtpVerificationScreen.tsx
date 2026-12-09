@@ -21,21 +21,26 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BRAND_COLORS } from '../../design-system/theme/colors';
 import { Icon } from '../../design-system/components/Navigation/Icon';
-import { authService, CustomerUser, TEST_CREDENTIALS } from './authService';
+import { authService, CustomerUser } from './authService';
 
 const OFFICIAL_LOGO = require('../../../assets/branding/new-logo.png');
 
 export interface OtpVerificationScreenProps {
+  authType?: 'phone' | 'email';
+  identifier?: string;
   phoneNumber: string;
   onBack: () => void;
   onVerificationSuccess: (user: CustomerUser, token: string) => void;
 }
 
 export const OtpVerificationScreen: React.FC<OtpVerificationScreenProps> = ({
+  authType = 'phone',
+  identifier,
   phoneNumber,
   onBack,
   onVerificationSuccess
 }) => {
+  const resolvedIdentifier = identifier || phoneNumber;
   const insets = useSafeAreaInsets();
   const [otp, setOtp] = useState<string[]>(['', '', '', '', '', '']);
   const [activeIdx, setActiveIdx] = useState<number>(0);
@@ -128,14 +133,6 @@ export const OtpVerificationScreen: React.FC<OtpVerificationScreenProps> = ({
     }
   };
 
-  // Quick fill test OTP helper
-  const handleFillDemoOtp = () => {
-    const digits = TEST_CREDENTIALS.otp.split('');
-    setOtp(digits);
-    if (errorMessage) setErrorMessage('');
-    inputRefs.current[5]?.focus();
-  };
-
   // Resend OTP action
   const handleResend = async () => {
     if (!canResend) return;
@@ -143,11 +140,19 @@ export const OtpVerificationScreen: React.FC<OtpVerificationScreenProps> = ({
     setCountdown(30);
     setErrorMessage('');
     try {
-      const res = await authService.requestOtp(phoneNumber);
+      const res = await authService.requestOtp({
+        type: authType,
+        identifier: resolvedIdentifier,
+        phone: phoneNumber,
+        channel: authType === 'email' ? 'email' : 'whatsapp'
+      });
       if (res.success) {
         Alert.alert(
           'Code Resent',
-          res.message || `A new verification code has been sent to +91 ${phoneNumber}.`
+          res.message ||
+            (authType === 'email'
+              ? `A new verification code has been sent to ${resolvedIdentifier}.`
+              : `A new verification code has been sent to +91 ${phoneNumber}.`)
         );
       } else {
         setErrorMessage(res.error || 'Failed to resend code.');
@@ -169,7 +174,12 @@ export const OtpVerificationScreen: React.FC<OtpVerificationScreenProps> = ({
     setErrorMessage('');
 
     try {
-      const result = await authService.verifyOtp(phoneNumber, fullOtp);
+      const result = await authService.verifyOtp({
+        type: authType,
+        identifier: resolvedIdentifier,
+        phone: phoneNumber,
+        code: fullOtp
+      });
       if (result.success && result.user && result.token) {
         setIsSuccess(true);
         // Small delay for success animation
@@ -247,25 +257,32 @@ export const OtpVerificationScreen: React.FC<OtpVerificationScreenProps> = ({
               />
             </View>
 
-            <Text style={styles.heading}>Verify Phone Number</Text>
+            <Text style={styles.heading}>
+              {authType === 'email' ? 'Verify Email Address' : 'Verify Phone Number'}
+            </Text>
             <Text style={styles.instruction}>
-              We sent a 6-digit verification code to
+              {authType === 'email'
+                ? 'Enter the 6-digit code sent to'
+                : 'Enter the 6-digit code sent on WhatsApp to'}
             </Text>
 
-            {/* Destination Phone & Edit Action */}
+            {/* Destination Identifier & Edit Action */}
             <View style={styles.phoneBadgeRow}>
-              <Text style={styles.phoneBadgeText}>+91 {phoneNumber}</Text>
+              <Text style={styles.phoneBadgeText}>
+                {authType === 'email' ? resolvedIdentifier : `+91 ${phoneNumber}`}
+              </Text>
               <TouchableOpacity onPress={onBack} style={styles.editPhoneBtn} activeOpacity={0.7}>
                 <Text style={styles.editPhoneText}>Edit</Text>
               </TouchableOpacity>
             </View>
 
-            {/* Test Helper Pill */}
-            <TouchableOpacity onPress={handleFillDemoOtp} style={styles.demoPill} activeOpacity={0.8}>
-              <Text style={styles.demoPillText}>
-                💡 Test Code: <Text style={styles.demoPillBold}>{TEST_CREDENTIALS.otp}</Text> (Tap to fill)
-              </Text>
-            </TouchableOpacity>
+            {authType === 'email' && phoneNumber.length === 10 && (
+              <View style={styles.demoPill}>
+                <Text style={styles.demoPillText}>
+                  Delivery Phone: <Text style={styles.demoPillBold}>+91 {phoneNumber}</Text>
+                </Text>
+              </View>
+            )}
 
             {/* 6-Digit Segmented OTP Input */}
             <View style={styles.otpInputRow}>

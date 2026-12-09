@@ -11,6 +11,8 @@ import { Icon } from '../../../design-system/components/Navigation/Icon';
 export interface OrderPriceSummaryProps {
   subtotal: number;
   deliveryFee: number;
+  totalBeforeCoins?: number;
+  coinDiscount?: number;
   totalAmount: number;
   paymentMethod?: string;
   paymentStatus?: string;
@@ -19,18 +21,25 @@ export interface OrderPriceSummaryProps {
 
 /**
  * Stage 3.3.4 — Order Price & Payment Summary
- * Presents official snapshot of item subtotal, standard delivery fee, total amount,
- * and transparent Cash on Delivery payment status.
+ * Presents official snapshot of item subtotal, delivery fee, JesFi coin discount,
+ * final payable total, and payment status.
  */
 export const OrderPriceSummary: React.FC<OrderPriceSummaryProps> = ({
   subtotal,
   deliveryFee,
+  totalBeforeCoins,
+  coinDiscount = 0,
   totalAmount,
   paymentMethod = 'COD',
   paymentStatus = 'pending',
   style
 }) => {
   const isPaid = paymentStatus === 'paid' || paymentStatus === 'collected';
+  const appliedDiscount = Math.max(0, Math.round(Number(coinDiscount) || 0));
+  const finalTotal =
+    appliedDiscount > 0 && typeof totalBeforeCoins === 'number'
+      ? Math.max(0, Math.round(totalBeforeCoins - appliedDiscount))
+      : Math.round(Number(totalAmount) || 0);
 
   return (
     <View style={[styles.container, style]}>
@@ -55,13 +64,25 @@ export const OrderPriceSummary: React.FC<OrderPriceSummaryProps> = ({
           <Text style={styles.value}>₹{Math.round(deliveryFee)}</Text>
         </View>
 
+        {/* JesFi Coins Discount */}
+        {appliedDiscount > 0 && (
+          <View style={styles.row}>
+            <Text style={[styles.label, { color: '#059669', fontWeight: '700' }]}>
+              JesFi Coins Used ({appliedDiscount} Coins)
+            </Text>
+            <Text style={[styles.value, { color: '#059669', fontWeight: '800' }]}>
+              -₹{appliedDiscount}
+            </Text>
+          </View>
+        )}
+
         {/* Divider */}
         <View style={styles.divider} />
 
         {/* Total Amount */}
         <View style={[styles.row, styles.totalRow]}>
           <Text style={styles.totalLabel}>Total Amount</Text>
-          <Text style={styles.totalValue}>₹{Math.round(totalAmount)}</Text>
+          <Text style={styles.totalValue}>₹{finalTotal}</Text>
         </View>
 
         {/* Divider */}
@@ -104,14 +125,7 @@ const styles = StyleSheet.create({
   card: {
     backgroundColor: '#FFFFFF',
     borderRadius: 14,
-    padding: 16,
-    borderWidth: 1.5,
-    borderColor: '#E5E7EB',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 2,
-    elevation: 1
+    padding: 16
   },
   row: {
     flexDirection: 'row',

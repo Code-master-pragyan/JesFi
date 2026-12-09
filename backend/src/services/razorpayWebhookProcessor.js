@@ -4,6 +4,7 @@ const User = require('../models/User');
 const PaymentAttempt = require('../models/PaymentAttempt');
 const WebhookEvent = require('../models/WebhookEvent');
 const orderEvents = require('./orderEvents');
+const { runWithTransactionRetry } = require('../utils/transactionRetry');
 
 function isTransactionUnsupportedError(err) {
   const msg = String(err?.message || '');
@@ -188,14 +189,15 @@ async function processRazorpayWebhook(
   const qrCodeId = qrEntity?.id || undefined;
   const paymentId = paymentEntity?.id || undefined;
 
-  let session = null;
-  let orderToEmitPayment = null;
-  let orderToEmitCreated = null;
-  let resultPayload = null;
+  return runWithTransactionRetry(async () => {
+    let session = null;
+    let orderToEmitPayment = null;
+    let orderToEmitCreated = null;
+    let resultPayload = null;
 
-  try {
-    session = await startSessionFn();
-    session.startTransaction();
+    try {
+      session = await startSessionFn();
+      session.startTransaction();
 
     // 1. Atomic Idempotency Gate via unique razorpayEventId index
     let webhookDoc;
@@ -538,6 +540,7 @@ async function processRazorpayWebhook(
       await session.endSession().catch(() => {});
     }
   }
+  });
 }
 
 module.exports = {

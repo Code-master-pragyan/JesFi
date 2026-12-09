@@ -51,7 +51,7 @@ import { authStorageService } from './src/services/authStorageService';
 import { useFonts } from 'expo-font';
 import { CUSTOM_FONT_MAP } from './src/design-system/theme/fonts';
 import { DevDiagnosticsBanner } from './src/components/DevDiagnosticsBanner';
-import { API_URL } from './src/services/api';
+import { API_URL, networkConfig } from './src/services/api';
 
 // Prevent the native splash screen from auto-hiding until initial preparation is ready
 ExpoSplashScreen.preventAutoHideAsync().catch(() => {});
@@ -63,7 +63,7 @@ function MainApp() {
     const [fontsLoaded, fontError] = useFonts(CUSTOM_FONT_MAP);
     const [token, setToken] = useState(''), [me, setMe] = useState(null), [mode, setMode] = useState('login');
     const [authView, setAuthView] = useState('welcome'); // 'welcome' | 'otp' | 'legacy'
-    const [pendingPhone, setPendingPhone] = useState('');
+    const [pendingAuth, setPendingAuth] = useState({ authType: 'phone', identifier: '', phone: '' });
     const [showDesignSystem, setShowDesignSystem] = useState(false);
     const [email, setEmail] = useState(''), [password, setPassword] = useState(''), [name, setName] = useState(''), [phone, setPhone] = useState('');
     const [products, setProducts] = useState([]), [cart, setCart] = useState([]), [orders, setOrders] = useState([]), [riders, setRiders] = useState([]);
@@ -92,7 +92,7 @@ function MainApp() {
     const [unreadNotificationCount, setUnreadNotificationCount] = useState(0);
     const [socket, setSocket] = useState(null);
     const headers = () => ({ 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) });
-    async function api(path, opts = {}) { const apiPath = path.startsWith('/api/') ? path : '/api' + path; const r = await fetch(API + apiPath, { ...opts, headers: { ...headers(), ...(opts.headers || {}) } }); const d = await r.json().catch(() => ({})); if (!r.ok) throw Error(d.message || 'Request failed'); return d }
+    async function api(path, opts = {}) { const apiPath = path.startsWith('/api/') ? path : '/api' + path; const r = await fetch(networkConfig.getServerRootUrl() + apiPath, { ...opts, headers: { ...headers(), ...(opts.headers || {}) } }); const d = await r.json().catch(() => ({})); if (!r.ok) throw Error(d.message || 'Request failed'); return d }
     function notice(t) { Alert.alert('JesFi', t) }
     useEffect(() => { loadProducts(); loadCategories() }, []);
 
@@ -170,14 +170,16 @@ function MainApp() {
             // Authoritatively validate token with backend /api/auth/me
             const validated = await authService.validateSession(saved.token);
             if (isMounted && validated.success && validated.user) {
+              const activeToken = validated.token || saved.token;
+              setToken(activeToken);
+              setMe(validated.user);
+              authStorageService.saveAuth(activeToken, validated.user).catch(() => {});
+            } else if (isMounted && validated.isNetworkError) {
+              // Keep customer signed in on temporary network outage
               setToken(saved.token);
               setMe(saved.user);
-            } else if (isMounted && validated.isNetworkError) {
-              // Server temporarily unreachable: keep token in storage, but don't treat user as authenticated
-              setToken('');
-              setMe(null);
-            } else if (isMounted) {
-              // Invalid, expired, or non-customer token: clean up storage
+            } else if (isMounted && (validated.status === 401 || validated.status === 403)) {
+              // Explicitly rejected or deactivated: clean up storage
               await authStorageService.clearAuth().catch(() => {});
               setToken('');
               setMe(null);
@@ -344,9 +346,9 @@ function MainApp() {
 
     useEffect(() => {
       if (!token) return;
-      const socketUrl = API.replace(/\/api\/?$/, '');
+      const socketUrl = networkConfig.getSocketUrl();
       const s = io(socketUrl, {
-        transports: ['websocket', 'polling'],
+        transports: ['polling', 'websocket'],
         auth: { token },
         extraHeaders: { Authorization: 'Bearer ' + token },
         reconnection: true,
@@ -805,8 +807,13 @@ function MainApp() {
       if (authView === 'welcome') {
         return (
           <WelcomeScreen
-            onContinueToOtp={(p) => {
-              setPendingPhone(p);
+            initialAuth={pendingAuth}
+            onContinueToOtp={(authParams) => {
+              if (typeof authParams === 'string') {
+                setPendingAuth({ authType: 'phone', identifier: authParams, phone: authParams });
+              } else {
+                setPendingAuth(authParams);
+              }
               setAuthView('otp');
             }}
             onSkipLogin={() => {
@@ -821,7 +828,9 @@ function MainApp() {
       if (authView === 'otp') {
         return (
           <OtpVerificationScreen
-            phoneNumber={pendingPhone}
+            authType={pendingAuth.authType}
+            identifier={pendingAuth.identifier}
+            phoneNumber={pendingAuth.phone}
             onBack={() => setAuthView('welcome')}
             onVerificationSuccess={(u, t) => {
               setToken(t);
@@ -1235,6 +1244,9 @@ function MainApp() {
           onBack={() => setTab('checkout')}
           onOrderPlaced={(createdOrder) => {
             setLastConfirmedOrder(createdOrder);
+            if (typeof createdOrder?.updatedCoinBalance === 'number') {
+              setMe(prev => (prev ? { ...prev, coins: createdOrder.updatedCoinBalance } : prev));
+            }
             setCart([]);
             setCartShop(null);
             cartStorageService.clearCartState().catch(() => {});

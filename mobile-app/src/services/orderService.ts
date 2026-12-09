@@ -53,6 +53,10 @@ export interface CustomerOrderData {
   items: OrderItemSnapshot[];
   subtotal: number;
   deliveryFee: number;
+  totalBeforeCoins?: number;
+  coinsApplied?: number;
+  coinDiscount?: number;
+  coinsEarned?: number;
   totalAmount: number;
   status: OrderStatus;
   statusHistory?: { status: string; at: string; actor?: string }[];

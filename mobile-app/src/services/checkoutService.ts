@@ -30,6 +30,36 @@ export interface CreateOrderPayload {
   instructions?: string;
   applyCoins?: boolean;
   coinsToRedeem?: number;
+  paymentMethod?: 'UPI' | 'COD';
+}
+
+export interface RazorpayOrderInitData {
+  orderId: string;
+  orderNumber: string;
+  razorpayOrderId: string;
+  amountPaise: number;
+  currency: string;
+  keyId: string;
+}
+
+export interface RazorpayVerificationPayload {
+  razorpay_order_id: string;
+  razorpay_payment_id: string;
+  razorpay_signature: string;
+}
+
+export interface OrderPaymentStatusData {
+  orderId: string;
+  orderNumber?: string;
+  status: string;
+  payment?: {
+    method?: string;
+    status?: string;
+    amountPaise?: number;
+    razorpayOrderId?: string;
+    razorpayPaymentId?: string;
+    paidAt?: string;
+  };
 }
 
 export interface CreatedOrderData {
@@ -91,6 +121,90 @@ export interface ServiceabilityCheckResult {
   reason?: string;
 }
 
+export interface RazorpayFormattedError {
+  isCancelled: boolean;
+  message: string;
+}
+
+/**
+ * Formats Razorpay SDK or checkout errors into clean, human-readable messages,
+ * stripping raw JSON payloads and "undefined" strings.
+ */
+export function formatRazorpayCheckoutError(err: any): RazorpayFormattedError {
+  const defaultCancelMsg = 'Payment was cancelled. You can retry UPI payment or switch to Cash on Delivery.';
+  const defaultErrorMsg = 'Unable to complete UPI payment right now. Please try again or use Cash on Delivery.';
+
+  if (!err) {
+    return { isCancelled: false, message: defaultErrorMsg };
+  }
+
+  let parsedPayload: any = err;
+  if (typeof err === 'string') {
+    const trimmed = err.trim();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        parsedPayload = JSON.parse(trimmed);
+      } catch {
+        parsedPayload = { message: trimmed };
+      }
+    } else {
+      parsedPayload = { message: trimmed };
+    }
+  } else if (typeof err?.description === 'string' && err.description.trim().startsWith('{')) {
+    try {
+      const inner = JSON.parse(err.description);
+      parsedPayload = { ...err, ...inner };
+    } catch {
+      // keep original err
+    }
+  }
+
+  const code = parsedPayload?.code ?? parsedPayload?.error?.code;
+  const source = parsedPayload?.source ?? parsedPayload?.error?.source;
+  const reason = parsedPayload?.reason ?? parsedPayload?.error?.reason;
+  const rawDesc =
+    parsedPayload?.error?.description ??
+    parsedPayload?.description ??
+    parsedPayload?.message ??
+    '';
+  const descStr = typeof rawDesc === 'string' ? rawDesc.trim() : '';
+  const descLower = descStr.toLowerCase();
+
+  const isCancelled =
+    code === 0 ||
+    code === '0' ||
+    code === 'PAYMENT_CANCELLED' ||
+    source === 'customer' ||
+    reason === 'payment_cancelled' ||
+    descLower === 'undefined' ||
+    descLower.includes('cancel');
+
+  if (isCancelled) {
+    return { isCancelled: true, message: defaultCancelMsg };
+  }
+
+  if (
+    !descStr ||
+    descLower === 'undefined' ||
+    descLower === 'null' ||
+    descStr.startsWith('{') ||
+    descStr.startsWith('[')
+  ) {
+    return { isCancelled: false, message: defaultErrorMsg };
+  }
+
+  return { isCancelled: false, message: descStr };
+}
+
+/**
+ * Generates a unique idempotency key per checkout submission attempt.
+ */
+export function generateIdempotencyKey(): string {
+  const randA = Math.random().toString(36).slice(2, 10);
+  const randB = Math.random().toString(36).slice(2, 8);
+  return `jesfi_${Date.now().toString(36)}_${randA}_${randB}`;
+}
+
 export interface DeliveryFeePreviewResult {
   deliveryFee: number;
   distanceKm: number;
@@ -124,7 +238,11 @@ export const checkoutService = {
   /**
    * Submits a new Cash on Delivery order to backend (/api/orders).
    */
-  async createOrder(payload: CreateOrderPayload, token: string): Promise<{ success: boolean; message: string; data: CreatedOrderData }> {
+  async createOrder(
+    payload: CreateOrderPayload,
+    token: string,
+    idempotencyKey?: string
+  ): Promise<{ success: boolean; message: string; data: CreatedOrderData }> {
     if (!token) {
       throw new Error('Please sign in to place your order.');
     }
@@ -143,10 +261,58 @@ export const checkoutService = {
 
     const response = await request('/orders', {
       method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
       body: JSON.stringify(payload)
     }, token);
 
     return response;
+  },
+
+  /**
+   * Creates or idempotently fetches a Razorpay Order for Standard Checkout.
+   */
+  async createRazorpayOrder(
+    orderId: string,
+    token: string
+  ): Promise<{ success: boolean; isExisting?: boolean; data: RazorpayOrderInitData }> {
+    if (!token) throw new Error('Authentication required to initiate UPI payment.');
+    if (!orderId) throw new Error('Order ID is required to initiate UPI payment.');
+
+    return request(`/orders/${encodeURIComponent(orderId)}/razorpay-order`, {
+      method: 'POST'
+    }, token);
+  },
+
+  /**
+   * Verifies a Razorpay Standard Checkout payment signature with the backend.
+   */
+  async verifyRazorpayPayment(
+    orderId: string,
+    verificationPayload: RazorpayVerificationPayload,
+    token: string
+  ): Promise<{ success: boolean; alreadyVerified?: boolean; data: CreatedOrderData }> {
+    if (!token) throw new Error('Authentication required to verify payment.');
+    if (!orderId) throw new Error('Order ID is required to verify payment.');
+
+    return request(`/orders/${encodeURIComponent(orderId)}/verify-payment`, {
+      method: 'POST',
+      body: JSON.stringify(verificationPayload)
+    }, token);
+  },
+
+  /**
+   * Fetches and reconciles order payment status from the backend.
+   */
+  async getPaymentStatus(
+    orderId: string,
+    token: string
+  ): Promise<{ success: boolean; data: OrderPaymentStatusData }> {
+    if (!token) throw new Error('Authentication required to check payment status.');
+    if (!orderId) throw new Error('Order ID is required to check payment status.');
+
+    return request(`/orders/${encodeURIComponent(orderId)}/payment-status`, {
+      method: 'GET'
+    }, token);
   },
 
   /**
@@ -273,7 +439,7 @@ export const checkoutService = {
         return {
           deliveryFee: isOutOfZone ? 0 : Math.round(response.data.deliveryFee),
           distanceKm: response.data.distanceKm,
-          ratePerKm: response.data.ratePerKm || 8,
+          ratePerKm: typeof response.data.ratePerKm === 'number' ? response.data.ratePerKm : 0, // TODO: Restore fallback to 8 after payment testing
           isAvailable: !isOutOfZone,
           isOutOfZone
         };
@@ -283,7 +449,7 @@ export const checkoutService = {
         return {
           deliveryFee: 0,
           distanceKm: err?.data?.distanceKm || 0,
-          ratePerKm: 8,
+          ratePerKm: 0, // TODO: Restore to 8 after payment testing
           isAvailable: false,
           isOutOfZone: true,
           message: err?.data?.message || 'Selected delivery address is outside our 20 km bike delivery zone.'
@@ -291,6 +457,6 @@ export const checkoutService = {
       }
       console.warn('[CheckoutService] Failed to preview delivery fee from backend:', err?.message);
     }
-    return { deliveryFee: 0, distanceKm: 0, ratePerKm: 8, isAvailable: true, isOutOfZone: false };
+    return { deliveryFee: 0, distanceKm: 0, ratePerKm: 0, isAvailable: true, isOutOfZone: false }; // TODO: Restore ratePerKm to 8 after payment testing
   }
 };

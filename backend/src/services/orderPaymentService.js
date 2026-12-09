@@ -11,6 +11,7 @@ const {
   isTransactionUnsupportedError
 } = require('./razorpayWebhookProcessor');
 const { expireSingleAwaitingPaymentOrder } = require('./checkoutExpiryService');
+const { runWithTransactionRetry } = require('../utils/transactionRetry');
 
 const LOCK_TTL_MS = 30 * 1000;
 const QR_DEFAULT_EXPIRY_SECONDS = 600; // 10 minutes
@@ -405,75 +406,77 @@ async function verifyCheckoutPayment(
     );
   }
 
-  // 3. Commit atomically inside MongoDB transaction
-  let session = null;
-  let updatedOrder = null;
-  let newlyConfirmed = false;
+  // 3. Commit atomically inside MongoDB transaction (with WriteConflict retry)
+  return runWithTransactionRetry(async () => {
+    let session = null;
+    let updatedOrder = null;
+    let newlyConfirmed = false;
 
-  try {
-    session = await startSessionFn();
-    session.startTransaction();
+    try {
+      session = await startSessionFn();
+      session.startTransaction();
 
-    const txOrder = await OrderModel.findById(orderId).session(session);
-    const txAttempt = await PaymentAttemptModel.findOne({ razorpayOrderId: storedRzpOrderId }).session(session);
+      const txOrder = await OrderModel.findById(orderId).session(session);
+      const txAttempt = await PaymentAttemptModel.findOne({ razorpayOrderId: storedRzpOrderId }).session(session);
 
-    if (!txOrder || !txAttempt) {
-      throw new OrderPaymentError('Order or payment attempt record missing.', {
-        statusCode: 404,
-        code: 'PAYMENT_ATTEMPT_NOT_FOUND'
-      });
-    }
+      if (!txOrder || !txAttempt) {
+        throw new OrderPaymentError('Order or payment attempt record missing.', {
+          statusCode: 404,
+          code: 'PAYMENT_ATTEMPT_NOT_FOUND'
+        });
+      }
 
-    const res = await confirmVerifiedCheckoutPayment(
-      {
-        order: txOrder,
-        attempt: txAttempt,
-        paymentEntity,
-        signatureVerified: true,
-        session
-      },
-      { UserModel }
-    );
-
-    if (res.outcome !== 'payment_verified_paid' && res.outcome !== 'already_paid') {
-      await session.commitTransaction();
-      throw new OrderPaymentError(txAttempt.reconciliationNotes || 'Payment verification rejected.', {
-        statusCode: 400,
-        code: res.outcome.toUpperCase()
-      });
-    }
-
-    updatedOrder = txOrder;
-    newlyConfirmed = res.newlyConfirmed;
-    await session.commitTransaction();
-
-    if (newlyConfirmed && typeof emitCreatedFn === 'function') {
-      emitCreatedFn(updatedOrder);
-    }
-    if (!res.duplicate && typeof emitPaymentFn === 'function') {
-      emitPaymentFn(updatedOrder);
-    }
-
-    return {
-      alreadyVerified: Boolean(res.duplicate),
-      data: formatPaymentStatusResponse(updatedOrder, txAttempt)
-    };
-  } catch (err) {
-    if (session && session.inTransaction()) {
-      await session.abortTransaction().catch(() => { });
-    }
-    if (isTransactionUnsupportedError(err)) {
-      throw new OrderPaymentError(
-        'MongoDB replica set transactions are required for atomic payment verification.',
-        { statusCode: 503, code: 'MONGODB_TRANSACTIONS_REQUIRED' }
+      const res = await confirmVerifiedCheckoutPayment(
+        {
+          order: txOrder,
+          attempt: txAttempt,
+          paymentEntity,
+          signatureVerified: true,
+          session
+        },
+        { UserModel }
       );
+
+      if (res.outcome !== 'payment_verified_paid' && res.outcome !== 'already_paid') {
+        await session.commitTransaction();
+        throw new OrderPaymentError(txAttempt.reconciliationNotes || 'Payment verification rejected.', {
+          statusCode: 400,
+          code: res.outcome.toUpperCase()
+        });
+      }
+
+      updatedOrder = txOrder;
+      newlyConfirmed = res.newlyConfirmed;
+      await session.commitTransaction();
+
+      if (newlyConfirmed && typeof emitCreatedFn === 'function') {
+        emitCreatedFn(updatedOrder);
+      }
+      if (!res.duplicate && typeof emitPaymentFn === 'function') {
+        emitPaymentFn(updatedOrder);
+      }
+
+      return {
+        alreadyVerified: Boolean(res.duplicate),
+        data: formatPaymentStatusResponse(updatedOrder, txAttempt)
+      };
+    } catch (err) {
+      if (session && session.inTransaction()) {
+        await session.abortTransaction().catch(() => { });
+      }
+      if (isTransactionUnsupportedError(err)) {
+        throw new OrderPaymentError(
+          'MongoDB replica set transactions are required for atomic payment verification.',
+          { statusCode: 503, code: 'MONGODB_TRANSACTIONS_REQUIRED' }
+        );
+      }
+      throw err;
+    } finally {
+      if (session) {
+        await session.endSession().catch(() => { });
+      }
     }
-    throw err;
-  } finally {
-    if (session) {
-      await session.endSession().catch(() => { });
-    }
-  }
+  });
 }
 
 /**

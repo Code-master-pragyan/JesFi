@@ -9,6 +9,7 @@ import {
   TextInput,
   ActivityIndicator,
   Alert,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -72,6 +73,22 @@ export const MyAddressesScreen: React.FC<MyAddressesScreenProps> = ({
   useEffect(() => {
     loadAddresses();
   }, [loadAddresses]);
+
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const showSub = Keyboard.addListener('keyboardDidShow', (e) => {
+      setKeyboardHeight(e?.endCoordinates?.height || 0);
+    });
+    const hideSub = Keyboard.addListener('keyboardDidHide', () => {
+      setKeyboardHeight(0);
+    });
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
 
   const handleRefresh = () => {
     setRefreshing(true);
@@ -446,7 +463,12 @@ export const MyAddressesScreen: React.FC<MyAddressesScreenProps> = ({
       >
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={styles.modalOverlay}
+          style={[
+            styles.modalOverlay,
+            Platform.OS === 'android' && keyboardHeight > 0
+              ? { paddingBottom: keyboardHeight }
+              : null,
+          ]}
         >
           <View
             style={[
@@ -478,7 +500,7 @@ export const MyAddressesScreen: React.FC<MyAddressesScreenProps> = ({
               </TouchableOpacity>
             </View>
 
-            <ScrollView showsVerticalScrollIndicator={false}>
+            <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
               {formError && (
                 <View style={styles.modalErrorBox}>
                   <Ionicons name="warning-outline" size={16} color="#DC2626" />
@@ -631,22 +653,23 @@ export const MyAddressesScreen: React.FC<MyAddressesScreenProps> = ({
                 </Text>
               </TouchableOpacity>
 
-              {/* Save Button */}
-              <TouchableOpacity
-                style={[styles.saveBtn, saving && { opacity: 0.7 }]}
-                onPress={handleSaveAddress}
-                disabled={saving}
-                activeOpacity={0.8}
-              >
-                {saving ? (
-                  <ActivityIndicator color="#171717" />
-                ) : (
-                  <Text style={styles.saveBtnText}>
-                    {editingAddress ? 'Update Address' : 'Save Address'}
-                  </Text>
-                )}
-              </TouchableOpacity>
             </ScrollView>
+
+            {/* Save Button pinned above keyboard */}
+            <TouchableOpacity
+              style={[styles.saveBtn, saving && { opacity: 0.7 }]}
+              onPress={handleSaveAddress}
+              disabled={saving}
+              activeOpacity={0.8}
+            >
+              {saving ? (
+                <ActivityIndicator color="#171717" />
+              ) : (
+                <Text style={styles.saveBtnText}>
+                  {editingAddress ? 'Update Address' : 'Save Address'}
+                </Text>
+              )}
+            </TouchableOpacity>
           </View>
         </KeyboardAvoidingView>
       </Modal>

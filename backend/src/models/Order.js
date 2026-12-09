@@ -663,6 +663,13 @@ const orderSchema = new mongoose.Schema({
   shopSettlements: {
     type: [shopSettlementSchema],
     default: () => []
+  },
+
+  // Optional client-supplied Idempotency-Key for safe double-tap / retry deduplication
+  idempotencyKey: {
+    type: String,
+    trim: true,
+    default: undefined
   }
 }, { timestamps: true });
 
@@ -686,5 +693,12 @@ orderSchema.index(
   { unique: true, partialFilterExpression: { 'payment.razorpay.paymentId': { $type: 'string' } } }
 );
 orderSchema.index({ 'shopSettlements.shop': 1, 'shopSettlements.status': 1 });
+orderSchema.index(
+  { customer: 1, idempotencyKey: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { idempotencyKey: { $type: 'string', $gt: '' } }
+  }
+);
 
 module.exports = mongoose.models.Order || mongoose.model('Order', orderSchema);

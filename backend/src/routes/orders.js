@@ -14,6 +14,7 @@ const { getGoogleTrackingRoute } = require('../services/googleRoutesService');
 const orderPaymentService = require('../services/orderPaymentService');
 const { CHECKOUT_EXPIRY_MS, reverseOrderCoinsOnCancel } = require('../services/checkoutExpiryService');
 const { isTransactionUnsupportedError } = require('../services/razorpayWebhookProcessor');
+const { runWithTransactionRetry } = require('../utils/transactionRetry');
 const { isValidCoordinate, calculateDistanceKm } = require('../utils/geo');
 
 /**
@@ -253,6 +254,28 @@ router.post('/', auth, allow('customer'), async (req, res) => {
         success: false,
         message: "Invalid paymentMethod. Allowed values are 'COD' or 'UPI'."
       });
+    }
+
+    // 0. Idempotency-Key deduplication guard (prevents double-tap / retry duplicate orders)
+    const rawIdempotencyKey = req.get('Idempotency-Key') || req.body?.idempotencyKey;
+    const idempotencyKey =
+      typeof rawIdempotencyKey === 'string' && rawIdempotencyKey.trim()
+        ? rawIdempotencyKey.trim().slice(0, 128)
+        : undefined;
+
+    if (idempotencyKey) {
+      const existingOrder = await Order.findOne({ customer: req.user._id, idempotencyKey })
+        .populate('shop', 'name category address phone location')
+        .populate('shops', 'name category address phone location')
+        .populate('town', 'name district');
+      if (existingOrder) {
+        return res.status(200).json({
+          success: true,
+          idempotentReplay: true,
+          message: 'Order already created.',
+          data: sanitizeOrderForCustomer(existingOrder)
+        });
+      }
     }
 
     // 1. Validate items array
@@ -529,102 +552,135 @@ router.post('/', auth, allow('customer'), async (req, res) => {
     let coinsApplied = 0;
 
     if (normalizedPaymentMethod === 'UPI') {
-      const session = await mongoose.startSession();
       try {
-        session.startTransaction();
-
-        if (candidateCoins > 0) {
-          const deductedUser = await User.findOneAndUpdate(
-            { _id: req.user._id, coins: { $gte: candidateCoins } },
-            { $inc: { coins: -candidateCoins } },
-            { session, new: true }
-          );
-          if (!deductedUser) {
-            const coinErr = new Error('Insufficient JesFi Coins balance. Please refresh and try again.');
-            coinErr.statusCode = 400;
-            throw coinErr;
+        const txResult = await runWithTransactionRetry(async () => {
+          if (idempotencyKey) {
+            const existingOrder = await Order.findOne({ customer: req.user._id, idempotencyKey })
+              .populate('shop', 'name category address phone location')
+              .populate('shops', 'name category address phone location')
+              .populate('town', 'name district');
+            if (existingOrder) {
+              return { existingOrder };
+            }
           }
-          coinsApplied = candidateCoins;
+
+          const session = await mongoose.startSession();
+          let localCoinsApplied = 0;
+          try {
+            session.startTransaction();
+
+            if (candidateCoins > 0) {
+              const deductedUser = await User.findOneAndUpdate(
+                { _id: req.user._id, coins: { $gte: candidateCoins } },
+                { $inc: { coins: -candidateCoins } },
+                { session, new: true }
+              );
+              if (!deductedUser) {
+                const coinErr = new Error('Insufficient JesFi Coins balance. Please refresh and try again.');
+                coinErr.statusCode = 400;
+                throw coinErr;
+              }
+              localCoinsApplied = candidateCoins;
+            }
+
+            for (const line of orderLines) {
+              const reservedProduct = await Product.findOneAndUpdate(
+                { _id: line.product, isAvailable: true, stock: { $gte: line.quantity } },
+                { $inc: { stock: -line.quantity } },
+                { session, new: true }
+              );
+              if (!reservedProduct) {
+                const stockErr = new Error(`Insufficient stock for product '${line.name}'.`);
+                stockErr.statusCode = 400;
+                stockErr.code = 'INSUFFICIENT_STOCK';
+                throw stockErr;
+              }
+            }
+
+            const coinDiscount = localCoinsApplied;
+            const totalAmount = Math.max(0, totalBeforeCoins - coinDiscount);
+
+            const orderData = {
+              customer: req.user._id,
+              customerName: finalCustomerName,
+              phone: finalPhone,
+              address: finalAddress,
+              deliveryLocation: finalLocation,
+              instructions: (instructions || '').trim(),
+              shop: primaryShop._id,
+              shops: uniqueShopIds,
+              town: commonTown._id,
+              items: orderLines,
+              subtotal,
+              deliveryDistanceKm,
+              deliveryRatePerKm: feeResult.ratePerKm,
+              deliveryDistanceSource: feeResult.provider,
+              deliveryFee,
+              totalBeforeCoins,
+              coinsApplied: localCoinsApplied,
+              coinDiscount,
+              coinsEarned,
+              coinsCredited: false,
+              coinsReversed: false,
+              totalAmount,
+              status: initialOrderStatus,
+              paymentExpiresAt,
+              statusHistory: [{
+                status: initialOrderStatus,
+                at: new Date(),
+                actor: req.user._id
+              }],
+              financials: {
+                totalRetailValue: subtotal,
+                totalWholesaleValue,
+                totalProductMargin,
+                platformCommissionRate: 0,
+                platformCommissionAmount: totalProductMargin,
+                shopPayoutAmount: totalWholesaleValue,
+                riderPayoutAmount: 0,
+                riderPayoutStatus: 'pending_policy',
+                platformNetProfit: totalProductMargin
+              },
+              inventory: {
+                reserved: true,
+                reservedAt: new Date(),
+                restored: false,
+                requiresReconciliation: false
+              },
+              payment: {
+                method: 'UPI',
+                status: 'pending',
+                depositStatus: 'not_applicable'
+              },
+              ...(idempotencyKey ? { idempotencyKey } : {})
+            };
+
+            const createdArr = await Order.create([orderData], { session });
+            const createdOrder = Array.isArray(createdArr) ? createdArr[0] : createdArr;
+            await session.commitTransaction();
+            return { createdOrder, coinsApplied: localCoinsApplied };
+          } catch (txErr) {
+            if (session.inTransaction()) {
+              await session.abortTransaction().catch(() => {});
+            }
+            throw txErr;
+          } finally {
+            await session.endSession().catch(() => {});
+          }
+        }, 8);
+
+        if (txResult.existingOrder) {
+          return res.status(200).json({
+            success: true,
+            idempotentReplay: true,
+            message: 'Order already created.',
+            data: sanitizeOrderForCustomer(txResult.existingOrder)
+          });
         }
 
-        for (const line of orderLines) {
-          const reservedProduct = await Product.findOneAndUpdate(
-            { _id: line.product, isAvailable: true, stock: { $gte: line.quantity } },
-            { $inc: { stock: -line.quantity } },
-            { session, new: true }
-          );
-          if (!reservedProduct) {
-            const stockErr = new Error(`Insufficient stock for product '${line.name}'.`);
-            stockErr.statusCode = 400;
-            stockErr.code = 'INSUFFICIENT_STOCK';
-            throw stockErr;
-          }
-        }
-
-        const coinDiscount = coinsApplied;
-        const totalAmount = Math.max(0, totalBeforeCoins - coinDiscount);
-
-        const orderData = {
-          customer: req.user._id,
-          customerName: finalCustomerName,
-          phone: finalPhone,
-          address: finalAddress,
-          deliveryLocation: finalLocation,
-          instructions: (instructions || '').trim(),
-          shop: primaryShop._id,
-          shops: uniqueShopIds,
-          town: commonTown._id,
-          items: orderLines,
-          subtotal,
-          deliveryDistanceKm,
-          deliveryRatePerKm: feeResult.ratePerKm,
-          deliveryDistanceSource: feeResult.provider,
-          deliveryFee,
-          totalBeforeCoins,
-          coinsApplied,
-          coinDiscount,
-          coinsEarned,
-          coinsCredited: false,
-          coinsReversed: false,
-          totalAmount,
-          status: initialOrderStatus,
-          paymentExpiresAt,
-          statusHistory: [{
-            status: initialOrderStatus,
-            at: new Date(),
-            actor: req.user._id
-          }],
-          financials: {
-            totalRetailValue: subtotal,
-            totalWholesaleValue,
-            totalProductMargin,
-            platformCommissionRate: 0,
-            platformCommissionAmount: totalProductMargin,
-            shopPayoutAmount: totalWholesaleValue,
-            riderPayoutAmount: 0,
-            riderPayoutStatus: 'pending_policy',
-            platformNetProfit: totalProductMargin
-          },
-          inventory: {
-            reserved: true,
-            reservedAt: new Date(),
-            restored: false,
-            requiresReconciliation: false
-          },
-          payment: {
-            method: 'UPI',
-            status: 'pending',
-            depositStatus: 'not_applicable'
-          }
-        };
-
-        const createdArr = await Order.create([orderData], { session });
-        newOrder = Array.isArray(createdArr) ? createdArr[0] : createdArr;
-        await session.commitTransaction();
+        newOrder = txResult.createdOrder;
+        coinsApplied = txResult.coinsApplied;
       } catch (upiTxErr) {
-        if (session.inTransaction()) {
-          await session.abortTransaction().catch(() => {});
-        }
         if (isTransactionUnsupportedError(upiTxErr)) {
           return res.status(503).json({
             success: false,
@@ -640,8 +696,6 @@ router.post('/', auth, allow('customer'), async (req, res) => {
           });
         }
         throw upiTxErr;
-      } finally {
-        await session.endSession().catch(() => {});
       }
     } else {
       if (candidateCoins > 0) {
@@ -713,7 +767,8 @@ router.post('/', auth, allow('customer'), async (req, res) => {
           method: 'COD',
           status: 'pending',
           depositStatus: 'not_collected'
-        }
+        },
+        ...(idempotencyKey ? { idempotencyKey } : {})
       };
 
       try {
@@ -760,6 +815,28 @@ router.post('/', auth, allow('customer'), async (req, res) => {
       data: payload
     });
   } catch (err) {
+    if (err?.code === 11000) {
+      const rawIdempotencyKey = req.get('Idempotency-Key') || req.body?.idempotencyKey;
+      const idempotencyKey =
+        typeof rawIdempotencyKey === 'string' && rawIdempotencyKey.trim()
+          ? rawIdempotencyKey.trim().slice(0, 128)
+          : undefined;
+      if (idempotencyKey) {
+        const winningOrder = await Order.findOne({ customer: req.user._id, idempotencyKey })
+          .populate('shop', 'name category address phone location')
+          .populate('shops', 'name category address phone location')
+          .populate('town', 'name district')
+          .catch(() => null);
+        if (winningOrder) {
+          return res.status(200).json({
+            success: true,
+            idempotentReplay: true,
+            message: 'Order already created.',
+            data: sanitizeOrderForCustomer(winningOrder)
+          });
+        }
+      }
+    }
     res.status(500).json({
       success: false,
       message: err.message || 'Failed to create order.'

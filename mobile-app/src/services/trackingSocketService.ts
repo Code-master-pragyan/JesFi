@@ -111,7 +111,7 @@ class TrackingSocketService {
       extraHeaders: {
         Authorization: `Bearer ${token}`
       },
-      transports: ['websocket', 'polling'],
+      transports: ['polling', 'websocket'],
       reconnection: true,
       reconnectionAttempts: 10,
       reconnectionDelay: 1500,

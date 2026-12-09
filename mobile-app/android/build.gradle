@@ -2,7 +2,6 @@
 
 buildscript {
   repositories {
-    maven { url 'https://maven.mappls.com/repository/mappls/' }
     google()
     mavenCentral()
   }
@@ -15,22 +14,9 @@ buildscript {
 
 allprojects {
   repositories {
-    maven { url 'https://maven.mappls.com/repository/mappls/' }
     google()
     mavenCentral()
     maven { url 'https://www.jitpack.io' }
-  }
-}
-
-subprojects {
-  afterEvaluate { p ->
-    if (p.hasProperty('android') && p.android.hasProperty('externalNativeBuild')) {
-      try {
-        if (p.android.externalNativeBuild.cmake) {
-          p.android.externalNativeBuild.cmake.buildStagingDirectory = file("C:/tmp/cxx/${p.name}")
-        }
-      } catch (Exception ignored) {}
-    }
   }
 }
 

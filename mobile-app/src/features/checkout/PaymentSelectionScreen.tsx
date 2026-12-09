@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  NativeModules,
   Platform,
   SafeAreaView,
   ScrollView,
@@ -13,10 +14,11 @@ import {
   ViewStyle
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import RazorpayCheckout from 'react-native-razorpay';
 import { BRAND_COLORS } from '../../design-system/theme/colors';
 import { Icon } from '../../design-system/components/Navigation/Icon';
 import { CartItem, CartShopContext } from '../../services/cartStorageService';
-import { checkoutService, CreatedOrderData } from '../../services/checkoutService';
+import { checkoutService, CreatedOrderData, formatRazorpayCheckoutError, generateIdempotencyKey } from '../../services/checkoutService';
 
 export interface PaymentSelectionScreenProps {
   shop: CartShopContext | null;
@@ -37,8 +39,8 @@ export interface PaymentSelectionScreenProps {
  * Stage 3.3.3B — Dedicated Payment Method Selection Screen
  *
  * Provides a dedicated screen for selecting payment method:
- * - Cash on Delivery (COD) [Active & Default]: Direct simple button to place order.
- * - UPI / Online Payment via Razorpay [Marked for later development].
+ * - Cash on Delivery (COD): Direct button to place order.
+ * - UPI / Online Payment (GPay, PhonePe, Paytm, BHIM): Live Razorpay Standard Checkout flow.
  */
 export const PaymentSelectionScreen: React.FC<PaymentSelectionScreenProps> = ({
   shop,
@@ -57,17 +59,132 @@ export const PaymentSelectionScreen: React.FC<PaymentSelectionScreenProps> = ({
   const insets = useSafeAreaInsets();
   const [selectedMethod, setSelectedMethod] = useState<'cod' | 'razorpay'>('cod');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [pendingUpiOrder, setPendingUpiOrder] = useState<CreatedOrderData | null>(null);
+  const [upiNotice, setUpiNotice] = useState<string | null>(null);
+  const idempotencyKeyRef = useRef<string>(generateIdempotencyKey());
 
-  const handleSelectRazorpay = () => {
-    Alert.alert(
-      'Online Payment (Razorpay)',
-      'UPI and online payments via Razorpay are currently in integration for later development. Please use Cash on Delivery for this order.',
-      [{ text: 'OK' }]
-    );
+  useEffect(() => {
+    idempotencyKeyRef.current = generateIdempotencyKey();
+  }, [shop?.id, items]);
+
+  const launchRazorpayForOrder = async (order: CreatedOrderData) => {
+    const orderId = order.id || (order as any)._id;
+    try {
+      const rzpInit = await checkoutService.createRazorpayOrder(orderId, userToken);
+      if (!rzpInit?.success || !rzpInit?.data) {
+        throw new Error('Could not initialize UPI payment session.');
+      }
+
+      if (!RazorpayCheckout || typeof RazorpayCheckout.open !== 'function') {
+        throw new Error('RazorpayCheckout module is unavailable. Please rebuild the native app.');
+      }
+
+      const hasNativeRazorpay = Boolean(
+        NativeModules?.RNRazorpayCheckout ||
+        (global as any)?.TurboModuleRegistry?.get?.('RNRazorpayCheckout')
+      );
+      if (!hasNativeRazorpay) {
+        throw new Error(
+          'Razorpay native module (RNRazorpayCheckout) is not linked in this APK. Please rebuild the Android/iOS app.'
+        );
+      }
+
+      const rzpData = rzpInit.data;
+      const rzpResult = await RazorpayCheckout.open({
+        description: 'JesFi Grocery Order',
+        currency: rzpData.currency || 'INR',
+        key: rzpData.keyId,
+        amount: rzpData.amountPaise,
+        order_id: rzpData.razorpayOrderId,
+        name: 'JesFi',
+        prefill: {
+          contact: userPhone,
+          name: userName
+        },
+        theme: {
+          color: BRAND_COLORS.yellow
+        }
+      });
+
+      if (rzpResult && rzpResult.razorpay_payment_id) {
+        const verifyRes = await checkoutService.verifyRazorpayPayment(
+          orderId,
+          {
+            razorpay_order_id: rzpResult.razorpay_order_id || rzpData.razorpayOrderId,
+            razorpay_payment_id: rzpResult.razorpay_payment_id,
+            razorpay_signature: rzpResult.razorpay_signature
+          },
+          userToken
+        );
+
+        if (verifyRes && verifyRes.success) {
+          setPendingUpiOrder(null);
+          setUpiNotice(null);
+          const verifiedData: any = verifyRes.data || {};
+          const confirmedOrder: CreatedOrderData = {
+            ...order,
+            status: verifiedData.status || 'confirmed',
+            payment: {
+              ...((order as any).payment || {}),
+              ...(verifiedData.payment || {}),
+              method: 'UPI',
+              status: 'paid'
+            }
+          } as CreatedOrderData;
+          onOrderPlaced(confirmedOrder);
+          return;
+        }
+        throw new Error('Payment signature verification did not succeed.');
+      }
+
+      throw new Error('Payment was not completed.');
+    } catch (rzpErr: any) {
+      const formatted = formatRazorpayCheckoutError(rzpErr);
+      if (formatted.isCancelled) {
+        console.info('[PaymentSelectionScreen] UPI checkout cancelled by user');
+      } else {
+        console.warn('[PaymentSelectionScreen] UPI checkout failed:', formatted.message);
+      }
+
+      // Reconcile once with backend in case payment captured right before modal dismissal
+      try {
+        const statusRes = await checkoutService.getPaymentStatus(orderId, userToken);
+        const pStatus = statusRes?.data?.payment?.status;
+        const oStatus = statusRes?.data?.status;
+        const isAlreadyPaid =
+          pStatus === 'paid' ||
+          pStatus === 'collected' ||
+          ['confirmed', 'preparing', 'ready', 'out_for_delivery', 'delivered'].includes(String(oStatus || ''));
+
+        if (statusRes?.success && isAlreadyPaid) {
+          setPendingUpiOrder(null);
+          setUpiNotice(null);
+          const reconciledOrder: CreatedOrderData = {
+            ...order,
+            status: oStatus || 'confirmed',
+            payment: {
+              ...((order as any).payment || {}),
+              ...(statusRes.data?.payment || {}),
+              method: 'UPI',
+              status: pStatus || 'paid'
+            }
+          } as CreatedOrderData;
+          onOrderPlaced(reconciledOrder);
+          return;
+        }
+      } catch (reconcileErr) {
+        console.warn('[PaymentSelectionScreen] Payment reconciliation check failed:', reconcileErr);
+      }
+
+      setPendingUpiOrder(order);
+      setUpiNotice(formatted.message);
+      setIsSubmitting(false);
+    }
   };
 
-  const handlePlaceOrder = async () => {
+  const handlePlaceOrder = async (methodOverride?: 'cod' | 'razorpay') => {
     if (isSubmitting) return;
+    const activeMethod = methodOverride || selectedMethod;
 
     if (!userToken) {
       Alert.alert('Sign In Required', 'Please sign in to place your grocery delivery order.');
@@ -90,7 +207,13 @@ export const PaymentSelectionScreen: React.FC<PaymentSelectionScreenProps> = ({
     }
 
     setIsSubmitting(true);
+    setUpiNotice(null);
     try {
+      if (activeMethod === 'razorpay' && pendingUpiOrder) {
+        await launchRazorpayForOrder(pendingUpiOrder);
+        return;
+      }
+
       const payload = {
         shopId: shop?.id || items[0]?.shopId,
         items: items.map(item => ({
@@ -104,18 +227,26 @@ export const PaymentSelectionScreen: React.FC<PaymentSelectionScreenProps> = ({
         deliveryLocation: {
           lat: deliveryCoords.lat,
           lng: deliveryCoords.lng
-        }
+        },
+        paymentMethod: (activeMethod === 'razorpay' ? 'UPI' : 'COD') as 'UPI' | 'COD'
       };
 
-      const result = await checkoutService.createOrder(payload, userToken);
+      const result = await checkoutService.createOrder(payload, userToken, idempotencyKeyRef.current);
       if (result && result.success && result.data) {
-        onOrderPlaced(result.data);
+        if (activeMethod === 'razorpay') {
+          setPendingUpiOrder(result.data);
+          await launchRazorpayForOrder(result.data);
+        } else {
+          setPendingUpiOrder(null);
+          onOrderPlaced(result.data);
+        }
       } else {
         throw new Error(result?.message || 'Order could not be processed.');
       }
     } catch (err: any) {
-      const errMsg = err.message || 'Failed to place order. Please try again.';
-      Alert.alert('Order Placement Notice', errMsg);
+      const formatted = formatRazorpayCheckoutError(err);
+      console.warn('[PaymentSelectionScreen] Order placement notice:', formatted.message);
+      Alert.alert('Order Placement Notice', formatted.message);
       setIsSubmitting(false);
     }
   };
@@ -174,7 +305,11 @@ export const PaymentSelectionScreen: React.FC<PaymentSelectionScreenProps> = ({
         {/* 1. Cash on Delivery (COD) Card */}
         <TouchableOpacity
           style={[styles.paymentCard, selectedMethod === 'cod' && styles.paymentCardSelected]}
-          onPress={() => setSelectedMethod('cod')}
+          onPress={() => {
+            setSelectedMethod('cod');
+            setUpiNotice(null);
+          }}
+          disabled={isSubmitting}
           activeOpacity={0.9}
         >
           <View style={styles.cardTopRow}>
@@ -206,7 +341,7 @@ export const PaymentSelectionScreen: React.FC<PaymentSelectionScreenProps> = ({
           {selectedMethod === 'cod' && (
             <TouchableOpacity
               style={[styles.codPlaceOrderBtn, isSubmitting && styles.codPlaceOrderBtnDisabled]}
-              onPress={handlePlaceOrder}
+              onPress={() => handlePlaceOrder('cod')}
               disabled={isSubmitting}
               activeOpacity={0.85}
               accessibilityRole="button"
@@ -229,33 +364,77 @@ export const PaymentSelectionScreen: React.FC<PaymentSelectionScreenProps> = ({
 
         {/* 2. UPI / Online Payment (Razorpay) Card */}
         <TouchableOpacity
-          style={[styles.paymentCard, styles.paymentCardDisabled]}
-          onPress={handleSelectRazorpay}
-          activeOpacity={0.8}
+          style={[styles.paymentCard, selectedMethod === 'razorpay' && styles.paymentCardSelected]}
+          onPress={() => setSelectedMethod('razorpay')}
+          disabled={isSubmitting}
+          activeOpacity={0.9}
         >
           <View style={styles.cardTopRow}>
             <View style={styles.cardLeft}>
               <View style={[styles.iconBox, { backgroundColor: '#EFF6FF' }]}>
-                <Icon name="card" size={22} color="#2563EB" />
+                <Icon name="phone-portrait-outline" size={22} color="#2563EB" />
               </View>
               <View style={styles.textGroup}>
                 <View style={styles.titleRow}>
-                  <Text style={styles.paymentTitle}>UPI / Online Payment</Text>
-                  <View style={styles.laterPill}>
-                    <Text style={styles.laterPillText}>LATER DEVELOPMENT</Text>
-                  </View>
+                  <Text style={styles.paymentTitle}>UPI / Online Payment (GPay, PhonePe, Paytm, BHIM)</Text>
                 </View>
                 <Text style={styles.paymentSubtitle}>
-                  Instant Google Pay, PhonePe, Cards & Netbanking via Razorpay.
+                  Pay instantly using any UPI app
                 </Text>
               </View>
             </View>
 
-            <View style={styles.chevronBox}>
-              <Icon name="chevron-forward" size={18} color="#9CA3AF" />
+            <View style={[styles.radioCircle, selectedMethod === 'razorpay' && styles.radioCircleActive]}>
+              {selectedMethod === 'razorpay' && (
+                <Icon name="checkmark" size={14} color="#FFFFFF" />
+              )}
             </View>
           </View>
+
+          {selectedMethod === 'razorpay' && (
+            <TouchableOpacity
+              style={[styles.codPlaceOrderBtn, isSubmitting && styles.codPlaceOrderBtnDisabled]}
+              onPress={() => handlePlaceOrder('razorpay')}
+              disabled={isSubmitting}
+              activeOpacity={0.85}
+              accessibilityRole="button"
+              accessibilityLabel="Pay Now via UPI"
+            >
+              {isSubmitting ? (
+                <View style={styles.btnContentRow}>
+                  <ActivityIndicator size="small" color={BRAND_COLORS.charcoal} style={{ marginRight: 8 }} />
+                  <Text style={styles.codPlaceOrderBtnText}>Opening UPI...</Text>
+                </View>
+              ) : (
+                <View style={styles.btnContentRow}>
+                  <Text style={styles.codPlaceOrderBtnText}>
+                    {pendingUpiOrder ? 'Retry UPI Payment' : `Pay ₹${Math.round(totalAmount)} via UPI`}
+                  </Text>
+                  <Icon name="arrow-forward" size={18} color={BRAND_COLORS.charcoal} style={{ marginLeft: 6 }} />
+                </View>
+              )}
+            </TouchableOpacity>
+          )}
         </TouchableOpacity>
+
+        {/* Non-destructive UPI Retry Banner if payment was cancelled or failed */}
+        {Boolean(upiNotice && pendingUpiOrder && selectedMethod === 'razorpay') && (
+          <View style={styles.upiRetryBanner}>
+            <View style={styles.upiRetryTextRow}>
+              <Icon name="alert-circle-outline" size={18} color="#92400E" style={{ marginRight: 8, marginTop: 1 }} />
+              <Text style={styles.upiRetryText}>{upiNotice}</Text>
+            </View>
+            <TouchableOpacity
+              activeOpacity={0.85}
+              disabled={isSubmitting}
+              onPress={() => handlePlaceOrder('razorpay')}
+              style={styles.upiRetryBtn}
+            >
+              <Icon name="refresh-outline" size={15} color={BRAND_COLORS.charcoal} style={{ marginRight: 6 }} />
+              <Text style={styles.upiRetryBtnText}>Retry UPI Payment</Text>
+            </TouchableOpacity>
+          </View>
+        )}
 
         {/* Informative Assurance Note */}
         <View style={styles.infoBanner}>
@@ -540,6 +719,40 @@ const styles = StyleSheet.create({
     lineHeight: 17,
     flex: 1,
     fontWeight: '500'
+  },
+  upiRetryBanner: {
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FCD34D',
+    borderRadius: 14,
+    padding: 14,
+    marginBottom: 14
+  },
+  upiRetryTextRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    marginBottom: 10
+  },
+  upiRetryText: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: '#92400E',
+    lineHeight: 18
+  },
+  upiRetryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: BRAND_COLORS.yellow,
+    borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 14
+  },
+  upiRetryBtnText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: BRAND_COLORS.charcoal
   }
 });
 

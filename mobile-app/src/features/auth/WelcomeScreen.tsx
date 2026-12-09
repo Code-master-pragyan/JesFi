@@ -21,26 +21,41 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BRAND_COLORS } from '../../design-system/theme/colors';
-import { authService, TEST_CREDENTIALS } from './authService';
+import { authService } from './authService';
 import { GroceryCollage } from './components/GroceryCollage';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const OFFICIAL_LOGO = require('../../../assets/branding/new-logo.png');
 
+export interface WelcomeAuthParams {
+  authType: 'phone' | 'email';
+  identifier: string;
+  phone: string;
+}
+
 export interface WelcomeScreenProps {
-  onContinueToOtp: (phoneNumber: string) => void;
+  initialAuth?: Partial<WelcomeAuthParams>;
+  onContinueToOtp: (params: WelcomeAuthParams) => void;
   onSkipLogin: () => void;
   onStaffLogin?: () => void;
 }
 
 export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
+  initialAuth,
   onContinueToOtp,
   onSkipLogin,
   onStaffLogin
 }) => {
   const insets = useSafeAreaInsets();
-  const [phoneNumber, setPhoneNumber] = useState('');
+  const [authMode, setAuthMode] = useState<'phone' | 'email'>(
+    initialAuth?.authType === 'email' ? 'email' : 'phone'
+  );
+  const [phoneNumber, setPhoneNumber] = useState(initialAuth?.phone || '');
+  const [emailAddress, setEmailAddress] = useState(
+    initialAuth?.authType === 'email' ? initialAuth?.identifier || '' : ''
+  );
   const [isFocused, setIsFocused] = useState(false);
+  const [isEmailFocused, setIsEmailFocused] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
@@ -93,28 +108,64 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     if (errorMessage) setErrorMessage('');
   };
 
-  // Quick fill test credentials helper
-  const handleFillDemo = () => {
-    setPhoneNumber(TEST_CREDENTIALS.phone);
+  const handleEmailChange = (text: string) => {
+    setEmailAddress(text);
     if (errorMessage) setErrorMessage('');
   };
 
-  // Submit phone number to proceed to OTP verification via real backend
+  const toggleAuthMode = () => {
+    setAuthMode((prev) => (prev === 'phone' ? 'email' : 'phone'));
+    setErrorMessage('');
+  };
+
+  // Submit WhatsApp phone OR Email + Delivery Phone to proceed to OTP verification
   const handleContinue = async () => {
-    if (phoneNumber.length !== 10) {
-      setErrorMessage('Please enter a valid 10-digit mobile number.');
-      return;
+    if (authMode === 'phone') {
+      if (phoneNumber.length !== 10) {
+        setErrorMessage('Please enter a valid 10-digit mobile number.');
+        return;
+      }
+    } else {
+      const trimmedEmail = emailAddress.trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+        setErrorMessage('Please enter a valid email address.');
+        return;
+      }
+      if (phoneNumber.length !== 10) {
+        setErrorMessage('Please enter a valid 10-digit delivery phone number.');
+        return;
+      }
     }
 
     setIsLoading(true);
     setErrorMessage('');
 
     try {
-      const res = await authService.requestOtp(phoneNumber);
-      if (res.success) {
-        onContinueToOtp(phoneNumber);
+      if (authMode === 'phone') {
+        const res = await authService.requestOtp({
+          type: 'phone',
+          identifier: phoneNumber,
+          phone: phoneNumber,
+          channel: 'whatsapp'
+        });
+        if (res.success) {
+          onContinueToOtp({ authType: 'phone', identifier: phoneNumber, phone: phoneNumber });
+        } else {
+          setErrorMessage(res.error || 'Failed to request code. Please try again.');
+        }
       } else {
-        setErrorMessage(res.error || 'Failed to request code. Please try again.');
+        const trimmedEmail = emailAddress.trim().toLowerCase();
+        const res = await authService.requestOtp({
+          type: 'email',
+          identifier: trimmedEmail,
+          phone: phoneNumber,
+          channel: 'email'
+        });
+        if (res.success) {
+          onContinueToOtp({ authType: 'email', identifier: trimmedEmail, phone: phoneNumber });
+        } else {
+          setErrorMessage(res.error || 'Failed to send email verification code. Please try again.');
+        }
       }
     } catch {
       setErrorMessage('A network error occurred. Please try again.');
@@ -137,7 +188,11 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     );
   };
 
-  const isContinueEnabled = phoneNumber.length === 10 && !isLoading;
+  const isEmailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailAddress.trim().toLowerCase());
+  const isContinueEnabled =
+    authMode === 'phone'
+      ? phoneNumber.length === 10 && !isLoading
+      : isEmailValid && phoneNumber.length === 10 && !isLoading;
 
   return (
     <View style={styles.root}>
@@ -234,25 +289,49 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
               <Text style={styles.tagline}>Your World, Delivered.</Text>
 
               {/* Action Heading: "Log in or Sign up" (Slightly smaller, refined) */}
-              <Text style={styles.heading}>Log in or Sign up</Text>
+              <Text style={styles.heading}>
+                {authMode === 'phone' ? 'Log in or Sign up' : 'Sign in with Email'}
+              </Text>
 
-              {/* Test Credentials Quick Pill */}
-              <TouchableOpacity
-                onPress={handleFillDemo}
-                style={styles.demoPill}
-                activeOpacity={0.8}
-              >
-                <Text style={styles.demoPillText}>
-                  💡 Test Number: <Text style={styles.demoPillBold}>{TEST_CREDENTIALS.phone}</Text> (Tap to fill)
-                </Text>
-              </TouchableOpacity>
+              {authMode === 'email' && (
+                /* Email Address Input (Email Fallback Mode) */
+                <View
+                  style={[
+                    styles.phoneInputContainer,
+                    isEmailFocused && styles.phoneInputFocused,
+                    !!errorMessage && !isEmailValid && styles.phoneInputError
+                  ]}
+                >
+                  <TextInput
+                    value={emailAddress}
+                    onChangeText={handleEmailChange}
+                    placeholder="Enter your email address"
+                    placeholderTextColor="#A0A0A0"
+                    keyboardType="email-address"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    onFocus={() => setIsEmailFocused(true)}
+                    onBlur={() => setIsEmailFocused(false)}
+                    style={styles.textInput}
+                    selectionColor={BRAND_COLORS.charcoal}
+                  />
+                  {emailAddress.length > 0 && (
+                    <TouchableOpacity
+                      onPress={() => setEmailAddress('')}
+                      style={styles.clearButton}
+                    >
+                      <Text style={styles.clearButtonText}>✕</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              )}
 
-              {/* Phone Number Input */}
+              {/* Phone Number Input (Primary WhatsApp or Delivery Phone in Email Mode) */}
               <View
                 style={[
                   styles.phoneInputContainer,
                   isFocused && styles.phoneInputFocused,
-                  !!errorMessage && styles.phoneInputError
+                  !!errorMessage && (authMode === 'phone' || phoneNumber.length !== 10) && styles.phoneInputError
                 ]}
               >
                 {/* Country Code Block with Indian Flag */}
@@ -266,7 +345,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                 <TextInput
                   value={phoneNumber}
                   onChangeText={handlePhoneChange}
-                  placeholder="Enter 10-digit number"
+                  placeholder={authMode === 'phone' ? 'Enter 10-digit number' : 'Delivery phone number'}
                   placeholderTextColor="#A0A0A0"
                   keyboardType="phone-pad"
                   maxLength={10}
@@ -286,6 +365,12 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                   </TouchableOpacity>
                 )}
               </View>
+
+              {authMode === 'email' && (
+                <Text style={styles.helperCaption}>
+                  Required for rider coordination & order delivery updates
+                </Text>
+              )}
 
               {/* Validation Error Message */}
               {!!errorMessage && (
@@ -314,6 +399,19 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                     Continue
                   </Text>
                 )}
+              </TouchableOpacity>
+
+              {/* Secondary Toggle between WhatsApp & Email OTP */}
+              <TouchableOpacity
+                onPress={toggleAuthMode}
+                activeOpacity={0.7}
+                style={styles.modeToggleBtn}
+              >
+                <Text style={styles.modeToggleText}>
+                  {authMode === 'phone'
+                    ? 'Not receiving WhatsApp OTP? Sign in with Email'
+                    : 'Back to WhatsApp Login'}
+                </Text>
               </TouchableOpacity>
             </View>
 
@@ -549,6 +647,26 @@ const styles = StyleSheet.create({
   },
   continueButtonTextDisabled: {
     color: '#A8A8A8'
+  },
+  helperCaption: {
+    fontSize: 11.5,
+    color: '#6B7280',
+    fontWeight: '500',
+    marginTop: -2,
+    marginBottom: 8,
+    paddingHorizontal: 4
+  },
+  modeToggleBtn: {
+    alignSelf: 'center',
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    marginTop: 2
+  },
+  modeToggleText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: BRAND_COLORS.charcoal,
+    textDecorationLine: 'underline'
   },
   legalContainer: {
     paddingHorizontal: 8,

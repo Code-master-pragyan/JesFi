@@ -59,7 +59,10 @@ export const OrderConfirmationScreen: React.FC<OrderConfirmationScreenProps> = (
 }) => {
   const insets = useSafeAreaInsets();
   const [showVideo, setShowVideo] = useState<boolean>(playSuccessVideo);
-  const shortOrderId = String(order.id || '').slice(-8).toUpperCase();
+  const resolvedOrderId = String(order.id || (order as any)._id || (order as any).orderId || '');
+  const shortOrderId = resolvedOrderId.slice(-8).toUpperCase();
+  const isUpiPayment =
+    String((order as any)?.payment?.method || (order as any)?.paymentMethod || '').toUpperCase() === 'UPI';
 
   const hasPlayedAudioRef = useRef<boolean>(false);
   const stopAudioRef = useRef<(() => void) | null>(null);
@@ -209,10 +212,17 @@ export const OrderConfirmationScreen: React.FC<OrderConfirmationScreenProps> = (
 
           {/* Payment Method */}
           <View style={styles.infoRow}>
-            <Icon name="cash-outline" size={17} color={BRAND_COLORS.charcoal} style={styles.infoIcon} />
+            <Icon
+              name={isUpiPayment ? 'phone-portrait-outline' : 'cash-outline'}
+              size={17}
+              color={BRAND_COLORS.charcoal}
+              style={styles.infoIcon}
+            />
             <View style={styles.infoContent}>
               <Text style={styles.infoLabel}>Payment Method</Text>
-              <Text style={styles.infoValue}>Cash on Delivery (COD)</Text>
+              <Text style={styles.infoValue}>
+                {isUpiPayment ? 'UPI / Online Payment' : 'Cash on Delivery (COD)'}
+              </Text>
             </View>
           </View>
 
@@ -255,7 +265,7 @@ export const OrderConfirmationScreen: React.FC<OrderConfirmationScreenProps> = (
         {onTrackOrder ? (
           <TouchableOpacity
             activeOpacity={0.85}
-            onPress={() => handleTrackOrder(order.id)}
+            onPress={() => handleTrackOrder(resolvedOrderId)}
             style={styles.primaryBtn}
             accessibilityRole="button"
             accessibilityLabel="Track Live Order"

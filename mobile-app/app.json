@@ -13,6 +13,7 @@
     },
     "ios": {
       "supportsTablet": true,
+      "bundleIdentifier": "com.jesfi.grocery",
       "splash": {
         "image": "./assets/branding/jesfi-logo.png",
         "resizeMode": "contain",
@@ -38,7 +39,6 @@
       ]
     },
     "plugins": [
-      "./plugins/withMappls",
       [
         "expo-font",
         {

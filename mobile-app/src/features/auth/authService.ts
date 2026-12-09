@@ -15,7 +15,7 @@
 
 import { Platform } from 'react-native';
 import { authStorageService, StoredUser } from '../../services/authStorageService';
-import { API_URL } from '../../services/api';
+import { networkConfig } from '../../services/api';
 
 export interface CustomerUser {
   id: string;
@@ -45,7 +45,6 @@ export interface AuthResult {
   token?: string;
   error?: string;
   message?: string;
-  demoCode?: string;
   isNetworkError?: boolean;
 }
 
@@ -56,18 +55,6 @@ export interface RestoreSessionResult {
   error?: string;
   isNetworkError?: boolean;
 }
-
-/**
- * Standard test credentials for development/testing environments.
- * These match the backend development seed OTP configuration.
- */
-export const TEST_CREDENTIALS = {
-  countryCode: '+91',
-  phone: '9999900000',
-  otp: '123456'
-} as const;
-
-export const DEMO_CREDENTIALS = TEST_CREDENTIALS;
 
 /**
  * Safely decode JWT payload without external library dependencies.
@@ -92,26 +79,95 @@ export function decodeJwtPayload(token: string): any {
   }
 }
 
+export type OtpAuthType = 'phone' | 'email';
+
+export interface RequestOtpParams {
+  type: OtpAuthType;
+  identifier: string;
+  phone?: string;
+  channel?: 'whatsapp' | 'email';
+}
+
+export interface VerifyOtpParams {
+  type: OtpAuthType;
+  identifier: string;
+  code: string;
+  phone?: string;
+}
+
+function normalizePhone10(raw?: string): string {
+  if (!raw || typeof raw !== 'string') return '';
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length === 12 && digits.startsWith('91')) {
+    return digits.slice(2);
+  }
+  return digits.slice(-10);
+}
+
+function isValidIndianPhone(cleaned: string): boolean {
+  return /^[6-9]\d{9}$/.test(cleaned);
+}
+
+function isValidEmail(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim().toLowerCase());
+}
+
 class AuthService {
   /**
    * Request a 6-digit OTP from the backend.
-   * Calls POST /api/auth/otp/request.
-   * Strictly reports errors if network fails or backend rejects; never fabricates success.
+   * Supports both WhatsApp (phone) primary flow and Brevo Email + delivery phone fallback.
    */
-  async requestOtp(phone: string): Promise<AuthResult> {
-    const cleaned = phone.replace(/\D/g, '').slice(-10);
-    if (cleaned.length !== 10) {
-      return {
-        success: false,
-        error: 'Please enter a valid 10-digit Indian mobile number.'
+  async requestOtp(paramsOrPhone: string | RequestOtpParams): Promise<AuthResult> {
+    const params: RequestOtpParams =
+      typeof paramsOrPhone === 'string'
+        ? { type: 'phone', identifier: paramsOrPhone, channel: 'whatsapp' }
+        : paramsOrPhone;
+
+    const authType: OtpAuthType = params.type === 'email' ? 'email' : 'phone';
+    let payloadBody: Record<string, string>;
+
+    if (authType === 'phone') {
+      const cleanedPhone = normalizePhone10(params.identifier);
+      if (!isValidIndianPhone(cleanedPhone)) {
+        return {
+          success: false,
+          error: 'Please enter a valid 10-digit Indian mobile number.'
+        };
+      }
+      payloadBody = {
+        type: 'phone',
+        identifier: cleanedPhone,
+        phone: cleanedPhone,
+        channel: params.channel || 'whatsapp'
+      };
+    } else {
+      const cleanedEmail = (params.identifier || '').trim().toLowerCase();
+      const cleanedPhone = normalizePhone10(params.phone);
+      if (!isValidEmail(cleanedEmail)) {
+        return {
+          success: false,
+          error: 'Please enter a valid email address.'
+        };
+      }
+      if (!isValidIndianPhone(cleanedPhone)) {
+        return {
+          success: false,
+          error: 'Please enter a valid 10-digit delivery phone number.'
+        };
+      }
+      payloadBody = {
+        type: 'email',
+        identifier: cleanedEmail,
+        phone: cleanedPhone,
+        channel: 'email'
       };
     }
 
     try {
-      const res = await fetch(`${API_URL}/api/auth/otp/request`, {
+      const res = await fetch(`${networkConfig.getServerRootUrl()}/api/auth/otp/request`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: cleaned })
+        body: JSON.stringify(payloadBody)
       });
 
       const data = await res.json().catch(() => ({}));
@@ -124,8 +180,7 @@ class AuthService {
 
       return {
         success: true,
-        message: data.message || `Verification code sent to +91 ${cleaned}.`,
-        demoCode: data.demoCode
+        message: data.message || 'Verification code sent.'
       };
     } catch {
       return {
@@ -138,18 +193,57 @@ class AuthService {
 
   /**
    * Verify entered OTP with the authoritative backend.
-   * Calls POST /api/auth/otp/verify.
-   * Validates role boundary: Non-customer roles are strictly rejected.
-   * Strictly reports errors on failure; NEVER falls back to mock token.
+   * Supports both WhatsApp (phone) and Email + delivery phone verification.
    */
-  async verifyOtp(phone: string, otp: string): Promise<AuthResult> {
-    const cleanedPhone = phone.replace(/\D/g, '').slice(-10);
-    const cleanedOtp = otp.trim();
+  async verifyOtp(paramsOrPhone: string | VerifyOtpParams, legacyOtp?: string): Promise<AuthResult> {
+    const params: VerifyOtpParams =
+      typeof paramsOrPhone === 'string'
+        ? { type: 'phone', identifier: paramsOrPhone, code: legacyOtp || '' }
+        : paramsOrPhone;
 
-    if (cleanedPhone.length !== 10) {
-      return {
-        success: false,
-        error: 'Please enter a valid 10-digit Indian mobile number.'
+    const authType: OtpAuthType = params.type === 'email' ? 'email' : 'phone';
+    const cleanedOtp = (params.code || '').trim();
+    let payloadBody: Record<string, string>;
+    let fallbackPhone = '';
+
+    if (authType === 'phone') {
+      const cleanedPhone = normalizePhone10(params.identifier);
+      if (!isValidIndianPhone(cleanedPhone)) {
+        return {
+          success: false,
+          error: 'Please enter a valid 10-digit Indian mobile number.'
+        };
+      }
+      fallbackPhone = cleanedPhone;
+      payloadBody = {
+        type: 'phone',
+        identifier: cleanedPhone,
+        phone: cleanedPhone,
+        code: cleanedOtp,
+        otp: cleanedOtp
+      };
+    } else {
+      const cleanedEmail = (params.identifier || '').trim().toLowerCase();
+      const cleanedPhone = normalizePhone10(params.phone);
+      if (!isValidEmail(cleanedEmail)) {
+        return {
+          success: false,
+          error: 'Please enter a valid email address.'
+        };
+      }
+      if (!isValidIndianPhone(cleanedPhone)) {
+        return {
+          success: false,
+          error: 'Please enter a valid 10-digit delivery phone number.'
+        };
+      }
+      fallbackPhone = cleanedPhone;
+      payloadBody = {
+        type: 'email',
+        identifier: cleanedEmail,
+        phone: cleanedPhone,
+        code: cleanedOtp,
+        otp: cleanedOtp
       };
     }
 
@@ -161,10 +255,10 @@ class AuthService {
     }
 
     try {
-      const response = await fetch(`${API_URL}/api/auth/otp/verify`, {
+      const response = await fetch(`${networkConfig.getServerRootUrl()}/api/auth/otp/verify`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: cleanedPhone, otp: cleanedOtp })
+        body: JSON.stringify(payloadBody)
       });
 
       const data = await response.json().catch(() => ({}));
@@ -195,7 +289,7 @@ class AuthService {
         id: data.user.id || data.user._id,
         _id: data.user._id || data.user.id,
         name: data.user.name || 'JesFi Customer',
-        phone: data.user.phone || `+91 ${cleanedPhone}`,
+        phone: data.user.phone || fallbackPhone,
         email: data.user.email,
         role: 'customer',
         coins: data.user.coins ?? 0,
@@ -208,7 +302,7 @@ class AuthService {
         success: true,
         user: customerUser,
         token: data.token,
-        message: data.message || 'Phone verified successfully.'
+        message: data.message || 'Verified successfully.'
       };
     } catch {
       return {
@@ -223,7 +317,7 @@ class AuthService {
    * Validate a session token by fetching user profile from GET /api/auth/me.
    * Returns authoritative user object or error status.
    */
-  async validateSession(token: string): Promise<{ success: boolean; user?: CustomerUser; error?: string; status?: number; isNetworkError?: boolean }> {
+  async validateSession(token: string): Promise<{ success: boolean; user?: CustomerUser; token?: string; error?: string; status?: number; isNetworkError?: boolean }> {
     if (!token || typeof token !== 'string' || !token.trim()) {
       return { success: false, error: 'Authentication token is missing.' };
     }
@@ -247,7 +341,7 @@ class AuthService {
     }
 
     try {
-      const response = await fetch(`${API_URL}/api/auth/me`, {
+      const response = await fetch(`${networkConfig.getServerRootUrl()}/api/auth/me`, {
         method: 'GET',
         headers: {
           'Content-Type': 'application/json',
@@ -289,6 +383,7 @@ class AuthService {
       return {
         success: true,
         user: customerUser,
+        token: typeof data.token === 'string' && data.token ? data.token : token,
         status: 200
       };
     } catch {
@@ -316,11 +411,12 @@ class AuthService {
 
       const validation = await this.validateSession(token);
       if (validation.success && validation.user) {
-        await authStorageService.saveAuth(token, validation.user as StoredUser);
+        const activeToken = validation.token || token;
+        await authStorageService.saveAuth(activeToken, validation.user as StoredUser);
         return {
           authenticated: true,
           user: validation.user,
-          token
+          token: activeToken
         };
       }
 
@@ -335,8 +431,10 @@ class AuthService {
         };
       }
 
-      // Token rejected by backend (401, 403, expired, or non-customer): clean up storage
-      await authStorageService.clearAuth();
+      // Only clear storage on explicit 401/403 token rejection
+      if (validation.status === 401 || validation.status === 403) {
+        await authStorageService.clearAuth().catch(() => {});
+      }
       return {
         authenticated: false,
         user: null,

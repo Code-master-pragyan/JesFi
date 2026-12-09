@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Alert,
   Platform,
@@ -12,6 +12,7 @@ import {
   ViewStyle
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import RazorpayCheckout from 'react-native-razorpay';
 import { BRAND_COLORS } from '../../design-system/theme/colors';
 import { Icon } from '../../design-system/components/Navigation/Icon';
 import { CartItem, CartShopContext } from '../../services/cartStorageService';
@@ -21,11 +22,14 @@ import {
   AddressItem,
   calculateEarnedCoinsPreview,
   checkoutService,
-  CreatedOrderData
+  CreatedOrderData,
+  formatRazorpayCheckoutError,
+  generateIdempotencyKey
 } from '../../services/checkoutService';
 import { coinService } from '../../services/coinService';
 import { DeliveryAddressSection } from './components/DeliveryAddressSection';
 import { CheckoutCoinsCard } from './components/CheckoutCoinsCard';
+import { CheckoutPaymentMethod, PaymentMethodType } from './components/CheckoutPaymentMethod';
 import { CheckoutOrderSummary } from './components/CheckoutOrderSummary';
 import { PlaceOrderButton } from './components/PlaceOrderButton';
 
@@ -68,6 +72,9 @@ const extractShopCoords = (shopLoc: any): { lat: number; lng: number } | null =>
   return null;
 };
 
+// TODO: Restore to 8 after payment testing
+const TEST_DELIVERY_RATE_PER_KM = 0;
+
 const calculateDynamicDeliveryPricing = (
   customerCoords: { lat: number; lng: number } | null,
   shopLoc: any,
@@ -82,16 +89,16 @@ const calculateDynamicDeliveryPricing = (
         warning: `Delivery unavailable: Selected address is ${knownDistance} km away, outside our 20 km bike delivery zone in Darrang District.`
       };
     }
-    const fee = Math.max(8, Math.round(knownDistance * 8));
+    const fee = TEST_DELIVERY_RATE_PER_KM === 0 ? 0 : Math.max(8, Math.round(knownDistance * TEST_DELIVERY_RATE_PER_KM));
     return { deliveryFee: fee, distanceKm: knownDistance, isOutOfZone: false, warning: null };
   }
 
   if (!customerCoords || !Number.isFinite(customerCoords.lat) || !Number.isFinite(customerCoords.lng)) {
-    return { deliveryFee: 8, distanceKm: 1.0, isOutOfZone: false, warning: null };
+    return { deliveryFee: TEST_DELIVERY_RATE_PER_KM === 0 ? 0 : 8, distanceKm: 1.0, isOutOfZone: false, warning: null };
   }
   const sCoords = extractShopCoords(shopLoc);
   if (!sCoords) {
-    return { deliveryFee: 8, distanceKm: 1.0, isOutOfZone: false, warning: null };
+    return { deliveryFee: TEST_DELIVERY_RATE_PER_KM === 0 ? 0 : 8, distanceKm: 1.0, isOutOfZone: false, warning: null };
   }
   const straightKm = calculateHaversineKm(customerCoords.lat, customerCoords.lng, sCoords.lat, sCoords.lng);
   const roadKm = Math.round(straightKm * 1.25 * 10) / 10;
@@ -103,7 +110,7 @@ const calculateDynamicDeliveryPricing = (
       warning: `Delivery unavailable: Selected address is ${roadKm} km away, outside our 20 km bike delivery zone in Darrang District.`
     };
   }
-  const fee = Math.max(8, Math.round(roadKm * 8));
+  const fee = TEST_DELIVERY_RATE_PER_KM === 0 ? 0 : Math.max(8, Math.round(roadKm * TEST_DELIVERY_RATE_PER_KM));
   return { deliveryFee: fee, distanceKm: roadKm, isOutOfZone: false, warning: null };
 };
 
@@ -130,6 +137,14 @@ export const CheckoutScreen: React.FC<CheckoutScreenProps> = ({
 }) => {
   const insets = useSafeAreaInsets();
   const [currentShop, setCurrentShop] = useState<CartShopContext | null>(shop);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethodType>('UPI');
+  const [pendingUpiOrder, setPendingUpiOrder] = useState<CreatedOrderData | null>(null);
+  const [upiNotice, setUpiNotice] = useState<string | null>(null);
+  const idempotencyKeyRef = useRef<string>(generateIdempotencyKey());
+
+  useEffect(() => {
+    idempotencyKeyRef.current = generateIdempotencyKey();
+  }, [shop?.id, items]);
 
   useEffect(() => {
     setCurrentShop(shop);
@@ -285,12 +300,14 @@ export const CheckoutScreen: React.FC<CheckoutScreenProps> = ({
           } else {
             setIsOutOfZone(false);
             setServiceabilityWarning(null);
-            if (preview.deliveryFee > 0) {
+            if (typeof preview.deliveryFee === 'number' && preview.deliveryFee >= 0) {
               setDeliveryFee(Math.round(preview.deliveryFee));
               setDeliveryDistanceKm(preview.distanceKm);
             } else if (preview.distanceKm > 0) {
               setDeliveryDistanceKm(preview.distanceKm);
-              setDeliveryFee(Math.max(8, Math.round(preview.distanceKm * 8)));
+              setDeliveryFee(
+                TEST_DELIVERY_RATE_PER_KM === 0 ? 0 : Math.max(8, Math.round(preview.distanceKm * TEST_DELIVERY_RATE_PER_KM))
+              );
             }
           }
         }
@@ -428,7 +445,115 @@ export const CheckoutScreen: React.FC<CheckoutScreenProps> = ({
     }
 
     setIsSubmitting(true);
+    setUpiNotice(null);
+
+    const launchRazorpayForOrder = async (order: CreatedOrderData) => {
+      const orderId = order.id || (order as any)._id;
+      try {
+        const rzpInit = await checkoutService.createRazorpayOrder(orderId, userToken);
+        if (!rzpInit?.success || !rzpInit?.data) {
+          throw new Error('Could not initialize UPI payment session.');
+        }
+
+        const rzpData = rzpInit.data;
+        const rzpResult = await RazorpayCheckout.open({
+          description: 'JesFi Grocery Order',
+          currency: rzpData.currency || 'INR',
+          key: rzpData.keyId,
+          amount: rzpData.amountPaise,
+          order_id: rzpData.razorpayOrderId,
+          name: 'JesFi',
+          prefill: {
+            contact: userPhone,
+            name: userName
+          },
+          theme: {
+            color: BRAND_COLORS.yellow
+          }
+        });
+
+        if (rzpResult && rzpResult.razorpay_payment_id) {
+          const verifyRes = await checkoutService.verifyRazorpayPayment(
+            orderId,
+            {
+              razorpay_order_id: rzpResult.razorpay_order_id || rzpData.razorpayOrderId,
+              razorpay_payment_id: rzpResult.razorpay_payment_id,
+              razorpay_signature: rzpResult.razorpay_signature
+            },
+            userToken
+          );
+
+          if (verifyRes && verifyRes.success) {
+            setPendingUpiOrder(null);
+            setUpiNotice(null);
+            const verifiedData: any = verifyRes.data || {};
+            const confirmedOrder: CreatedOrderData = {
+              ...order,
+              status: verifiedData.status || 'confirmed',
+              payment: {
+                ...((order as any).payment || {}),
+                ...(verifiedData.payment || {}),
+                method: 'UPI',
+                status: 'paid'
+              }
+            } as CreatedOrderData;
+            onOrderPlaced(confirmedOrder);
+            return;
+          }
+          throw new Error('Payment signature verification did not succeed.');
+        }
+
+        throw new Error('Payment was not completed.');
+      } catch (rzpErr: any) {
+        // Reconcile once with backend in case payment captured right before modal closed
+        try {
+          const statusRes = await checkoutService.getPaymentStatus(orderId, userToken);
+          const pStatus = statusRes?.data?.payment?.status;
+          const oStatus = statusRes?.data?.status;
+          const isAlreadyPaid =
+            pStatus === 'paid' ||
+            pStatus === 'collected' ||
+            ['confirmed', 'preparing', 'ready', 'out_for_delivery', 'delivered'].includes(String(oStatus || ''));
+
+          if (statusRes?.success && isAlreadyPaid) {
+            setPendingUpiOrder(null);
+            setUpiNotice(null);
+            const reconciledOrder: CreatedOrderData = {
+              ...order,
+              status: oStatus || 'confirmed',
+              payment: {
+                ...((order as any).payment || {}),
+                ...(statusRes.data?.payment || {}),
+                method: 'UPI',
+                status: pStatus || 'paid'
+              }
+            } as CreatedOrderData;
+            onOrderPlaced(reconciledOrder);
+            return;
+          }
+        } catch (reconcileErr) {
+          console.warn('[CheckoutScreen] Payment reconciliation check failed:', reconcileErr);
+        }
+
+        const formatted = formatRazorpayCheckoutError(rzpErr);
+        if (formatted.isCancelled) {
+          console.info('[CheckoutScreen] UPI checkout cancelled by user');
+        } else {
+          console.warn('[CheckoutScreen] UPI checkout failed:', formatted.message);
+        }
+
+        setPendingUpiOrder(order);
+        setUpiNotice(formatted.message);
+        setIsSubmitting(false);
+      }
+    };
+
     try {
+      if (paymentMethod === 'UPI' && pendingUpiOrder) {
+        await launchRazorpayForOrder(pendingUpiOrder);
+        return;
+      }
+
       const payload = {
         shopId: currentShop?.id || items[0]?.shopId,
         items: items.map(item => ({
@@ -444,12 +569,25 @@ export const CheckoutScreen: React.FC<CheckoutScreenProps> = ({
           lng: selectedCoords.lng
         },
         applyCoins: Boolean(applyCoins && coinsApplied > 0),
-        coinsToRedeem: coinsApplied
+        coinsToRedeem: coinsApplied,
+        paymentMethod
       };
 
+      if (paymentMethod === 'UPI') {
+        const result = await checkoutService.createOrder(payload, userToken, idempotencyKeyRef.current);
+        if (result && result.success && result.data) {
+          setPendingUpiOrder(result.data);
+          await launchRazorpayForOrder(result.data);
+        } else {
+          throw new Error(result?.message || 'Order could not be processed.');
+        }
+        return;
+      }
+
       const startTime = Date.now();
-      const result = await checkoutService.createOrder(payload, userToken);
+      const result = await checkoutService.createOrder(payload, userToken, idempotencyKeyRef.current);
       if (result && result.success && result.data) {
+        setPendingUpiOrder(null);
         const elapsed = Date.now() - startTime;
         const remainingAnimTime = Math.max(0, 3500 - elapsed);
         setTimeout(() => {
@@ -463,6 +601,11 @@ export const CheckoutScreen: React.FC<CheckoutScreenProps> = ({
       Alert.alert('Order Placement Notice', errMsg);
       setIsSubmitting(false);
     }
+  };
+
+  const handleRetryUpiPayment = () => {
+    if (!pendingUpiOrder || isSubmitting) return;
+    handlePlaceOrder();
   };
 
   return (
@@ -550,7 +693,38 @@ export const CheckoutScreen: React.FC<CheckoutScreenProps> = ({
           onToggleApply={() => setApplyCoins(prev => !prev)}
         />
 
-        {/* 3. Order Items & Bill Details */}
+        {/* 3. Payment Method Selection (UPI / COD) */}
+        <CheckoutPaymentMethod
+          selectedMethod={paymentMethod}
+          onSelectMethod={(method) => {
+            setPaymentMethod(method);
+            if (method === 'COD') {
+              setUpiNotice(null);
+            }
+          }}
+          disabled={isSubmitting}
+        />
+
+        {/* Non-destructive UPI Retry Banner if payment was cancelled or failed */}
+        {Boolean(upiNotice && pendingUpiOrder && paymentMethod === 'UPI') && (
+          <View style={styles.upiRetryBanner}>
+            <View style={styles.upiRetryTextRow}>
+              <Icon name="alert-circle-outline" size={18} color="#92400E" style={{ marginRight: 8, marginTop: 1 }} />
+              <Text style={styles.upiRetryText}>{upiNotice}</Text>
+            </View>
+            <TouchableOpacity
+              activeOpacity={0.85}
+              disabled={isSubmitting}
+              onPress={handleRetryUpiPayment}
+              style={styles.upiRetryBtn}
+            >
+              <Icon name="refresh-outline" size={15} color={BRAND_COLORS.charcoal} style={{ marginRight: 6 }} />
+              <Text style={styles.upiRetryBtnText}>Retry UPI Payment</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* 4. Order Items & Bill Details */}
         <CheckoutOrderSummary
           shop={currentShop}
           items={items}
@@ -687,6 +861,40 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: '#6B7280',
     marginTop: 1
+  },
+  upiRetryBanner: {
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FCD34D',
+    borderRadius: 14,
+    padding: 14,
+    marginBottom: 20
+  },
+  upiRetryTextRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    marginBottom: 10
+  },
+  upiRetryText: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: '#92400E',
+    lineHeight: 18
+  },
+  upiRetryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: BRAND_COLORS.yellow,
+    borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 14
+  },
+  upiRetryBtnText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: BRAND_COLORS.charcoal
   }
 });
 

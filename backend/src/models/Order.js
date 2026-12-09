@@ -300,6 +300,15 @@ const razorpayPaymentMetaSchema = new mongoose.Schema({
   paidAt: {
     type: Date,
     default: null
+  },
+  qrLockToken: {
+    type: String,
+    trim: true,
+    default: undefined
+  },
+  qrLockExpiresAt: {
+    type: Date,
+    default: null
   }
 }, { _id: false });
 

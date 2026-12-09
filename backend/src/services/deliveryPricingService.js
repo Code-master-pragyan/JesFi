@@ -21,7 +21,8 @@
 const { isValidCoordinate } = require('../utils/geo');
 
 // Official Delivery Pricing Policy Rate: ₹8 per kilometer
-const DELIVERY_RATE_PER_KM = 8;
+// TODO: Restore to 8 after payment testing
+const DELIVERY_RATE_PER_KM = 0;
 
 // In-memory token cache for Mappls OAuth2 if client credentials are used
 let cachedOAuthToken = null;

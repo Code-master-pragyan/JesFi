@@ -331,9 +331,10 @@ export async function resetOrderSuccessSound() {
 // ============================================================================
 
 export async function sendAdminBroadcastNotification(payload) {
+  const isFormData = typeof FormData !== 'undefined' && payload instanceof FormData;
   return apiClient('/admin/notifications/broadcast', {
     method: 'POST',
-    body: JSON.stringify(payload)
+    body: isFormData ? payload : JSON.stringify(payload)
   });
 }
 

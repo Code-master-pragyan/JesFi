@@ -13,6 +13,9 @@ const { auth, allow } = require('../middleware');
 const { geocodeAddress } = require('../services/geocodingService');
 const notificationService = require('../services/notificationService');
 const deliveryPricingService = require('../services/deliveryPricingService');
+const { singleImage } = require('../middleware/upload');
+const { uploadImageBuffer, isConfigured: isCloudinaryConfigured } = require('../services/cloudinary');
+const { cloudinary } = require('../config/cloudinary');
 
 // Strict Super Admin Access Guard across all routes in this router
 router.use(auth);
@@ -2282,8 +2285,9 @@ router.put('/profile/password', async (req, res) => {
 /**
  * POST /api/admin/notifications/broadcast
  * Sends a promotional/general push notification to all active customers.
+ * Supports optional transient banner image upload (not saved in Notification DB).
  */
-router.post('/notifications/broadcast', async (req, res) => {
+router.post('/notifications/broadcast', singleImage('image'), async (req, res) => {
   try {
     const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
     const rawMessage = req.body?.message !== undefined ? req.body.message : req.body?.body;
@@ -2296,6 +2300,17 @@ router.post('/notifications/broadcast', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Notification message is required.' });
     }
 
+    let imageUrl = typeof req.body?.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
+    let tempPublicId = null;
+
+    if (req.file && req.file.buffer && isCloudinaryConfigured()) {
+      const uploaded = await uploadImageBuffer(req.file.buffer, {
+        folder: 'jesfi/tmp-broadcasts'
+      });
+      imageUrl = uploaded.secure_url;
+      tempPublicId = uploaded.public_id;
+    }
+
     const result = await notificationService.broadcastToAllCustomers({
       title,
       message,
@@ -2303,8 +2318,17 @@ router.post('/notifications/broadcast', async (req, res) => {
       productId: req.body?.productId,
       category: req.body?.category,
       route: req.body?.route,
-      sentBy: req.user._id
+      sentBy: req.user._id,
+      imageUrl: imageUrl || undefined
     });
+
+    // Clean up temporary uploaded image after 60s so it is not stored permanently
+    if (tempPublicId) {
+      const cleanupTimer = setTimeout(() => {
+        cloudinary.uploader.destroy(tempPublicId).catch(() => {});
+      }, 60 * 1000);
+      if (cleanupTimer.unref) cleanupTimer.unref();
+    }
 
     res.status(201).json({
       success: true,

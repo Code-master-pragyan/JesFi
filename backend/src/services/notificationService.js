@@ -139,7 +139,7 @@ class NotificationService {
    * Sends push notifications to a list of Expo push tokens in chunks,
    * pruning any DeviceNotRegistered tokens automatically.
    */
-  async sendPushToTokens(tokens, { title, body, data = {}, sound = 'default', channelId = 'default', priority = 'high' }) {
+  async sendPushToTokens(tokens, { title, body, data = {}, sound = 'default', channelId = 'default', priority = 'high', imageUrl }) {
     const validTokens = Array.from(
       new Set((tokens || []).filter((t) => typeof t === 'string' && Expo.isExpoPushToken(t.trim())).map((t) => t.trim()))
     );
@@ -148,6 +148,7 @@ class NotificationService {
     }
 
     const expo = getExpoClient();
+    const cleanImageUrl = typeof imageUrl === 'string' && imageUrl.trim().startsWith('http') ? imageUrl.trim() : null;
     const messages = validTokens.map((pushToken) => ({
       to: pushToken,
       sound,
@@ -155,7 +156,8 @@ class NotificationService {
       body,
       data,
       channelId,
-      priority
+      priority,
+      ...(cleanImageUrl ? { richContent: { image: cleanImageUrl } } : {})
     }));
 
     const chunks = expo.chunkPushNotifications(messages);
@@ -474,7 +476,7 @@ class NotificationService {
    * Broadcasts a promotional/general notification to all active customers
    * with registered Expo push tokens, persisting one global Notification record.
    */
-  async broadcastToAllCustomers({ title, message, screen = 'Home', productId, category, route, sentBy }) {
+  async broadcastToAllCustomers({ title, message, screen = 'Home', productId, category, route, sentBy, imageUrl }) {
     const trimmedTitle = String(title || '').trim();
     const trimmedMessage = String(message || '').trim();
     if (!trimmedTitle || !trimmedMessage) {
@@ -535,7 +537,8 @@ class NotificationService {
       },
       sound: 'default',
       channelId: 'default',
-      priority: 'high'
+      priority: 'high',
+      imageUrl
     });
 
     return {

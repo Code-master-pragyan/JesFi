@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Bell, Send, CheckCircle2, AlertCircle, Smartphone, Clock, X } from 'lucide-react';
+import { Bell, Send, CheckCircle2, AlertCircle, Smartphone, Clock, X, Image as ImageIcon, Trash2 } from 'lucide-react';
 import {
   sendAdminBroadcastNotification,
   getAdminBroadcastHistory
@@ -18,6 +18,8 @@ export default function AdminNotifications() {
   const [message, setMessage] = useState('');
   const [screen, setScreen] = useState('Home');
   const [targetDetail, setTargetDetail] = useState('');
+  const [imageFile, setImageFile] = useState(null);
+  const [imagePreviewUrl, setImagePreviewUrl] = useState('');
 
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [sending, setSending] = useState(false);
@@ -52,18 +54,45 @@ export default function AdminNotifications() {
     setConfirmOpen(true);
   };
 
+  const handleImageSelect = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (imagePreviewUrl) URL.revokeObjectURL(imagePreviewUrl);
+    setImageFile(file);
+    setImagePreviewUrl(URL.createObjectURL(file));
+  };
+
+  const handleClearImage = () => {
+    if (imagePreviewUrl) URL.revokeObjectURL(imagePreviewUrl);
+    setImageFile(null);
+    setImagePreviewUrl('');
+  };
+
   const handleConfirmSend = async () => {
     setSending(true);
     setFeedback(null);
     try {
-      const payload = {
-        title: title.trim(),
-        message: message.trim(),
-        screen,
-        ...(screen === 'Product' && targetDetail.trim() ? { productId: targetDetail.trim() } : {}),
-        ...(screen === 'Category' && targetDetail.trim() ? { category: targetDetail.trim() } : {}),
-        ...(targetDetail.trim() ? { route: targetDetail.trim() } : {})
-      };
+      let payload;
+      if (imageFile) {
+        const fd = new FormData();
+        fd.append('title', title.trim());
+        fd.append('message', message.trim());
+        fd.append('screen', screen);
+        if (screen === 'Product' && targetDetail.trim()) fd.append('productId', targetDetail.trim());
+        if (screen === 'Category' && targetDetail.trim()) fd.append('category', targetDetail.trim());
+        if (targetDetail.trim()) fd.append('route', targetDetail.trim());
+        fd.append('image', imageFile);
+        payload = fd;
+      } else {
+        payload = {
+          title: title.trim(),
+          message: message.trim(),
+          screen,
+          ...(screen === 'Product' && targetDetail.trim() ? { productId: targetDetail.trim() } : {}),
+          ...(screen === 'Category' && targetDetail.trim() ? { category: targetDetail.trim() } : {}),
+          ...(targetDetail.trim() ? { route: targetDetail.trim() } : {})
+        };
+      }
 
       const res = await sendAdminBroadcastNotification(payload);
       const stats = res?.data || {};
@@ -72,6 +101,7 @@ export default function AdminNotifications() {
       setMessage('');
       setTargetDetail('');
       setScreen('Home');
+      handleClearImage();
       setFeedback({
         type: 'success',
         text: `Broadcast sent! Reached ${stats.sent ?? 0} device(s) across ${stats.targetedCustomers ?? 0} customer account(s).`
@@ -207,6 +237,37 @@ export default function AdminNotifications() {
             </div>
           </div>
 
+          {/* Optional Banner Image Upload */}
+          <div>
+            <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1.5">
+              Optional Banner Photo (Shown in Push Banner Only)
+            </label>
+            {imagePreviewUrl ? (
+              <div className="relative rounded-xl overflow-hidden border border-slate-200 bg-slate-50">
+                <img src={imagePreviewUrl} alt="Banner preview" className="w-full h-36 object-cover" />
+                <button
+                  type="button"
+                  onClick={handleClearImage}
+                  className="absolute top-2 right-2 p-1.5 rounded-lg bg-slate-900/80 text-white hover:bg-red-600 transition"
+                  title="Remove image"
+                >
+                  <Trash2 size={14} />
+                </button>
+              </div>
+            ) : (
+              <label className="flex items-center justify-center gap-2 w-full py-3 px-4 rounded-xl border border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 cursor-pointer text-xs font-semibold text-slate-600 transition">
+                <ImageIcon size={16} />
+                <span>Upload Banner Photo (JPG / PNG)</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleImageSelect}
+                  className="hidden"
+                />
+              </label>
+            )}
+          </div>
+
           <p className="text-xs text-slate-500 bg-slate-50 rounded-xl p-3 border border-slate-100">
             This will send an Expo push notification to <strong>all active customers</strong> with registered devices and add it to their in-app notifications feed.
           </p>
@@ -246,6 +307,13 @@ export default function AdminNotifications() {
               <div className="text-xs text-slate-300 mt-1 leading-relaxed">
                 {message.trim() || 'Your promotional or announcement message will appear here on customer phones.'}
               </div>
+              {imagePreviewUrl && (
+                <img
+                  src={imagePreviewUrl}
+                  alt="Notification banner preview"
+                  className="w-full h-32 object-cover rounded-xl mt-2.5"
+                />
+              )}
               <div className="mt-2.5 pt-2 border-t border-slate-800 text-[10px] text-slate-400">
                 Opens: <span className="text-[#FFE500] font-semibold">{screen}</span>
                 {targetDetail.trim() ? ` (${targetDetail.trim()})` : ''}

@@ -270,32 +270,42 @@ class NotificationService {
   }
 
   /**
-   * Builds a query matching personal notifications plus customer-wide broadcasts.
+   * Builds a query matching personal notifications (and customer broadcasts strictly for customers).
    */
-  _buildFeedFilter(recipientId) {
-    return {
-      $or: [
-        { recipient: recipientId },
-        { recipient: null, audience: { $in: ['customer', 'all'] } }
-      ]
-    };
+  _buildFeedFilter(recipientId, userRole = 'customer') {
+    if (userRole === 'customer') {
+      return {
+        $or: [
+          { recipient: recipientId },
+          { recipient: null, audience: { $in: ['customer', 'all'] } }
+        ]
+      };
+    }
+    return { recipient: recipientId };
+  }
+
+  _buildUnreadFilter(recipientId, userRole = 'customer') {
+    if (userRole === 'customer') {
+      return {
+        $or: [
+          { recipient: recipientId, isRead: false },
+          { recipient: null, audience: { $in: ['customer', 'all'] }, readBy: { $ne: recipientId } }
+        ]
+      };
+    }
+    return { recipient: recipientId, isRead: false };
   }
 
   /**
-   * Fetch paginated notifications for a user (including customer broadcasts).
+   * Fetch paginated notifications for a user (customer broadcasts strictly scoped to customers).
    */
-  async getNotifications(recipientId, { page = 1, limit = 20 } = {}) {
+  async getNotifications(recipientId, { page = 1, limit = 20, userRole = 'customer' } = {}) {
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const limitNum = Math.min(50, Math.max(1, parseInt(limit, 10) || 20));
     const skip = (pageNum - 1) * limitNum;
 
-    const feedFilter = this._buildFeedFilter(recipientId);
-    const unreadFilter = {
-      $or: [
-        { recipient: recipientId, isRead: false },
-        { recipient: null, audience: { $in: ['customer', 'all'] }, readBy: { $ne: recipientId } }
-      ]
-    };
+    const feedFilter = this._buildFeedFilter(recipientId, userRole);
+    const unreadFilter = this._buildUnreadFilter(recipientId, userRole);
 
     const [rawItems, total, unreadCount] = await Promise.all([
       Notification.find(feedFilter)
@@ -329,24 +339,19 @@ class NotificationService {
   }
 
   /**
-   * Get unread notification count for a user (including customer broadcasts).
+   * Get unread notification count for a user (customer broadcasts strictly scoped to customers).
    */
-  async getUnreadCount(recipientId) {
-    return await Notification.countDocuments({
-      $or: [
-        { recipient: recipientId, isRead: false },
-        { recipient: null, audience: { $in: ['customer', 'all'] }, readBy: { $ne: recipientId } }
-      ]
-    });
+  async getUnreadCount(recipientId, userRole = 'customer') {
+    return await Notification.countDocuments(this._buildUnreadFilter(recipientId, userRole));
   }
 
   /**
-   * Mark a single notification as read by user (supports personal & broadcast notifications).
+   * Mark a single notification as read by user (supports personal & customer broadcast notifications).
    */
-  async markAsRead(notificationId, recipientId) {
+  async markAsRead(notificationId, recipientId, userRole = 'customer') {
     const notification = await Notification.findOne({
       _id: notificationId,
-      ...this._buildFeedFilter(recipientId)
+      ...this._buildFeedFilter(recipientId, userRole)
     });
 
     if (!notification) {
@@ -354,6 +359,7 @@ class NotificationService {
     }
 
     if (notification.recipient === null) {
+      if (userRole !== 'customer') return null;
       await Notification.updateOne(
         { _id: notification._id },
         { $addToSet: { readBy: recipientId } }
@@ -371,20 +377,22 @@ class NotificationService {
   }
 
   /**
-   * Mark all notifications as read for a user (personal & customer broadcasts).
+   * Mark all notifications as read for a user (personal & customer broadcasts for customers only).
    */
-  async markAllAsRead(recipientId) {
-    const [personalRes, broadcastRes] = await Promise.all([
-      Notification.updateMany(
-        { recipient: recipientId, isRead: false },
-        { $set: { isRead: true, readAt: new Date() } }
-      ),
-      Notification.updateMany(
+  async markAllAsRead(recipientId, userRole = 'customer') {
+    const personalRes = await Notification.updateMany(
+      { recipient: recipientId, isRead: false },
+      { $set: { isRead: true, readAt: new Date() } }
+    );
+    let broadcastModified = 0;
+    if (userRole === 'customer') {
+      const broadcastRes = await Notification.updateMany(
         { recipient: null, audience: { $in: ['customer', 'all'] }, readBy: { $ne: recipientId } },
         { $addToSet: { readBy: recipientId } }
-      )
-    ]);
-    return { modifiedCount: (personalRes.modifiedCount || 0) + (broadcastRes.modifiedCount || 0) };
+      );
+      broadcastModified = broadcastRes.modifiedCount || 0;
+    }
+    return { modifiedCount: (personalRes.modifiedCount || 0) + broadcastModified };
   }
 
   /**
@@ -497,7 +505,10 @@ class NotificationService {
     });
 
     const customers = await User.find({
-      role: 'customer',
+      $and: [
+        { role: 'customer' },
+        { role: { $nin: ['rider', 'admin', 'super_admin', 'superadmin', 'shop_manager', 'shop', 'manager'] } }
+      ],
       isActive: true,
       'pushTokens.0': { $exists: true }
     })

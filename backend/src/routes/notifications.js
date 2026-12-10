@@ -17,7 +17,11 @@ const User = require('../models/User');
 router.get('/', auth, async (req, res) => {
   try {
     const { page, limit } = req.query;
-    const result = await notificationService.getNotifications(req.user._id, { page, limit });
+    const result = await notificationService.getNotifications(req.user._id, {
+      page,
+      limit,
+      userRole: req.user.role
+    });
     res.json(result);
   } catch (err) {
     res.status(500).json({ message: 'Failed to retrieve notifications', error: err.message });
@@ -30,7 +34,7 @@ router.get('/', auth, async (req, res) => {
  */
 router.get('/unread-count', auth, async (req, res) => {
   try {
-    const count = await notificationService.getUnreadCount(req.user._id);
+    const count = await notificationService.getUnreadCount(req.user._id, req.user.role);
     res.json({ unreadCount: count });
   } catch (err) {
     res.status(500).json({ message: 'Failed to get unread count', error: err.message });
@@ -48,7 +52,7 @@ router.patch('/:id/read', auth, async (req, res) => {
       return res.status(400).json({ message: 'Invalid notification ID format' });
     }
 
-    const updated = await notificationService.markAsRead(id, req.user._id);
+    const updated = await notificationService.markAsRead(id, req.user._id, req.user.role);
     if (!updated) {
       return res.status(404).json({ message: 'Notification not found' });
     }
@@ -61,11 +65,11 @@ router.patch('/:id/read', auth, async (req, res) => {
 
 /**
  * PATCH /api/notifications/read-all
- * Marks all notifications for the authenticated customer as read.
+ * Marks all notifications for the authenticated user as read.
  */
 router.patch('/read-all', auth, async (req, res) => {
   try {
-    const result = await notificationService.markAllAsRead(req.user._id);
+    const result = await notificationService.markAllAsRead(req.user._id, req.user.role);
     res.json({ success: true, ...result });
   } catch (err) {
     res.status(500).json({ message: 'Failed to mark all notifications as read', error: err.message });

@@ -9,18 +9,27 @@ import {
   ActivityIndicator,
   Alert,
   Modal,
+  Animated,
+  PanResponder,
+  Dimensions,
+  Image,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, spacing, typography, radii } from '../../design-system/tokens';
-import { Card } from '../../design-system/Card';
 import { Badge } from '../../design-system/Badge';
 import { Button } from '../../design-system/Button';
 import { Header } from '../../design-system/Header';
 import { DeliveryOrder, RouteStep } from '../../types';
 import riderOrderService from '../../services/riderOrderService';
 import riderLocationService, { TrackingStatusInfo } from '../../services/riderLocationService';
-import { RiderMapplsMap, RiderShopWaypoint } from '../../components/MapplsInAppMap';
+import { GoogleInAppMap, RiderShopWaypoint } from '../../components/GoogleInAppMap';
 import { useAuth } from '../../context/AuthContext';
+
+const { height: SCREEN_HEIGHT } = Dimensions.get('window');
+const EXPANDED_TOP = 64;
+const COLLAPSED_TOP = Math.max(320, Math.round(SCREEN_HEIGHT * 0.58));
+const MAP_HEIGHT = COLLAPSED_TOP + 28;
 
 export interface DeliveryDetailsScreenProps {
   orderId: string;
@@ -45,13 +54,35 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
   const [actionLoading, setActionLoading] = useState<boolean>(false);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [activeModal, setActiveModal] = useState<ActionModalType | null>(null);
+  const [checkedStoreIds, setCheckedStoreIds] = useState<Record<string, boolean>>({});
+
+  // UPI QR Fallback states
+  const [qrModalVisible, setQrModalVisible] = useState<boolean>(false);
+  const [qrLoading, setQrLoading] = useState<boolean>(false);
+  const [qrError, setQrError] = useState<string | null>(null);
+  const [qrData, setQrData] = useState<{
+    qrCodeId?: string;
+    qrImageUrl?: string;
+    amountPaise?: number;
+    qrStatus?: string;
+  } | null>(null);
+  const [qrSecondsLeft, setQrSecondsLeft] = useState<number>(600);
+  const [upiPaidSuccess, setUpiPaidSuccess] = useState<boolean>(false);
+
+  // Sheet layer animation state (bottom map layer + upper sheet covering map on scroll/drag)
+  const [isSheetExpanded, setIsSheetExpanded] = useState<boolean>(false);
+  const sheetTopAnim = useRef(new Animated.Value(COLLAPSED_TOP)).current;
+  const currentSheetTopRef = useRef<number>(COLLAPSED_TOP);
+  const dragStartTopRef = useRef<number>(COLLAPSED_TOP);
+  const scrollViewRef = useRef<ScrollView | null>(null);
+  const scrollYRef = useRef<number>(0);
 
   // GPS Tracking status state
   const [trackingInfo, setTrackingInfo] = useState<TrackingStatusInfo>(
     riderLocationService.getStatus()
   );
 
-  // Shortest road route state (Mappls Optimal & Verified Legal Path)
+  // Shortest road route state
   const [shortestRoute, setShortestRoute] = useState<{
     distanceKm: number;
     durationMinutes: number;
@@ -64,6 +95,63 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
   } | null>(null);
   const [loadingRoute, setLoadingRoute] = useState<boolean>(false);
   const lastRouteRecalcRef = useRef<number>(0);
+
+  const animateSheetTo = useCallback(
+    (targetTop: number, expanded: boolean) => {
+      currentSheetTopRef.current = targetTop;
+      setIsSheetExpanded(expanded);
+      Animated.spring(sheetTopAnim, {
+        toValue: targetTop,
+        useNativeDriver: false,
+        bounciness: 3,
+        speed: 14,
+      }).start();
+    },
+    [sheetTopAnim]
+  );
+
+  const expandSheet = useCallback(() => {
+    animateSheetTo(EXPANDED_TOP, true);
+  }, [animateSheetTo]);
+
+  const collapseSheet = useCallback(() => {
+    scrollViewRef.current?.scrollTo({ y: 0, animated: false });
+    animateSheetTo(COLLAPSED_TOP, false);
+  }, [animateSheetTo]);
+
+  const toggleSheet = useCallback(() => {
+    if (isSheetExpanded) {
+      collapseSheet();
+    } else {
+      expandSheet();
+    }
+  }, [isSheetExpanded, collapseSheet, expandSheet]);
+
+  const sheetPanResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponder: (_, gesture) => Math.abs(gesture.dy) > 8,
+      onPanResponderGrant: () => {
+        dragStartTopRef.current = currentSheetTopRef.current;
+      },
+      onPanResponderMove: (_, gesture) => {
+        const nextTop = Math.min(
+          COLLAPSED_TOP,
+          Math.max(EXPANDED_TOP, dragStartTopRef.current + gesture.dy)
+        );
+        currentSheetTopRef.current = nextTop;
+        sheetTopAnim.setValue(nextTop);
+      },
+      onPanResponderRelease: (_, gesture) => {
+        const midpoint = (EXPANDED_TOP + COLLAPSED_TOP) / 2;
+        if (gesture.vy < -0.35 || (gesture.vy <= 0.35 && currentSheetTopRef.current < midpoint)) {
+          expandSheet();
+        } else {
+          collapseSheet();
+        }
+      },
+    })
+  ).current;
 
   const fetchDetails = useCallback(async () => {
     setLoading(true);
@@ -85,7 +173,31 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
     fetchDetails();
   }, [fetchDetails]);
 
-  // Subscribe to real-time location service status
+  useEffect(() => {
+    if (!orderId) return;
+    AsyncStorage.getItem(`@jesfi_rider_pickup_${orderId}`)
+      .then((raw) => {
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') {
+            setCheckedStoreIds(parsed);
+          }
+        }
+      })
+      .catch(() => {});
+  }, [orderId]);
+
+  const toggleStoreChecked = useCallback(
+    (storeKey: string) => {
+      setCheckedStoreIds((prev) => {
+        const next = { ...prev, [storeKey]: !prev[storeKey] };
+        AsyncStorage.setItem(`@jesfi_rider_pickup_${orderId}`, JSON.stringify(next)).catch(() => {});
+        return next;
+      });
+    },
+    [orderId]
+  );
+
   useEffect(() => {
     const unsubscribe = riderLocationService.subscribeStatus((info) => {
       setTrackingInfo(info);
@@ -93,18 +205,14 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
     return unsubscribe;
   }, []);
 
-  // Synchronize location tracking lifecycle with order status
   useEffect(() => {
     if (order && order.status === 'out_for_delivery' && token) {
       riderLocationService.startTracking(order.id, token).catch((err) => {
         console.warn('[DeliveryDetails] Failed to initiate GPS tracking:', err);
       });
-    } else if (order && order.status === 'delivered') {
-      riderLocationService.stopTracking().catch(() => {});
     }
   }, [order?.id, order?.status, token]);
 
-  // Fetch Mappls shortest legal road route from backend using rider's live GPS when available
   const fetchRoute = useCallback(
     async (explicitCoords?: { lat?: number; lng?: number } | null) => {
       if (!orderId || !order?.deliveryLocation?.lat || !order?.deliveryLocation?.lng) return;
@@ -130,18 +238,16 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
     [orderId, order?.deliveryLocation?.lat, order?.deliveryLocation?.lng, trackingInfo.currentLocation, order?.riderLocation]
   );
 
-  // Initial route load when order details arrive
   useEffect(() => {
     if (order?.deliveryLocation?.lat && order?.deliveryLocation?.lng) {
       fetchRoute();
     }
   }, [order?.id, order?.deliveryLocation?.lat, order?.deliveryLocation?.lng]);
 
-  // Dynamic optimal re-routing as rider moves during active delivery (throttled every 15s)
   useEffect(() => {
     if (!order || order.status !== 'out_for_delivery' || !trackingInfo.currentLocation) return;
     const now = Date.now();
-    if (lastRouteRecalcRef.current === 0 || now - lastRouteRecalcRef.current >= 15000) {
+    if (lastRouteRecalcRef.current === 0 || now - lastRouteRecalcRef.current >= 90000) {
       lastRouteRecalcRef.current = now;
       fetchRoute(trackingInfo.currentLocation);
     }
@@ -149,7 +255,7 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
     order?.status,
     trackingInfo.currentLocation?.lat,
     trackingInfo.currentLocation?.lng,
-    fetchRoute
+    fetchRoute,
   ]);
 
   const handleCall = (rawPhone?: string, contactName?: string) => {
@@ -185,19 +291,20 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
     setActionSuccess(null);
 
     try {
-      // Acquire initial GPS coordinate to seed customer tracking immediately on pickup
-      const initialCoords = trackingInfo.currentLocation || (await riderLocationService.getCurrentLocation().catch(() => null));
+      // Ask for rider location permission if not yet granted & acquire current GPS coordinates
+      await riderLocationService.requestPermissions().catch(() => {});
+      const initialCoords =
+        (await riderLocationService.getCurrentLocation().catch(() => null)) || trackingInfo.currentLocation;
       const updated = await riderOrderService.confirmPickup(order.id, initialCoords);
       setOrder(updated);
       onOrderUpdated?.(updated);
       setActiveModal(null);
-      setActionSuccess('Order picked up from store! Live GPS tracking & optimal route active.');
+      setActionSuccess('Order picked up! Showing closer live route from your position to the customer.');
+      AsyncStorage.removeItem(`@jesfi_rider_pickup_${order.id}`).catch(() => {});
 
-      // Recalculate optimal road route from current rider position
       lastRouteRecalcRef.current = Date.now();
       fetchRoute(initialCoords);
 
-      // Start continuous location tracking immediately upon pickup confirmation
       if (token) {
         riderLocationService.startTracking(updated.id, token).catch((err) => {
           console.warn('[executePickup] Failed to start GPS tracking:', err);
@@ -206,7 +313,7 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
     } catch (err: any) {
       setActiveModal(null);
       Alert.alert('Pickup Failed', err.message || 'Unable to confirm pickup from store.');
-      fetchDetails(); // Resync state with server
+      fetchDetails();
     } finally {
       setActionLoading(false);
     }
@@ -227,7 +334,7 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
     } catch (err: any) {
       setActiveModal(null);
       Alert.alert('COD Collection Failed', err.message || 'Unable to record COD cash collection.');
-      fetchDetails(); // Resync state with server
+      fetchDetails();
     } finally {
       setActionLoading(false);
     }
@@ -237,12 +344,11 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
   const executeMarkDelivered = async () => {
     if (!order) return;
 
-    // Financial prerequisite enforcement
-    if (order.payment?.status !== 'collected') {
+    if (order.payment?.status !== 'collected' && order.payment?.status !== 'paid') {
       setActiveModal(null);
       Alert.alert(
         'Payment Required',
-        'Cannot mark order as delivered before collecting Cash on Delivery payment.'
+        'Cannot mark order as delivered before collecting Cash or UPI payment.'
       );
       return;
     }
@@ -256,16 +362,109 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
       onOrderUpdated?.(updated);
       setActiveModal(null);
       setActionSuccess('Delivery completed successfully! Great job.');
-
-      // Stop location tracking once delivered
       await riderLocationService.stopTracking();
     } catch (err: any) {
       setActiveModal(null);
       Alert.alert('Delivery Completion Failed', err.message || 'Unable to mark order as delivered.');
-      fetchDetails(); // Resync state with server
+      fetchDetails();
     } finally {
       setActionLoading(false);
     }
+  };
+
+  const handleOpenUpiQr = async () => {
+    if (!order) return;
+    setQrModalVisible(true);
+    setQrLoading(true);
+    setQrError(null);
+    setUpiPaidSuccess(false);
+
+    try {
+      const res = await riderOrderService.generateUpiQr(order.id);
+      const data = res.data || {};
+      setQrData(data);
+
+      let seconds = 600;
+      if (data.expiresAt) {
+        const diff = Math.floor((new Date(data.expiresAt).getTime() - Date.now()) / 1000);
+        if (Number.isFinite(diff) && diff > 0) seconds = diff;
+      } else if (data.closeBy) {
+        const diff = Math.floor(Number(data.closeBy) - Date.now() / 1000);
+        if (Number.isFinite(diff) && diff > 0) seconds = diff;
+      }
+      setQrSecondsLeft(data.qrStatus === 'closed' || data.qrStatus === 'expired' ? 0 : seconds);
+    } catch (err: any) {
+      setQrError(err?.message || 'Failed to generate UPI QR code. Please try again.');
+    } finally {
+      setQrLoading(false);
+    }
+  };
+
+  // 1-second countdown timer while UPI QR modal is open
+  useEffect(() => {
+    if (!qrModalVisible || qrLoading || upiPaidSuccess || qrSecondsLeft <= 0) return;
+    const timer = setInterval(() => {
+      setQrSecondsLeft((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [qrModalVisible, qrLoading, upiPaidSuccess, qrSecondsLeft]);
+
+  // Auto-reconcile UPI payment status every 4 seconds while QR modal is open
+  useEffect(() => {
+    if (!qrModalVisible || !order?.id || upiPaidSuccess || qrSecondsLeft <= 0) return;
+    let cancelled = false;
+
+    const pollPayment = async () => {
+      try {
+        const res = await riderOrderService.getPaymentStatus(order.id);
+        if (cancelled) return;
+        const pay = res.data?.payment;
+        const status = pay?.status;
+        const remoteQrStatus = res.data?.qrStatus || pay?.razorpay?.qrStatus;
+
+        if (status === 'collected' || status === 'paid') {
+          setUpiPaidSuccess(true);
+          setOrder((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  payment: {
+                    ...prev.payment,
+                    method: pay?.method || prev.payment?.method || 'COD',
+                    status,
+                    depositStatus: pay?.depositStatus || prev.payment?.depositStatus,
+                    razorpay: pay?.razorpay || prev.payment?.razorpay,
+                  },
+                }
+              : prev
+          );
+          setActionSuccess('UPI Payment Received! You can now mark the order as delivered.');
+          setTimeout(() => {
+            if (!cancelled) setQrModalVisible(false);
+          }, 1600);
+          return;
+        }
+
+        if (remoteQrStatus === 'closed' || remoteQrStatus === 'expired') {
+          setQrData((prev) => (prev ? { ...prev, qrStatus: remoteQrStatus } : prev));
+          setQrSecondsLeft(0);
+        }
+      } catch {
+        // Ignore transient poll errors; next tick will retry
+      }
+    };
+
+    const interval = setInterval(pollPayment, 4000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [qrModalVisible, order?.id, upiPaidSuccess, qrSecondsLeft]);
+
+  const formatCountdown = (totalSecs: number): string => {
+    const mins = Math.floor(totalSecs / 60);
+    const secs = totalSecs % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   };
 
   if (loading) {
@@ -274,7 +473,7 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
         <Header title="Delivery Details" onBack={onBack} />
         <View style={styles.centerBox}>
           <ActivityIndicator size="large" color={colors.primaryYellow} />
-          <Text style={styles.loadingText}>Loading delivery specifications...</Text>
+          <Text style={styles.loadingText}>Loading delivery details...</Text>
         </View>
       </View>
     );
@@ -286,10 +485,8 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
         <Header title="Delivery Details" onBack={onBack} />
         <View style={styles.centerBox}>
           <Ionicons name="alert-circle-outline" size={48} color={colors.primaryRed} />
-          <Text style={styles.errorTitle}>Access Denied or Error</Text>
-          <Text style={styles.errorSubtitle}>
-            {errorMessage || 'Unable to load delivery details.'}
-          </Text>
+          <Text style={styles.errorTitle}>Unable to Load Task</Text>
+          <Text style={styles.errorSubtitle}>{errorMessage || 'Unable to load delivery details.'}</Text>
           <Button
             title="Retry"
             onPress={fetchDetails}
@@ -305,307 +502,438 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
   const isReady = order.status === 'ready_for_pickup';
   const isOut = order.status === 'out_for_delivery';
   const isDelivered = order.status === 'delivered';
-  const isCodCollected = order.payment?.status === 'collected';
+  const isCodCollected = order.payment?.status === 'collected' || order.payment?.status === 'paid';
+  const isPaidOnline =
+    order.payment?.method === 'UPI' ||
+    upiPaidSuccess ||
+    Boolean(order.payment?.razorpay?.paymentId);
 
-  // Distance calculation from current rider position to destination
-  const distanceKm =
-    order.deliveryLocation && trackingInfo.currentLocation
-      ? riderLocationService.calculateDistanceKm(
-          trackingInfo.currentLocation.lat,
-          trackingInfo.currentLocation.lng,
-          order.deliveryLocation.lat,
-          order.deliveryLocation.lng
-        )
-      : null;
+  const shopLoc = order.shop?.location;
+  const shopCoords =
+    shopLoc?.coordinates && Array.isArray(shopLoc.coordinates) && shopLoc.coordinates.length >= 2
+      ? { lat: Number(shopLoc.coordinates[1]), lng: Number(shopLoc.coordinates[0]) }
+      : shopLoc?.lat && shopLoc?.lng
+      ? { lat: Number(shopLoc.lat), lng: Number(shopLoc.lng) }
+      : undefined;
+
+  const extraShops: RiderShopWaypoint[] =
+    routeWaypoints?.shops && routeWaypoints.shops.length > 0
+      ? routeWaypoints.shops
+      : (order.shops || []).reduce<RiderShopWaypoint[]>((acc, s) => {
+          const loc = s.location;
+          const sLat =
+            loc?.coordinates && loc.coordinates.length >= 2 ? Number(loc.coordinates[1]) : Number(loc?.lat);
+          const sLng =
+            loc?.coordinates && loc.coordinates.length >= 2 ? Number(loc.coordinates[0]) : Number(loc?.lng);
+          if (Number.isFinite(sLat) && Number.isFinite(sLng)) {
+            acc.push({ id: s.id, name: s.name, lat: sLat, lng: sLng });
+          }
+          return acc;
+        }, []);
+
+  const rawStores =
+    order.shops && order.shops.length > 0 ? order.shops : order.shop ? [order.shop] : [];
+  const pickupStores = rawStores.map((s, idx) => {
+    const loc = s.location;
+    const sLat =
+      loc?.coordinates && loc.coordinates.length >= 2 ? Number(loc.coordinates[1]) : Number(loc?.lat);
+    const sLng =
+      loc?.coordinates && loc.coordinates.length >= 2 ? Number(loc.coordinates[0]) : Number(loc?.lng);
+    const coords =
+      Number.isFinite(sLat) && Number.isFinite(sLng) ? { lat: sLat, lng: sLng } : undefined;
+    const storeKey = String(s.id || s.name || `store-${idx}`);
+    const storeItems = (order.items || []).filter(
+      (it) =>
+        (it.shop && s.id && String(it.shop) === String(s.id)) ||
+        (it.shopName && s.name && it.shopName === s.name)
+    );
+    return {
+      key: storeKey,
+      id: s.id,
+      name: s.name || 'Pickup Store',
+      address: s.address || 'Store address unrecorded',
+      phone: s.phone,
+      coords,
+      items: storeItems,
+    };
+  });
+
+  const isMultiStore = pickupStores.length > 1;
+  const checkedStoresCount = pickupStores.filter((s) => Boolean(checkedStoreIds[s.key])).length;
+  const allStoresChecked = !isMultiStore || checkedStoresCount === pickupStores.length;
 
   return (
     <View style={styles.container}>
-      <Header
-        title={`Order #${order.id.slice(-6).toUpperCase()}`}
-        subtitle={order.status.replace(/_/g, ' ').toUpperCase()}
-        onBack={onBack}
-      />
-
-      <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
-        {/* Delivery Lifecycle Stepper */}
-        <View style={styles.stepperContainer}>
-          {/* Step 1: Shop Pickup */}
-          <View style={styles.stepItem}>
-            <View
-              style={[
-                styles.stepCircle,
-                isReady
-                  ? styles.stepCircleActive
-                  : isOut || isDelivered
-                  ? styles.stepCircleDone
-                  : styles.stepCirclePending,
-              ]}
-            >
-              {isOut || isDelivered ? (
-                <Ionicons name="checkmark" size={14} color={colors.white} />
-              ) : (
-                <Text style={[styles.stepNumText, isReady && styles.stepNumTextActive]}>1</Text>
-              )}
-            </View>
-            <Text style={[styles.stepLabel, (isReady || isOut || isDelivered) && styles.stepLabelActive]}>
-              Pickup
-            </Text>
-          </View>
-
-          <View
-            style={[
-              styles.stepConnector,
-              (isOut || isDelivered) && styles.stepConnectorActive,
-            ]}
+      {/* BOTTOM LAYER: Live Google Map + Floating Back Button */}
+      <View style={[styles.mapLayer, { height: MAP_HEIGHT }]}>
+        {order.deliveryLocation?.lat && order.deliveryLocation?.lng ? (
+          <GoogleInAppMap
+            currentLocation={trackingInfo.currentLocation || order.riderLocation || null}
+            destinationLocation={order.deliveryLocation}
+            shopLocation={shopCoords}
+            additionalShops={extraShops}
+            shopName={order.shop?.name}
+            customerAddress={order.address}
+            customerName={order.customerName}
+            routeGeometry={shortestRoute?.geometry ?? null}
+            steps={shortestRoute?.steps ?? []}
+            routeProvider={shortestRoute?.source}
+            routeDistanceKm={shortestRoute?.distanceKm ?? null}
+            durationMinutes={shortestRoute?.durationMinutes ?? null}
+            onRefreshRoute={() => fetchRoute()}
+            isLoadingRoute={loadingRoute}
+            height={MAP_HEIGHT}
+            borderless
+            topControlsLeftOffset={62}
+            recenterBottomOffset={38}
+            isLiveTracking={isOut}
           />
-
-          {/* Step 2: COD Payment */}
-          <View style={styles.stepItem}>
-            <View
-              style={[
-                styles.stepCircle,
-                isOut && !isCodCollected
-                  ? styles.stepCircleActive
-                  : isCodCollected || isDelivered
-                  ? styles.stepCircleDone
-                  : styles.stepCirclePending,
-              ]}
-            >
-              {isCodCollected || isDelivered ? (
-                <Ionicons name="checkmark" size={14} color={colors.white} />
-              ) : (
-                <Text style={[styles.stepNumText, isOut && !isCodCollected && styles.stepNumTextActive]}>2</Text>
-              )}
-            </View>
-            <Text
-              style={[
-                styles.stepLabel,
-                (isCodCollected || isDelivered || (isOut && !isCodCollected)) && styles.stepLabelActive,
-              ]}
-            >
-              Collect COD
-            </Text>
-          </View>
-
-          <View
-            style={[
-              styles.stepConnector,
-              isDelivered && styles.stepConnectorActive,
-            ]}
-          />
-
-          {/* Step 3: Delivery */}
-          <View style={styles.stepItem}>
-            <View
-              style={[
-                styles.stepCircle,
-                isDelivered
-                  ? styles.stepCircleDone
-                  : isOut && isCodCollected
-                  ? styles.stepCircleActive
-                  : styles.stepCirclePending,
-              ]}
-            >
-              {isDelivered ? (
-                <Ionicons name="checkmark" size={14} color={colors.white} />
-              ) : (
-                <Text style={[styles.stepNumText, isOut && isCodCollected && styles.stepNumTextActive]}>3</Text>
-              )}
-            </View>
-            <Text style={[styles.stepLabel, isDelivered && styles.stepLabelActive]}>
-              Delivered
-            </Text>
-          </View>
-        </View>
-
-        {/* Action Success Alert Banner */}
-        {actionSuccess && (
-          <View style={styles.successAlert}>
-            <Ionicons name="checkmark-circle" size={18} color="#059669" />
-            <Text style={styles.successAlertText}>{actionSuccess}</Text>
+        ) : (
+          <View style={styles.mapFallbackBox}>
+            <Ionicons name="map-outline" size={34} color={colors.textMuted} />
+            <Text style={styles.mapFallbackText}>Delivery coordinates unavailable</Text>
           </View>
         )}
 
-        {/* Delivered Celebration Card */}
-        {isDelivered && (
-          <Card variant="outlined" style={styles.celebrationCard}>
-            <View style={styles.celebrationHeader}>
-              <View style={styles.celebrationIconBox}>
-                <Ionicons name="checkmark-circle" size={32} color="#059669" />
-              </View>
-              <View style={styles.celebrationTextGroup}>
-                <Text style={styles.celebrationTitle}>Delivery Completed</Text>
-                <Text style={styles.celebrationSubtitle}>
-                  Package safely delivered to customer. Cash collection recorded. GPS tracking stopped.
-                </Text>
-              </View>
-            </View>
-          </Card>
-        )}
+        {/* Floating "<" Back Button on Top-Left of Map */}
+        <TouchableOpacity
+          onPress={onBack}
+          style={styles.floatingBackBtn}
+          activeOpacity={0.8}
+          accessibilityRole="button"
+          accessibilityLabel="Back to tasks"
+        >
+          <Ionicons name="chevron-back" size={22} color={colors.charcoal} />
+        </TouchableOpacity>
+      </View>
 
-        {/* Live GPS Tracking Status Banner (Active during out_for_delivery) */}
-        {isOut && (
-          <Card variant="outlined" style={styles.gpsBannerCard}>
-            <View style={styles.gpsHeaderRow}>
-              <View style={styles.gpsTitleGroup}>
-                <View
-                  style={[
-                    styles.gpsPulseDot,
-                    trackingInfo.state === 'active'
-                      ? styles.gpsDotActive
-                      : trackingInfo.state === 'interrupted' || trackingInfo.state === 'permission_required'
-                      ? styles.gpsDotWarning
-                      : styles.gpsDotPending,
-                  ]}
-                />
-                <Text style={styles.gpsTitleText}>LIVE GPS BROADCAST</Text>
-              </View>
+      {/* UPPER LAYER: Rounded Bottom Sheet that slides up to cover Map when scrolled */}
+      <Animated.View style={[styles.upperSheetLayer, { top: sheetTopAnim }]}>
+        {/* Drag Handle + Order Strip + 1-2-3 Stepper (Drag or Tap to Expand/Collapse) */}
+        <View {...sheetPanResponder.panHandlers} style={styles.sheetTopRegion}>
+          <TouchableOpacity
+            onPress={toggleSheet}
+            activeOpacity={0.8}
+            style={styles.dragHandleTouchArea}
+            accessibilityLabel={isSheetExpanded ? 'Collapse details sheet' : 'Expand details sheet'}
+          >
+            <View style={styles.dragHandlePill} />
+          </TouchableOpacity>
 
-              <Badge
-                label={
-                  trackingInfo.state === 'active'
-                    ? 'STREAMING LIVE'
-                    : trackingInfo.state === 'waiting_for_gps'
-                    ? 'ACQUIRING FIX'
-                    : trackingInfo.state === 'permission_required'
-                    ? 'PERMISSION NEEDED'
-                    : trackingInfo.state === 'gps_disabled'
-                    ? 'GPS DISABLED'
-                    : trackingInfo.state === 'interrupted'
-                    ? 'INTERRUPTED'
-                    : 'STOPPED'
-                }
-                variant={
-                  trackingInfo.state === 'active'
-                    ? 'delivered'
-                    : trackingInfo.state === 'permission_required' || trackingInfo.state === 'gps_disabled'
-                    ? 'cancelled'
-                    : 'ready'
-                }
-              />
-            </View>
-
-            {/* GPS Diagnostic & Sync Details */}
-            <View style={styles.gpsDetailsRow}>
-              {trackingInfo.state === 'active' && (
-                <>
-                  <Text style={styles.gpsSyncText}>
-                    Synced: {trackingInfo.lastSyncedAt ? trackingInfo.lastSyncedAt.toLocaleTimeString() : 'Just now'} via{' '}
-                    <Text style={styles.boldText}>
-                      {trackingInfo.syncTransport === 'socket' ? 'Socket.IO' : 'REST Fallback'}
-                    </Text>
+          <View style={styles.sheetOrderHeader}>
+            <View style={styles.orderTitleRow}>
+              <Text style={styles.orderCodeText}>Order #{order.id.slice(-6).toUpperCase()}</Text>
+              {isOut && (
+                <View style={styles.liveGpsChip}>
+                  <View
+                    style={[
+                      styles.liveGpsDot,
+                      trackingInfo.state === 'active' ? styles.gpsDotGreen : styles.gpsDotAmber,
+                    ]}
+                  />
+                  <Text style={styles.liveGpsText}>
+                    {trackingInfo.state === 'active' ? 'LIVE GPS' : 'GPS SYNC'}
                   </Text>
-                  {trackingInfo.currentLocation?.accuracy ? (
-                    <Text style={styles.gpsAccuracyText}>
-                      Accuracy: ±{Math.round(trackingInfo.currentLocation.accuracy)}m
-                    </Text>
-                  ) : null}
-                </>
-              )}
-
-              {trackingInfo.state === 'waiting_for_gps' && (
-                <Text style={styles.gpsWarningText}>Acquiring high-accuracy satellite fix...</Text>
-              )}
-
-              {trackingInfo.state === 'permission_required' && (
-                <TouchableOpacity
-                  style={styles.gpsFixButton}
-                  onPress={() => riderLocationService.requestPermissions()}
-                >
-                  <Ionicons name="location-outline" size={14} color="#B91C1C" />
-                  <Text style={styles.gpsFixButtonText}>Grant Location Access</Text>
-                </TouchableOpacity>
-              )}
-
-              {trackingInfo.state === 'gps_disabled' && (
-                <Text style={styles.gpsWarningText}>
-                  Device GPS hardware is turned off. Please enable Location in Android settings.
-                </Text>
-              )}
-
-              {trackingInfo.state === 'interrupted' && (
-                <Text style={styles.gpsWarningText}>
-                  Network connection interrupted. Latest coordinate queued for re-sync.
-                </Text>
+                </View>
               )}
             </View>
-          </Card>
-        )}
+            <TouchableOpacity onPress={toggleSheet} style={styles.sheetExpandBtn} activeOpacity={0.7}>
+              <Ionicons
+                name={isSheetExpanded ? 'chevron-down' : 'chevron-up'}
+                size={18}
+                color={colors.charcoal}
+              />
+            </TouchableOpacity>
+          </View>
 
-        {/* Status Banner Card */}
-        <Card variant="outlined" style={styles.statusCard}>
-          <View style={styles.statusHeaderRow}>
-            <View>
-              <Text style={styles.statusCardLabel}>DELIVERY STATUS</Text>
-              <Text style={styles.statusCardValue}>
-                {isReady
-                  ? 'Ready for Store Pickup'
-                  : isOut
-                  ? 'Out for Delivery'
-                  : isDelivered
-                  ? 'Successfully Delivered'
-                  : order.status}
+          {/* 3-Step Horizontal Stepper: 1 Pickup — 2 Collect — 3 Delivered */}
+          <View style={styles.stepperContainer}>
+            {/* Step 1: Pickup */}
+            <View style={styles.stepItem}>
+              <View
+                style={[
+                  styles.stepCircle,
+                  isReady
+                    ? styles.stepCircleActive
+                    : isOut || isDelivered
+                    ? styles.stepCircleDone
+                    : styles.stepCirclePending,
+                ]}
+              >
+                {isOut || isDelivered ? (
+                  <Ionicons name="checkmark" size={14} color={colors.white} />
+                ) : (
+                  <Text style={[styles.stepNumText, isReady && styles.stepNumTextActive]}>1</Text>
+                )}
+              </View>
+              <Text style={[styles.stepLabel, (isReady || isOut || isDelivered) && styles.stepLabelActive]}>
+                Pickup
               </Text>
             </View>
 
-            <Badge
-              label={order.status.replace(/_/g, ' ')}
-              variant={isReady ? 'ready' : isOut ? 'out_for_delivery' : isDelivered ? 'delivered' : 'neutral'}
-            />
-          </View>
+            <View style={[styles.stepConnector, (isOut || isDelivered) && styles.stepConnectorActive]} />
 
-          <View style={styles.timestampRow}>
-            <Ionicons name="time-outline" size={14} color={colors.textSecondary} />
-            <Text style={styles.timestampText}>
-              Placed: {new Date(order.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-            </Text>
-          </View>
-        </Card>
-
-        {/* 1. Store Pickup Card */}
-        <Card variant="outlined" style={styles.sectionCard}>
-          <View style={styles.sectionHeaderRow}>
-            <View style={styles.sectionIconBadge}>
-              <Ionicons name="storefront" size={18} color={colors.charcoal} />
+            {/* Step 2: Collect */}
+            <View style={styles.stepItem}>
+              <View
+                style={[
+                  styles.stepCircle,
+                  isOut && !isCodCollected
+                    ? styles.stepCircleActive
+                    : isCodCollected || isDelivered
+                    ? styles.stepCircleDone
+                    : styles.stepCirclePending,
+                ]}
+              >
+                {isCodCollected || isDelivered ? (
+                  <Ionicons name="checkmark" size={14} color={colors.white} />
+                ) : (
+                  <Text style={[styles.stepNumText, isOut && !isCodCollected && styles.stepNumTextActive]}>2</Text>
+                )}
+              </View>
+              <Text
+                style={[
+                  styles.stepLabel,
+                  (isCodCollected || isDelivered || (isOut && !isCodCollected)) && styles.stepLabelActive,
+                ]}
+              >
+                Collect
+              </Text>
             </View>
-            <View style={styles.sectionTitleGroup}>
-              <Text style={styles.cardHeaderTitle}>Store Pickup Location</Text>
-              <Text style={styles.cardHeaderSub}>Origin Merchant</Text>
+
+            <View style={[styles.stepConnector, isDelivered && styles.stepConnectorActive]} />
+
+            {/* Step 3: Delivered */}
+            <View style={styles.stepItem}>
+              <View
+                style={[
+                  styles.stepCircle,
+                  isDelivered
+                    ? styles.stepCircleDone
+                    : isOut && isCodCollected
+                    ? styles.stepCircleActive
+                    : styles.stepCirclePending,
+                ]}
+              >
+                {isDelivered ? (
+                  <Ionicons name="checkmark" size={14} color={colors.white} />
+                ) : (
+                  <Text style={[styles.stepNumText, isOut && isCodCollected && styles.stepNumTextActive]}>3</Text>
+                )}
+              </View>
+              <Text style={[styles.stepLabel, isDelivered && styles.stepLabelActive]}>Delivered</Text>
             </View>
           </View>
+        </View>
 
-          <View style={styles.detailBlock}>
-            <Text style={styles.primaryEntityName}>{order.shop?.name || 'Local Merchant'}</Text>
-            <Text style={styles.entityAddress}>{order.shop?.address || 'Address unrecorded'}</Text>
-          </View>
-
-          {order.shop?.phone ? (
-            <TouchableOpacity
-              activeOpacity={0.7}
-              onPress={() => handleCall(order.shop?.phone, order.shop?.name)}
-              style={styles.callActionButton}
-              accessibilityRole="button"
-              accessibilityLabel={`Call store ${order.shop?.name}`}
-            >
-              <Ionicons name="call" size={16} color={colors.charcoal} />
-              <Text style={styles.callActionText}>Call Store: {order.shop.phone}</Text>
-            </TouchableOpacity>
+        {/* Scrollable Details Area: Product Details + Customer Delivery Point */}
+        <ScrollView
+          ref={scrollViewRef}
+          style={styles.sheetScroll}
+          contentContainerStyle={styles.sheetScrollContent}
+          showsVerticalScrollIndicator={false}
+          scrollEventThrottle={16}
+          onScroll={(e) => {
+            const y = e.nativeEvent.contentOffset.y;
+            scrollYRef.current = y;
+            if (!isSheetExpanded && y > 12) {
+              expandSheet();
+            }
+          }}
+        >
+          {actionSuccess ? (
+            <View style={styles.successAlert}>
+              <Ionicons name="checkmark-circle" size={18} color="#059669" />
+              <Text style={styles.successAlertText}>{actionSuccess}</Text>
+            </View>
           ) : null}
-        </Card>
 
-        {/* 2. Customer Dropoff Card */}
-        <Card variant="outlined" style={styles.sectionCard}>
-          <View style={styles.sectionHeaderRow}>
-            <View style={[styles.sectionIconBadge, styles.customerIconBadge]}>
-              <Ionicons name="location" size={18} color={colors.primaryRed} />
+          {/* Section 1: Product Details */}
+          <View style={styles.detailSection}>
+            <View style={styles.sectionHeaderRow}>
+              <View style={styles.sectionIconBadge}>
+                <Ionicons name="basket-outline" size={18} color={colors.charcoal} />
+              </View>
+              <View style={styles.sectionTitleGroup}>
+                <Text style={styles.sectionTitle}>Product Details</Text>
+                <Text style={styles.sectionSub}>{order.items?.length || 0} item(s) • Total ₹{order.totalAmount}</Text>
+              </View>
+              <Badge
+                label={
+                  isPaidOnline && isCodCollected
+                    ? 'Paid Online (UPI)'
+                    : isCodCollected
+                    ? 'COD Collected'
+                    : `COD ₹${order.totalAmount}`
+                }
+                variant={isCodCollected ? 'delivered' : 'cod'}
+              />
             </View>
-            <View style={styles.sectionTitleGroup}>
-              <Text style={styles.cardHeaderTitle}>Customer Delivery Point</Text>
-              <Text style={styles.cardHeaderSub}>Destination Doorstep</Text>
+
+            <View style={styles.itemsList}>
+              {(order.items || []).map((item, index) => (
+                <View key={`${item.product}-${index}`} style={styles.itemRow}>
+                  <View style={styles.itemQtyBadge}>
+                    <Text style={styles.itemQtyText}>{item.quantity}x</Text>
+                  </View>
+                  <Text style={styles.itemName} numberOfLines={2}>
+                    {item.name}
+                  </Text>
+                  <Text style={styles.itemPrice}>₹{item.price * item.quantity}</Text>
+                </View>
+              ))}
+            </View>
+
+            <View style={styles.totalsDivider} />
+            <View style={styles.totalRow}>
+              <Text style={styles.totalLabel}>
+                Items ₹{order.subtotal} + Delivery ₹{order.deliveryFee}
+                {(order.coinDiscount || order.coinsApplied || 0) > 0
+                  ? ` - ₹${Math.round(order.coinDiscount || order.coinsApplied || 0)} Coins`
+                  : ''}
+              </Text>
+              <Text style={styles.totalValue}>₹{Math.round(order.totalAmount)}</Text>
             </View>
           </View>
 
-          <View style={styles.detailBlock}>
+          {/* Section 2: Pickup Point Details (Single or Multi-Store with Checkmarks) */}
+          <View style={styles.detailSection}>
+            <View style={styles.sectionHeaderRow}>
+              <View style={styles.sectionIconBadge}>
+                <Ionicons name="storefront" size={18} color={colors.charcoal} />
+              </View>
+              <View style={styles.sectionTitleGroup}>
+                <Text style={styles.sectionTitle}>
+                  {isMultiStore ? 'Pickup Points (Check All Stores)' : 'Pickup Point Details'}
+                </Text>
+                <Text style={styles.sectionSub}>
+                  {isMultiStore
+                    ? `${isOut || isDelivered ? pickupStores.length : checkedStoresCount}/${pickupStores.length} stores picked up`
+                    : 'Origin Store'}
+                </Text>
+              </View>
+            </View>
+
+            {isMultiStore ? (
+              <View style={styles.multiStoreList}>
+                {pickupStores.map((store) => {
+                  const isChecked = isOut || isDelivered || Boolean(checkedStoreIds[store.key]);
+                  return (
+                    <View
+                      key={store.key}
+                      style={[styles.multiStoreCard, isChecked && styles.multiStoreCardChecked]}
+                    >
+                      <TouchableOpacity
+                        style={styles.storeCheckRow}
+                        onPress={() => isReady && toggleStoreChecked(store.key)}
+                        disabled={!isReady}
+                        activeOpacity={0.75}
+                        accessibilityRole="checkbox"
+                        accessibilityState={{ checked: isChecked }}
+                      >
+                        <View
+                          style={[
+                            styles.checkboxBox,
+                            isChecked && styles.checkboxBoxChecked,
+                          ]}
+                        >
+                          {isChecked && <Ionicons name="checkmark" size={15} color={colors.white} />}
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.primaryEntityName}>{store.name}</Text>
+                          <Text style={styles.entityAddress}>{store.address}</Text>
+                          {store.items.length > 0 && (
+                            <Text style={styles.storeItemsTag}>
+                              {store.items.map((it) => `${it.quantity}x ${it.name}`).join(', ')}
+                            </Text>
+                          )}
+                        </View>
+                      </TouchableOpacity>
+
+                      <View style={styles.storeMiniActions}>
+                        {store.phone ? (
+                          <TouchableOpacity
+                            onPress={() => handleCall(store.phone, store.name)}
+                            style={styles.storeMiniBtn}
+                          >
+                            <Ionicons name="call-outline" size={14} color={colors.charcoal} />
+                            <Text style={styles.storeMiniBtnText}>Call</Text>
+                          </TouchableOpacity>
+                        ) : null}
+                        {store.coords ? (
+                          <TouchableOpacity
+                            onPress={() =>
+                              riderLocationService.openTurnByTurnNavigation(
+                                store.coords!.lat,
+                                store.coords!.lng,
+                                store.name
+                              )
+                            }
+                            style={[styles.storeMiniBtn, styles.storeMiniNavBtn]}
+                          >
+                            <Ionicons name="navigate" size={14} color={colors.charcoal} />
+                            <Text style={styles.storeMiniBtnText}>Navigate</Text>
+                          </TouchableOpacity>
+                        ) : null}
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            ) : (
+              <>
+                <Text style={styles.primaryEntityName}>{order.shop?.name || 'Local Store'}</Text>
+                <Text style={styles.entityAddress}>{order.shop?.address || 'Store address unrecorded'}</Text>
+
+                <View style={styles.actionButtonsRow}>
+                  {order.shop?.phone ? (
+                    <TouchableOpacity
+                      activeOpacity={0.75}
+                      onPress={() => handleCall(order.shop?.phone, order.shop?.name)}
+                      style={styles.secondaryActionBtn}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Call store ${order.shop?.name}`}
+                    >
+                      <Ionicons name="call" size={16} color={colors.charcoal} />
+                      <Text style={styles.secondaryActionText}>Call Store</Text>
+                    </TouchableOpacity>
+                  ) : null}
+
+                  {shopCoords ? (
+                    <TouchableOpacity
+                      activeOpacity={0.75}
+                      onPress={() =>
+                        riderLocationService.openTurnByTurnNavigation(
+                          shopCoords.lat,
+                          shopCoords.lng,
+                          order.shop?.name || 'Pickup Store'
+                        )
+                      }
+                      style={styles.navActionBtn}
+                      accessibilityRole="button"
+                      accessibilityLabel="Navigate to Store"
+                    >
+                      <Ionicons name="navigate" size={16} color={colors.charcoal} />
+                      <Text style={styles.secondaryActionText}>Navigate to Store</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+              </>
+            )}
+          </View>
+
+          {/* Section 3: Customer Delivery Point (Call Customer only; in-app live map shows path) */}
+          <View style={styles.detailSection}>
+            <View style={styles.sectionHeaderRow}>
+              <View style={[styles.sectionIconBadge, styles.customerIconBadge]}>
+                <Ionicons name="location" size={18} color={colors.primaryRed} />
+              </View>
+              <View style={styles.sectionTitleGroup}>
+                <Text style={styles.sectionTitle}>Customer Delivery Point</Text>
+                <Text style={styles.sectionSub}>Dropoff Doorstep</Text>
+              </View>
+            </View>
+
             <Text style={styles.primaryEntityName}>{order.customerName || 'Valued Customer'}</Text>
             <Text style={styles.entityAddress}>{order.address || 'Address unrecorded'}</Text>
 
@@ -615,227 +943,91 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
                 <Text style={styles.instructionsText}>Note: {order.instructions}</Text>
               </View>
             ) : null}
-          </View>
 
-          {order.phone ? (
-            <TouchableOpacity
-              activeOpacity={0.7}
-              onPress={() => handleCall(order.phone, order.customerName)}
-              style={styles.callActionButton}
-              accessibilityRole="button"
-              accessibilityLabel={`Call customer ${order.customerName}`}
-            >
-              <Ionicons name="call" size={16} color={colors.charcoal} />
-              <Text style={styles.callActionText}>Call Customer: {order.phone}</Text>
-            </TouchableOpacity>
-          ) : null}
-
-          {/* Turn-by-Turn GPS Routing Button directly to Customer */}
-          {order.deliveryLocation?.lat && order.deliveryLocation?.lng ? (
-            <TouchableOpacity
-              activeOpacity={0.7}
-              onPress={() =>
-                riderLocationService.openTurnByTurnNavigation(
-                  order.deliveryLocation.lat,
-                  order.deliveryLocation.lng,
-                  order.address || order.customerName || 'Customer Doorstep'
-                )
-              }
-              style={[styles.callActionButton, { backgroundColor: colors.primaryYellow, marginTop: 8 }]}
-              accessibilityRole="button"
-              accessibilityLabel="Open Turn-by-Turn GPS Navigation to Customer"
-            >
-              <Ionicons name="navigate" size={16} color={colors.charcoal} />
-              <Text style={styles.callActionText}>
-                Open GPS Navigation ({order.deliveryLocation.lat.toFixed(4)}°, {order.deliveryLocation.lng.toFixed(4)}°)
-              </Text>
-            </TouchableOpacity>
-          ) : null}
-        </Card>
-
-        {/* Mappls In-App Map & Optimal Verified Legal Delivery Route */}
-        {order.deliveryLocation?.lat && order.deliveryLocation?.lng && (() => {
-          const shopLoc = order.shop?.location;
-          const shopCoords =
-            shopLoc?.coordinates && Array.isArray(shopLoc.coordinates) && shopLoc.coordinates.length >= 2
-              ? { lat: Number(shopLoc.coordinates[1]), lng: Number(shopLoc.coordinates[0]) }
-              : shopLoc?.lat && shopLoc?.lng
-              ? { lat: Number(shopLoc.lat), lng: Number(shopLoc.lng) }
-              : undefined;
-
-          const extraShops: RiderShopWaypoint[] =
-            routeWaypoints?.shops && routeWaypoints.shops.length > 0
-              ? routeWaypoints.shops
-              : (order.shops || []).reduce<RiderShopWaypoint[]>((acc, s) => {
-                  const loc = s.location;
-                  const sLat = loc?.coordinates && loc.coordinates.length >= 2 ? Number(loc.coordinates[1]) : Number(loc?.lat);
-                  const sLng = loc?.coordinates && loc.coordinates.length >= 2 ? Number(loc.coordinates[0]) : Number(loc?.lng);
-                  if (Number.isFinite(sLat) && Number.isFinite(sLng)) {
-                    acc.push({ id: s.id, name: s.name, lat: sLat, lng: sLng });
-                  }
-                  return acc;
-                }, []);
-
-          return (
-            <RiderMapplsMap
-              currentLocation={trackingInfo.currentLocation || order.riderLocation || null}
-              destinationLocation={order.deliveryLocation}
-              shopLocation={shopCoords}
-              additionalShops={extraShops}
-              shopName={order.shop?.name}
-              customerAddress={order.address}
-              customerName={order.customerName}
-              routeGeometry={shortestRoute?.geometry ?? null}
-              steps={shortestRoute?.steps ?? []}
-              routeProvider={shortestRoute?.source}
-              routeDistanceKm={shortestRoute?.distanceKm ?? null}
-              durationMinutes={shortestRoute?.durationMinutes ?? null}
-              onRefreshRoute={() => fetchRoute()}
-              isLoadingRoute={loadingRoute}
-            />
-          );
-        })()}
-
-        {/* 3. Items Summary Card */}
-        <Card variant="outlined" style={styles.sectionCard}>
-          <View style={styles.sectionHeaderRow}>
-            <View style={styles.sectionIconBadge}>
-              <Ionicons name="basket-outline" size={18} color={colors.charcoal} />
-            </View>
-            <View style={styles.sectionTitleGroup}>
-              <Text style={styles.cardHeaderTitle}>Package Contents</Text>
-              <Text style={styles.cardHeaderSub}>{order.items?.length || 0} unique item(s)</Text>
-            </View>
-          </View>
-
-          <View style={styles.itemsList}>
-            {(order.items || []).map((item, index) => (
-              <View key={`${item.product}-${index}`} style={styles.itemRow}>
-                <View style={styles.itemQtyBadge}>
-                  <Text style={styles.itemQtyText}>{item.quantity}x</Text>
-                </View>
-                <Text style={styles.itemName} numberOfLines={2}>
-                  {item.name}
-                </Text>
-                <Text style={styles.itemPrice}>₹{item.price * item.quantity}</Text>
+            {order.phone ? (
+              <View style={styles.actionButtonsRow}>
+                <TouchableOpacity
+                  activeOpacity={0.75}
+                  onPress={() => handleCall(order.phone, order.customerName)}
+                  style={styles.secondaryActionBtn}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Call customer ${order.customerName}`}
+                >
+                  <Ionicons name="call" size={16} color={colors.charcoal} />
+                  <Text style={styles.secondaryActionText}>Call Customer</Text>
+                </TouchableOpacity>
               </View>
-            ))}
+            ) : null}
           </View>
-        </Card>
+        </ScrollView>
 
-        {/* 4. Payment / COD Card */}
-        <Card variant="outlined" style={styles.codCard}>
-          <View style={styles.codHeaderRow}>
-            <View>
-              <Text style={styles.codCardHeading}>CASH ON DELIVERY (COD)</Text>
-              <Text style={styles.codAmountBig}>₹{order.totalAmount}</Text>
-            </View>
-
-            <Badge
-              label={isCodCollected ? 'Payment Collected' : 'Payment Pending'}
-              variant={isCodCollected ? 'delivered' : 'cod'}
-            />
-          </View>
-
-          <View style={styles.codBreakdown}>
-            <View style={styles.breakdownRow}>
-              <Text style={styles.breakdownLabel}>Subtotal</Text>
-              <Text style={styles.breakdownValue}>₹{order.subtotal}</Text>
-            </View>
-            <View style={styles.breakdownRow}>
-              <Text style={styles.breakdownLabel}>Delivery Fee</Text>
-              <Text style={styles.breakdownValue}>₹{order.deliveryFee}</Text>
-            </View>
-            <View style={[styles.breakdownRow, styles.totalRow]}>
-              <Text style={styles.totalLabel}>Total Payable by Customer</Text>
-              <Text style={styles.totalValue}>₹{order.totalAmount}</Text>
-            </View>
-          </View>
-
-          {/* Deposit Status Notice */}
-          <View
-            style={[
-              styles.depositNoticeBox,
-              isCodCollected ? styles.depositNoticeCollected : styles.depositNoticePending,
-            ]}
-          >
-            <Ionicons
-              name={isCodCollected ? 'wallet-outline' : 'alert-circle-outline'}
-              size={16}
-              color={isCodCollected ? '#1E40AF' : '#92400E'}
-            />
-            <Text
-              style={[
-                styles.depositNoticeText,
-                isCodCollected ? styles.depositTextCollected : styles.depositTextPending,
-              ]}
-            >
-              {isCodCollected
-                ? `Deposit Status: HELD BY RIDER. Please deposit ₹${order.totalAmount} at ${order.shop?.name || 'the shop'} upon trip completion.`
-                : 'Deposit Status: NOT COLLECTED. Collect exact cash at doorstep.'}
-            </Text>
-          </View>
-        </Card>
-      </ScrollView>
-
-      {/* Pinned Bottom Delivery Action Bar */}
-      <View style={styles.bottomActionBar}>
-        {isReady && (
-          <View style={styles.actionButtonWrapper}>
+        {/* Pinned Bottom Delivery Action Bar */}
+        <View style={styles.bottomActionBar}>
+          {isReady && (
             <Button
-              title="Confirm Store Pickup"
+              title={
+                allStoresChecked
+                  ? 'Out for Delivery (Picked Up All)'
+                  : `Check All Stores (${checkedStoresCount}/${pickupStores.length})`
+              }
               variant="primary"
               size="lg"
               loading={actionLoading}
-              disabled={actionLoading}
+              disabled={actionLoading || !allStoresChecked}
               onPress={() => setActiveModal('pickup')}
               icon={<Ionicons name="bag-check-outline" size={20} color={colors.charcoal} />}
               style={styles.fullWidthButton}
             />
-            <Text style={styles.actionHelperText}>
-              Verify package items before leaving the store
-            </Text>
-          </View>
-        )}
+          )}
 
-        {isOut && !isCodCollected && (
-          <View style={styles.actionButtonWrapper}>
-            <Button
-              title={`Collect Cash (₹${order.totalAmount})`}
-              variant="primary"
-              size="lg"
-              loading={actionLoading}
-              disabled={actionLoading}
-              onPress={() => setActiveModal('collect_cod')}
-              icon={<Ionicons name="cash-outline" size={20} color={colors.charcoal} />}
-              style={styles.fullWidthButton}
-            />
-            <Text style={styles.actionHelperText}>
-              Step 1: Collect exact cash from customer before delivery
-            </Text>
-          </View>
-        )}
+          {isOut && !isCodCollected && (
+            <View style={styles.dualPayRow}>
+              <Button
+                title={`Collect Cash (₹${Math.round(order.totalAmount)})`}
+                variant="primary"
+                size="md"
+                loading={actionLoading}
+                disabled={actionLoading}
+                onPress={() => setActiveModal('collect_cod')}
+                icon={<Ionicons name="cash-outline" size={18} color={colors.charcoal} />}
+                style={styles.dualPayHalfBtn}
+              />
+              <TouchableOpacity
+                style={styles.upiQrButton}
+                onPress={handleOpenUpiQr}
+                disabled={actionLoading || qrLoading}
+                activeOpacity={0.8}
+                accessibilityRole="button"
+                accessibilityLabel="Pay Online via UPI QR"
+              >
+                <Ionicons name="qr-code-outline" size={18} color={colors.white} />
+                <Text style={styles.upiQrButtonText}>Pay Online (UPI QR)</Text>
+              </TouchableOpacity>
+            </View>
+          )}
 
-        {isOut && isCodCollected && (
-          <View style={styles.actionButtonWrapper}>
-            <Button
-              title="Mark as Delivered"
-              variant="success"
-              size="lg"
-              loading={actionLoading}
-              disabled={actionLoading}
-              onPress={() => setActiveModal('delivered')}
-              icon={<Ionicons name="checkmark-circle-outline" size={20} color={colors.white} />}
-              style={styles.fullWidthButton}
-            />
-            <Text style={styles.actionHelperText}>
-              Step 2: Cash collected. Hand over package to customer
-            </Text>
-          </View>
-        )}
+          {isOut && isCodCollected && (
+            <View style={styles.deliveredBarWrap}>
+              {isPaidOnline && (
+                <View style={styles.paidOnlineBanner}>
+                  <Ionicons name="checkmark-circle" size={16} color="#059669" />
+                  <Text style={styles.paidOnlineBannerText}>Paid Online (UPI)</Text>
+                </View>
+              )}
+              <Button
+                title="Mark as Delivered"
+                variant="success"
+                size="lg"
+                loading={actionLoading}
+                disabled={actionLoading}
+                onPress={() => setActiveModal('delivered')}
+                icon={<Ionicons name="checkmark-circle-outline" size={20} color={colors.white} />}
+                style={styles.fullWidthButton}
+              />
+            </View>
+          )}
 
-        {isDelivered && (
-          <View style={styles.actionButtonWrapper}>
+          {isDelivered && (
             <Button
               title="Back to Task Board"
               variant="outline"
@@ -844,9 +1036,118 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
               icon={<Ionicons name="arrow-back-outline" size={18} color={colors.charcoal} />}
               style={styles.fullWidthButton}
             />
+          )}
+        </View>
+      </Animated.View>
+
+      {/* UPI QR Fallback Payment Modal */}
+      <Modal
+        visible={qrModalVisible}
+        transparent={true}
+        animationType="fade"
+        onRequestClose={() => setQrModalVisible(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.qrModalCard}>
+            <View style={styles.qrModalHeader}>
+              <Text style={styles.qrModalTitle}>Scan & Pay via UPI</Text>
+              <TouchableOpacity
+                onPress={() => setQrModalVisible(false)}
+                style={styles.qrCloseBtn}
+                accessibilityLabel="Close QR modal"
+              >
+                <Ionicons name="close" size={20} color={colors.charcoal} />
+              </TouchableOpacity>
+            </View>
+
+            {qrLoading ? (
+              <View style={styles.qrCenterState}>
+                <ActivityIndicator size="large" color={colors.charcoal} />
+                <Text style={styles.qrStatusSub}>Generating official JesFi UPI QR...</Text>
+              </View>
+            ) : upiPaidSuccess ? (
+              <View style={styles.qrCenterState}>
+                <View style={styles.qrSuccessIconWrap}>
+                  <Ionicons name="checkmark-circle" size={48} color="#059669" />
+                </View>
+                <Text style={styles.qrSuccessTitle}>UPI Payment Received</Text>
+                <Text style={styles.qrStatusSub}>
+                  ₹{Math.round((qrData?.amountPaise || order.totalAmount * 100) / 100)} verified. You can now mark the order delivered.
+                </Text>
+                <Button
+                  title="Continue to Delivery"
+                  variant="success"
+                  size="md"
+                  onPress={() => setQrModalVisible(false)}
+                  style={{ marginTop: spacing.md, width: '100%' }}
+                />
+              </View>
+            ) : qrError ? (
+              <View style={styles.qrCenterState}>
+                <Ionicons name="alert-circle-outline" size={40} color={colors.primaryRed} />
+                <Text style={styles.qrErrorText}>{qrError}</Text>
+                <Button
+                  title="Retry QR Generation"
+                  variant="primary"
+                  size="md"
+                  onPress={handleOpenUpiQr}
+                  style={{ marginTop: spacing.md, width: '100%' }}
+                />
+              </View>
+            ) : qrSecondsLeft <= 0 || qrData?.qrStatus === 'closed' || qrData?.qrStatus === 'expired' ? (
+              <View style={styles.qrCenterState}>
+                <Ionicons name="time-outline" size={42} color="#B45309" />
+                <Text style={styles.qrExpiredTitle}>QR Expired</Text>
+                <Text style={styles.qrStatusSub}>
+                  This QR code has expired. Generate a fresh QR code or switch to Collect Cash.
+                </Text>
+                <Button
+                  title="QR Expired — Generate New QR"
+                  variant="primary"
+                  size="md"
+                  onPress={handleOpenUpiQr}
+                  style={{ marginTop: spacing.md, width: '100%' }}
+                />
+              </View>
+            ) : (
+              <View style={styles.qrBody}>
+                <View style={styles.qrDirectedBadge}>
+                  <Ionicons name="shield-checkmark" size={14} color="#065F46" />
+                  <Text style={styles.qrDirectedText}>Directed to JesFi Official</Text>
+                </View>
+
+                <Text style={styles.qrAmountText}>
+                  ₹{Math.round((qrData?.amountPaise || order.totalAmount * 100) / 100)}
+                </Text>
+
+                {qrData?.qrImageUrl ? (
+                  <View style={styles.qrImageFrame}>
+                    <Image
+                      source={{ uri: qrData.qrImageUrl }}
+                      style={styles.qrImage}
+                      resizeMode="contain"
+                    />
+                  </View>
+                ) : null}
+
+                <View style={styles.qrTimerRow}>
+                  <Ionicons name="time-outline" size={15} color={colors.charcoal} />
+                  <Text style={styles.qrTimerText}>
+                    Expires in {formatCountdown(qrSecondsLeft)} • Waiting for payment...
+                  </Text>
+                </View>
+
+                <TouchableOpacity
+                  onPress={() => setQrModalVisible(false)}
+                  style={styles.switchToCashBtn}
+                >
+                  <Text style={styles.switchToCashText}>Switch back to Collect Cash</Text>
+                </TouchableOpacity>
+              </View>
+            )}
           </View>
-        )}
-      </View>
+        </View>
+      </Modal>
 
       {/* Confirmation Modals */}
       <Modal
@@ -857,7 +1158,6 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
       >
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
-            {/* Modal Type: Confirm Pickup */}
             {activeModal === 'pickup' && (
               <>
                 <View style={styles.modalIconBox}>
@@ -869,7 +1169,7 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
                   <Text style={styles.modalBoldText}>{order.shop?.name || 'the store'}</Text>?
                 </Text>
                 <Text style={styles.modalSubnote}>
-                  Confirming pickup moves this order to "Out for Delivery" and begins live GPS location tracking for the customer.
+                  Confirming pickup moves this order to "Out for Delivery" and begins live GPS tracking.
                 </Text>
 
                 <View style={styles.modalButtonRow}>
@@ -894,7 +1194,6 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
               </>
             )}
 
-            {/* Modal Type: Collect Cash */}
             {activeModal === 'collect_cod' && (
               <>
                 <View style={[styles.modalIconBox, styles.modalCashIconBox]}>
@@ -908,9 +1207,6 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
                 <Text style={styles.modalBody}>
                   Have you received exactly ₹{order.totalAmount} in cash from{' '}
                   <Text style={styles.modalBoldText}>{order.customerName}</Text>?
-                </Text>
-                <Text style={styles.modalSubnote}>
-                  This amount will be recorded as "Held by Rider" until you deposit it at the store.
                 </Text>
 
                 <View style={styles.modalButtonRow}>
@@ -935,7 +1231,6 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
               </>
             )}
 
-            {/* Modal Type: Mark Delivered */}
             {activeModal === 'delivered' && (
               <>
                 <View style={[styles.modalIconBox, styles.modalDeliveredIconBox]}>
@@ -946,9 +1241,6 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
                   Confirm that the package has been safely handed over to{' '}
                   <Text style={styles.modalBoldText}>{order.customerName}</Text> at{' '}
                   <Text style={styles.modalBoldText}>{order.address}</Text>.
-                </Text>
-                <Text style={styles.modalSubnote}>
-                  Payment has already been collected. Marking as delivered will stop GPS tracking and complete this delivery.
                 </Text>
 
                 <View style={styles.modalButtonRow}>
@@ -1008,63 +1300,183 @@ const styles = StyleSheet.create({
     fontSize: typography.sizes.sm,
     color: colors.textSecondary,
     textAlign: 'center',
-    lineHeight: 20,
   },
   retryButton: {
     marginTop: spacing.sm,
-  },
-  scrollContent: {
-    padding: spacing.lg,
-    paddingBottom: 120, // ensure space for sticky bottom action bar
+    minWidth: 140,
   },
 
-  // Stepper
+  // Bottom Map Layer
+  mapLayer: {
+    width: '100%',
+    position: 'relative',
+    backgroundColor: '#E5E7EB',
+    zIndex: 1,
+  },
+  mapFallbackBox: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  mapFallbackText: {
+    fontSize: typography.sizes.sm,
+    color: colors.textSecondary,
+  },
+  floatingBackBtn: {
+    position: 'absolute',
+    top: 10,
+    left: 12,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: 'rgba(255,255,255,0.96)',
+    borderWidth: 1,
+    borderColor: colors.borderGrey,
+    alignItems: 'center',
+    justifyContent: 'center',
+    elevation: 4,
+    shadowColor: '#000',
+    shadowOpacity: 0.14,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 2 },
+  },
+
+  // Upper Sheet Layer
+  upperSheetLayer: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 10,
+    backgroundColor: colors.white,
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
+    borderTopWidth: 1,
+    borderLeftWidth: 1,
+    borderRightWidth: 1,
+    borderColor: colors.borderGrey,
+    elevation: 10,
+    shadowColor: '#000',
+    shadowOpacity: 0.14,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: -4 },
+    overflow: 'hidden',
+  },
+  sheetTopRegion: {
+    backgroundColor: colors.white,
+    paddingHorizontal: spacing.lg,
+    paddingBottom: spacing.sm,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.borderGrey,
+  },
+  dragHandleTouchArea: {
+    alignItems: 'center',
+    paddingTop: 10,
+    paddingBottom: 6,
+  },
+  dragHandlePill: {
+    width: 44,
+    height: 4.5,
+    borderRadius: 3,
+    backgroundColor: '#D1D5DB',
+  },
+  sheetOrderHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: spacing.sm,
+  },
+  orderTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  orderCodeText: {
+    fontSize: typography.sizes.md,
+    fontWeight: typography.weights.heavy,
+    color: colors.charcoal,
+  },
+  liveGpsChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#ECFDF5',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+  },
+  liveGpsDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+  },
+  gpsDotGreen: {
+    backgroundColor: '#059669',
+  },
+  gpsDotAmber: {
+    backgroundColor: '#D97706',
+  },
+  liveGpsText: {
+    fontSize: 10,
+    fontWeight: typography.weights.bold,
+    color: '#065F46',
+  },
+  sheetExpandBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: colors.surfaceSubtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  // 1 - 2 - 3 Stepper
   stepperContainer: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: '#F9FAFB',
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.md,
-    borderRadius: radii.md,
-    marginBottom: spacing.md,
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
+    paddingVertical: 6,
+    paddingHorizontal: 4,
   },
   stepItem: {
     alignItems: 'center',
     gap: 4,
   },
   stepCircle: {
-    width: 26,
-    height: 26,
-    borderRadius: 13,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
+    borderWidth: 1.5,
   },
   stepCirclePending: {
-    backgroundColor: '#E5E7EB',
+    backgroundColor: colors.surfaceSubtle,
+    borderColor: colors.borderGrey,
   },
   stepCircleActive: {
     backgroundColor: colors.primaryYellow,
-    borderWidth: 2,
     borderColor: colors.charcoal,
   },
   stepCircleDone: {
-    backgroundColor: '#10B981',
+    backgroundColor: colors.successGreen,
+    borderColor: colors.successGreen,
   },
   stepNumText: {
-    fontSize: typography.sizes.xs,
+    fontSize: 12,
     fontWeight: typography.weights.bold,
-    color: colors.textSecondary,
+    color: colors.textMuted,
   },
   stepNumTextActive: {
     color: colors.charcoal,
   },
   stepLabel: {
     fontSize: 11,
-    fontWeight: typography.weights.medium,
-    color: colors.textSecondary,
+    fontWeight: typography.weights.semibold,
+    color: colors.textMuted,
   },
   stepLabelActive: {
     color: colors.charcoal,
@@ -1073,510 +1485,498 @@ const styles = StyleSheet.create({
   stepConnector: {
     flex: 1,
     height: 2,
-    backgroundColor: '#E5E7EB',
-    marginHorizontal: spacing.xs,
+    backgroundColor: colors.borderGrey,
     marginBottom: 16,
+    marginHorizontal: 6,
   },
   stepConnectorActive: {
-    backgroundColor: '#10B981',
+    backgroundColor: colors.successGreen,
   },
 
-  // Live GPS Banner Card
-  gpsBannerCard: {
-    backgroundColor: '#F0FDF4',
-    borderColor: '#BBF7D0',
-    padding: spacing.md,
-    marginBottom: spacing.md,
-    gap: spacing.xs,
-  },
-  gpsHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  gpsTitleGroup: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.xs,
-  },
-  gpsPulseDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-  },
-  gpsDotActive: {
-    backgroundColor: '#10B981',
-  },
-  gpsDotWarning: {
-    backgroundColor: '#F59E0B',
-  },
-  gpsDotPending: {
-    backgroundColor: '#9CA3AF',
-  },
-  gpsTitleText: {
-    fontSize: 11,
-    fontWeight: typography.weights.heavy,
-    color: '#166534',
-    letterSpacing: 0.5,
-  },
-  gpsDetailsRow: {
-    gap: 2,
-    marginTop: 2,
-  },
-  gpsSyncText: {
-    fontSize: typography.sizes.xs,
-    color: '#14532D',
-  },
-  boldText: {
-    fontWeight: typography.weights.bold,
-  },
-  gpsAccuracyText: {
-    fontSize: 10,
-    color: '#15803D',
-  },
-  gpsWarningText: {
-    fontSize: typography.sizes.xs,
-    color: '#92400E',
-    fontWeight: typography.weights.medium,
-  },
-  gpsFixButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#FEE2E2',
-    paddingVertical: 4,
-    paddingHorizontal: 8,
-    borderRadius: radii.sm,
-    alignSelf: 'flex-start',
-    marginTop: 4,
-  },
-  gpsFixButtonText: {
-    fontSize: 11,
-    fontWeight: typography.weights.bold,
-    color: '#991B1B',
-  },
-
-  // Navigation Card
-  navigationCard: {
-    padding: spacing.md,
-    backgroundColor: '#FFFBEB',
-    borderColor: '#FDE68A',
-    marginBottom: spacing.md,
-    gap: spacing.sm,
-  },
-  navHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-  },
-  navIconBox: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: '#FEF3C7',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  navTitleGroup: {
+  // Scroll Content
+  sheetScroll: {
     flex: 1,
   },
-  navCardTitle: {
-    fontSize: typography.sizes.sm,
-    fontWeight: typography.weights.bold,
-    color: '#854D0E',
+  sheetScrollContent: {
+    padding: spacing.lg,
+    gap: spacing.md,
+    paddingBottom: spacing.xl,
   },
-  navCardSub: {
-    fontSize: typography.sizes.xs,
-    color: '#92400E',
-    fontWeight: typography.weights.semibold,
-  },
-  coordDisplayBox: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    backgroundColor: colors.white,
-    padding: spacing.sm,
-    borderRadius: radii.sm,
-    borderWidth: 1,
-    borderColor: '#FEF3C7',
-    gap: spacing.sm,
-  },
-  coordCol: {
-    flex: 1,
-    gap: 2,
-  },
-  coordLabel: {
-    fontSize: 9,
-    fontWeight: typography.weights.bold,
-    color: colors.textSecondary,
-    letterSpacing: 0.3,
-  },
-  coordValue: {
-    fontSize: typography.sizes.xs,
-    fontWeight: typography.weights.medium,
-    color: colors.charcoal,
-  },
-  navigateButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing.sm,
-    backgroundColor: colors.primaryYellow,
-    paddingVertical: 11,
-    paddingHorizontal: spacing.md,
-    borderRadius: radii.md,
-    borderWidth: 1,
-    borderColor: colors.charcoal,
-  },
-  navigateButtonText: {
-    fontSize: typography.sizes.sm,
-    fontWeight: typography.weights.bold,
-    color: colors.charcoal,
-  },
-
-  // Alerts & Celebration
   successAlert: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.sm,
+    gap: 8,
     backgroundColor: '#ECFDF5',
-    borderColor: '#A7F3D0',
     borderWidth: 1,
+    borderColor: '#A7F3D0',
+    borderRadius: radii.md,
     padding: spacing.sm,
-    borderRadius: radii.sm,
-    marginBottom: spacing.md,
   },
   successAlertText: {
-    fontSize: typography.sizes.xs,
+    flex: 1,
+    fontSize: 12,
     color: '#065F46',
     fontWeight: typography.weights.semibold,
-    flex: 1,
   },
-  celebrationCard: {
-    backgroundColor: '#ECFDF5',
-    borderColor: '#A7F3D0',
+  detailSection: {
+    backgroundColor: colors.white,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    borderColor: colors.borderGrey,
     padding: spacing.md,
-    marginBottom: spacing.md,
-  },
-  celebrationHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.md,
-  },
-  celebrationIconBox: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    backgroundColor: '#D1FAE5',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  celebrationTextGroup: {
-    flex: 1,
-  },
-  celebrationTitle: {
-    fontSize: typography.sizes.md,
-    fontWeight: typography.weights.bold,
-    color: '#065F46',
-  },
-  celebrationSubtitle: {
-    fontSize: typography.sizes.xs,
-    color: '#047857',
-    marginTop: 2,
-    lineHeight: 16,
-  },
-
-  // Status Card
-  statusCard: {
-    padding: spacing.md,
-    backgroundColor: colors.surfaceSubtle,
-    marginBottom: spacing.md,
-    gap: spacing.xs,
-  },
-  statusHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-  },
-  statusCardLabel: {
-    fontSize: typography.sizes.xs,
-    fontWeight: typography.weights.bold,
-    color: colors.textSecondary,
-    letterSpacing: 0.5,
-  },
-  statusCardValue: {
-    fontSize: typography.sizes.md,
-    fontWeight: typography.weights.bold,
-    color: colors.charcoal,
-    marginTop: 2,
-  },
-  timestampRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    marginTop: spacing.xs,
-  },
-  timestampText: {
-    fontSize: typography.sizes.xs,
-    color: colors.textSecondary,
-  },
-
-  // Section Cards
-  sectionCard: {
-    padding: spacing.md,
-    marginBottom: spacing.md,
-    gap: spacing.sm,
   },
   sectionHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.sm,
+    gap: 10,
+    marginBottom: spacing.sm,
   },
   sectionIconBadge: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: '#FEF08A',
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: colors.surfaceSubtle,
     alignItems: 'center',
     justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: colors.borderGrey,
   },
   customerIconBadge: {
-    backgroundColor: '#FEE2E2',
+    backgroundColor: '#FEF2F2',
+    borderColor: '#FECACA',
   },
   sectionTitleGroup: {
     flex: 1,
   },
-  cardHeaderTitle: {
-    fontSize: typography.sizes.sm,
+  sectionTitle: {
+    fontSize: 14,
     fontWeight: typography.weights.bold,
     color: colors.charcoal,
   },
-  cardHeaderSub: {
-    fontSize: typography.sizes.xs,
+  sectionSub: {
+    fontSize: 12,
     color: colors.textSecondary,
-  },
-  detailBlock: {
-    paddingVertical: spacing.xs,
-    gap: 2,
-  },
-  primaryEntityName: {
-    fontSize: typography.sizes.md,
-    fontWeight: typography.weights.bold,
-    color: colors.charcoal,
-  },
-  entityAddress: {
-    fontSize: typography.sizes.sm,
-    color: colors.textSecondary,
-    lineHeight: 18,
-  },
-  instructionsBox: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: spacing.xs,
-    backgroundColor: '#FEF3C7',
-    padding: spacing.sm,
-    borderRadius: radii.sm,
-    marginTop: spacing.xs,
-  },
-  instructionsText: {
-    fontSize: typography.sizes.xs,
-    color: '#92400E',
-    flex: 1,
-    fontWeight: typography.weights.medium,
-  },
-  callActionButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing.sm,
-    backgroundColor: colors.primaryYellow,
-    paddingVertical: 10,
-    paddingHorizontal: spacing.md,
-    borderRadius: radii.md,
-    marginTop: spacing.xs,
-  },
-  callActionText: {
-    fontSize: typography.sizes.sm,
-    fontWeight: typography.weights.bold,
-    color: colors.charcoal,
   },
 
-  // Items List
+  // Items
   itemsList: {
-    gap: spacing.sm,
+    gap: 8,
+    marginTop: 4,
   },
   itemRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: spacing.xs,
+    gap: 10,
   },
   itemQtyBadge: {
-    backgroundColor: colors.lightGrey,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: 2,
-    borderRadius: radii.sm,
-    marginRight: spacing.sm,
+    backgroundColor: colors.surfaceSubtle,
+    borderWidth: 1,
+    borderColor: colors.borderGrey,
+    borderRadius: 6,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
   },
   itemQtyText: {
-    fontSize: typography.sizes.xs,
+    fontSize: 12,
     fontWeight: typography.weights.bold,
     color: colors.charcoal,
   },
   itemName: {
     flex: 1,
-    fontSize: typography.sizes.sm,
-    color: colors.charcoal,
-  },
-  itemPrice: {
-    fontSize: typography.sizes.sm,
-    fontWeight: typography.weights.bold,
-    color: colors.charcoal,
-    marginLeft: spacing.sm,
-  },
-
-  // COD Card
-  codCard: {
-    padding: spacing.md,
-    backgroundColor: '#FFFDF0',
-    borderColor: '#FDE68A',
-    gap: spacing.md,
-  },
-  codHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    borderBottomWidth: 1,
-    borderBottomColor: '#FEF3C7',
-    paddingBottom: spacing.sm,
-  },
-  codCardHeading: {
-    fontSize: typography.sizes.xs,
-    fontWeight: typography.weights.bold,
-    color: '#92400E',
-    letterSpacing: 0.5,
-  },
-  codAmountBig: {
-    fontSize: typography.sizes.xxl,
-    fontWeight: typography.weights.heavy,
-    color: colors.charcoal,
-    marginTop: 2,
-  },
-  codBreakdown: {
-    gap: spacing.xs,
-  },
-  breakdownRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  breakdownLabel: {
-    fontSize: typography.sizes.xs,
-    color: colors.textSecondary,
-  },
-  breakdownValue: {
-    fontSize: typography.sizes.xs,
+    fontSize: 13.5,
     fontWeight: typography.weights.medium,
     color: colors.charcoal,
   },
-  totalRow: {
-    borderTopWidth: 1,
-    borderTopColor: '#FEF3C7',
-    paddingTop: spacing.xs,
-    marginTop: spacing.xs,
-  },
-  totalLabel: {
-    fontSize: typography.sizes.sm,
+  itemPrice: {
+    fontSize: 13.5,
     fontWeight: typography.weights.bold,
     color: colors.charcoal,
   },
+  totalsDivider: {
+    height: 1,
+    backgroundColor: colors.borderGrey,
+    marginVertical: spacing.sm,
+  },
+  totalRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  totalLabel: {
+    fontSize: 12,
+    color: colors.textSecondary,
+    fontWeight: typography.weights.medium,
+  },
   totalValue: {
-    fontSize: typography.sizes.md,
+    fontSize: 16,
     fontWeight: typography.weights.heavy,
     color: colors.charcoal,
   },
-  depositNoticeBox: {
+
+  // Customer Delivery Point
+  primaryEntityName: {
+    fontSize: 15,
+    fontWeight: typography.weights.bold,
+    color: colors.charcoal,
+    marginBottom: 2,
+  },
+  entityAddress: {
+    fontSize: 13,
+    color: colors.textSecondary,
+    lineHeight: 19,
+  },
+  instructionsBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.xs,
-    padding: spacing.sm,
+    gap: 6,
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
     borderRadius: radii.sm,
+    padding: 8,
+    marginTop: 8,
   },
-  depositNoticePending: {
-    backgroundColor: '#FEF3C7',
-  },
-  depositNoticeCollected: {
-    backgroundColor: '#DBEAFE',
-  },
-  depositNoticeText: {
-    fontSize: typography.sizes.xs,
-    fontWeight: typography.weights.semibold,
+  instructionsText: {
     flex: 1,
-    lineHeight: 16,
-  },
-  depositTextPending: {
+    fontSize: 12,
     color: '#92400E',
+    fontWeight: typography.weights.medium,
   },
-  depositTextCollected: {
-    color: '#1E40AF',
+  actionButtonsRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: spacing.md,
+  },
+  secondaryActionBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: colors.surfaceSubtle,
+    borderWidth: 1,
+    borderColor: colors.borderGrey,
+    borderRadius: radii.md,
+    paddingVertical: 10,
+  },
+  navActionBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: colors.primaryYellow,
+    borderWidth: 1,
+    borderColor: colors.charcoal,
+    borderRadius: radii.md,
+    paddingVertical: 10,
+  },
+  secondaryActionText: {
+    fontSize: 13,
+    fontWeight: typography.weights.bold,
+    color: colors.charcoal,
+  },
+  storePickupStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: spacing.sm,
+    padding: 10,
+    borderRadius: radii.md,
+    backgroundColor: colors.surfaceSubtle,
+    borderWidth: 1,
+    borderColor: colors.borderGrey,
+  },
+  storeStripTitle: {
+    fontSize: 12.5,
+    fontWeight: typography.weights.bold,
+    color: colors.charcoal,
+  },
+  storeStripAddress: {
+    fontSize: 11.5,
+    color: colors.textSecondary,
+  },
+  storeCallChip: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: colors.white,
+    borderWidth: 1,
+    borderColor: colors.borderGrey,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  multiStoreList: {
+    gap: 10,
+    marginTop: 4,
+  },
+  multiStoreCard: {
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.borderGrey,
+    backgroundColor: colors.surfaceSubtle,
+    padding: spacing.sm + 2,
+  },
+  multiStoreCardChecked: {
+    borderColor: '#86EFAC',
+    backgroundColor: '#F0FDF4',
+  },
+  storeCheckRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+  },
+  checkboxBox: {
+    width: 24,
+    height: 24,
+    borderRadius: 7,
+    borderWidth: 1.8,
+    borderColor: colors.charcoal,
+    backgroundColor: colors.white,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 2,
+  },
+  checkboxBoxChecked: {
+    backgroundColor: colors.successGreen,
+    borderColor: colors.successGreen,
+  },
+  storeItemsTag: {
+    fontSize: 11.5,
+    color: colors.charcoal,
+    fontWeight: typography.weights.semibold,
+    marginTop: 4,
+  },
+  storeMiniActions: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 8,
+    paddingLeft: 34,
+  },
+  storeMiniBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: radii.sm,
+    backgroundColor: colors.white,
+    borderWidth: 1,
+    borderColor: colors.borderGrey,
+  },
+  storeMiniNavBtn: {
+    backgroundColor: colors.primaryYellow,
+    borderColor: colors.charcoal,
+  },
+  storeMiniBtnText: {
+    fontSize: 12,
+    fontWeight: typography.weights.bold,
+    color: colors.charcoal,
   },
 
-  // Sticky Bottom Action Bar
+  // Bottom Action Bar
   bottomActionBar: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
     backgroundColor: colors.white,
     borderTopWidth: 1,
     borderTopColor: colors.borderGrey,
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.md,
-    paddingBottom: spacing.xl,
-    shadowColor: colors.charcoal,
-    shadowOffset: { width: 0, height: -3 },
-    shadowOpacity: 0.1,
-    shadowRadius: 5,
-    elevation: 8,
-  },
-  actionButtonWrapper: {
-    gap: spacing.xs,
   },
   fullWidthButton: {
     width: '100%',
   },
-  actionHelperText: {
-    fontSize: typography.sizes.xs,
+  dualPayRow: {
+    flexDirection: 'row',
+    gap: 10,
+    width: '100%',
+  },
+  dualPayHalfBtn: {
+    flex: 1,
+  },
+  upiQrButton: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: colors.charcoal,
+    borderRadius: radii.md,
+    paddingVertical: 12,
+    paddingHorizontal: 10,
+  },
+  upiQrButtonText: {
+    fontSize: 13.5,
+    fontWeight: typography.weights.bold,
+    color: colors.white,
+  },
+  deliveredBarWrap: {
+    width: '100%',
+    gap: 8,
+  },
+  paidOnlineBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    borderRadius: radii.md,
+    paddingVertical: 6,
+  },
+  paidOnlineBannerText: {
+    fontSize: 12.5,
+    fontWeight: typography.weights.bold,
+    color: '#065F46',
+  },
+  qrModalCard: {
+    backgroundColor: colors.white,
+    borderRadius: 22,
+    padding: spacing.xl,
+  },
+  qrModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: spacing.md,
+  },
+  qrModalTitle: {
+    fontSize: typography.sizes.lg,
+    fontWeight: typography.weights.heavy,
+    color: colors.charcoal,
+  },
+  qrCloseBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: colors.lightGrey,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  qrCenterState: {
+    alignItems: 'center',
+    paddingVertical: spacing.lg,
+    gap: 10,
+  },
+  qrSuccessIconWrap: {
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+    backgroundColor: '#DCFCE7',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  qrSuccessTitle: {
+    fontSize: 18,
+    fontWeight: typography.weights.heavy,
+    color: '#065F46',
+  },
+  qrExpiredTitle: {
+    fontSize: 17,
+    fontWeight: typography.weights.bold,
+    color: '#B45309',
+  },
+  qrErrorText: {
+    fontSize: 13,
+    color: colors.primaryRed,
+    textAlign: 'center',
+    fontWeight: typography.weights.semibold,
+  },
+  qrStatusSub: {
+    fontSize: 13,
     color: colors.textSecondary,
     textAlign: 'center',
-    marginTop: 2,
+    lineHeight: 19,
+  },
+  qrBody: {
+    alignItems: 'center',
+  },
+  qrDirectedBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+    marginBottom: 8,
+  },
+  qrDirectedText: {
+    fontSize: 11.5,
+    fontWeight: typography.weights.bold,
+    color: '#065F46',
+  },
+  qrAmountText: {
+    fontSize: 28,
+    fontWeight: typography.weights.heavy,
+    color: colors.charcoal,
+    marginBottom: 12,
+  },
+  qrImageFrame: {
+    width: 240,
+    height: 240,
+    borderRadius: 16,
+    borderWidth: 1.5,
+    borderColor: colors.borderGrey,
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+    marginBottom: 12,
+  },
+  qrImage: {
+    width: 440,
+    height: 660,
+    transform: [{ translateY: -8 }],
+  },
+  qrTimerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    borderRadius: radii.md,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    marginBottom: 12,
+  },
+  qrTimerText: {
+    fontSize: 12,
+    fontWeight: typography.weights.bold,
+    color: '#92400E',
+  },
+  switchToCashBtn: {
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+  },
+  switchToCashText: {
+    fontSize: 12.5,
+    fontWeight: typography.weights.bold,
+    color: colors.charcoal,
+    textDecorationLine: 'underline',
   },
 
-  // Modal Styles
+  // Modals
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.55)',
+    backgroundColor: 'rgba(0,0,0,0.5)',
     justifyContent: 'center',
-    alignItems: 'center',
     padding: spacing.xl,
   },
   modalContent: {
     backgroundColor: colors.white,
-    borderRadius: radii.lg,
+    borderRadius: 20,
     padding: spacing.xl,
-    width: '100%',
-    maxWidth: 380,
     alignItems: 'center',
-    shadowColor: colors.charcoal,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.25,
-    shadowRadius: 10,
-    elevation: 10,
   },
   modalIconBox: {
-    width: 60,
-    height: 60,
-    borderRadius: 30,
-    backgroundColor: '#FEF08A',
+    width: 58,
+    height: 58,
+    borderRadius: 29,
+    backgroundColor: colors.primaryYellow,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: spacing.md,
@@ -1585,60 +1985,58 @@ const styles = StyleSheet.create({
     backgroundColor: '#FEF3C7',
   },
   modalDeliveredIconBox: {
-    backgroundColor: '#D1FAE5',
+    backgroundColor: '#DCFCE7',
   },
   modalTitle: {
     fontSize: typography.sizes.lg,
     fontWeight: typography.weights.bold,
     color: colors.charcoal,
+    marginBottom: spacing.sm,
     textAlign: 'center',
-    marginBottom: spacing.xs,
-  },
-  modalAmountBox: {
-    backgroundColor: '#FFFDF0',
-    borderColor: '#FDE68A',
-    borderWidth: 1,
-    paddingVertical: spacing.sm,
-    paddingHorizontal: spacing.lg,
-    borderRadius: radii.md,
-    alignItems: 'center',
-    marginVertical: spacing.sm,
-  },
-  modalAmountLabel: {
-    fontSize: 10,
-    fontWeight: typography.weights.bold,
-    color: '#92400E',
-    letterSpacing: 0.5,
-  },
-  modalAmountValue: {
-    fontSize: 28,
-    fontWeight: typography.weights.heavy,
-    color: colors.charcoal,
-    marginTop: 2,
   },
   modalBody: {
     fontSize: typography.sizes.sm,
     color: colors.textSecondary,
     textAlign: 'center',
     lineHeight: 20,
-    marginVertical: spacing.xs,
+    marginBottom: spacing.sm,
   },
   modalBoldText: {
-    color: colors.charcoal,
     fontWeight: typography.weights.bold,
+    color: colors.charcoal,
   },
   modalSubnote: {
-    fontSize: typography.sizes.xs,
+    fontSize: 12,
     color: colors.textMuted,
     textAlign: 'center',
-    marginTop: spacing.xs,
     marginBottom: spacing.lg,
-    fontStyle: 'italic',
+  },
+  modalAmountBox: {
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    borderRadius: radii.md,
+    paddingVertical: 10,
+    paddingHorizontal: 20,
+    alignItems: 'center',
+    marginBottom: spacing.md,
+  },
+  modalAmountLabel: {
+    fontSize: 10,
+    fontWeight: typography.weights.bold,
+    color: '#92400E',
+    letterSpacing: 0.8,
+  },
+  modalAmountValue: {
+    fontSize: 22,
+    fontWeight: typography.weights.heavy,
+    color: colors.charcoal,
   },
   modalButtonRow: {
     flexDirection: 'row',
     gap: spacing.md,
     width: '100%',
+    marginTop: spacing.sm,
   },
   modalHalfButton: {
     flex: 1,

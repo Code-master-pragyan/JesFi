@@ -2,11 +2,11 @@
 
 buildscript {
   repositories {
-    maven { url 'https://maven.mappls.com/repository/mappls/' }
     google()
     mavenCentral()
   }
   dependencies {
+        classpath 'com.google.gms:google-services:4.4.1'
     classpath('com.android.tools.build:gradle')
     classpath('com.facebook.react:react-native-gradle-plugin')
     classpath('org.jetbrains.kotlin:kotlin-gradle-plugin')
@@ -15,10 +15,17 @@ buildscript {
 
 allprojects {
   repositories {
-    maven { url 'https://maven.mappls.com/repository/mappls/' }
     google()
     mavenCentral()
     maven { url 'https://www.jitpack.io' }
+  }
+}
+
+subprojects { sub ->
+  sub.plugins.withId("com.android.library") {
+    try {
+      sub.android.externalNativeBuild.cmake.buildStagingDirectory = new File("C:/jesfi-cxx/r-${sub.name}")
+    } catch (Exception ignored) {}
   }
 }
 

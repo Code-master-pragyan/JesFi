@@ -81,6 +81,9 @@ export interface DeliveryOrder {
   subtotal: number;
   deliveryDistanceKm?: number;
   deliveryFee: number;
+  totalBeforeCoins?: number;
+  coinsApplied?: number;
+  coinDiscount?: number;
   totalAmount: number;
   status: OrderStatus;
   statusHistory: Array<{
@@ -95,9 +98,15 @@ export interface DeliveryOrder {
   }) | null;
   estimatedDeliveryAt?: string | null;
   payment: {
-    method: 'COD';
-    status: 'pending' | 'collected';
-    depositStatus: 'not_collected' | 'held_by_rider' | 'deposited_at_shop' | 'settled';
+    method: 'COD' | 'UPI' | string;
+    status: 'pending' | 'collected' | 'paid' | string;
+    depositStatus: 'not_collected' | 'held_by_rider' | 'deposited_at_shop' | 'settled' | 'not_applicable' | string;
+    razorpay?: {
+      qrCodeId?: string | null;
+      qrImageUrl?: string;
+      qrStatus?: string;
+      paymentId?: string | null;
+    };
   };
   createdAt: string;
   updatedAt: string;

@@ -19,6 +19,7 @@ class RiderSocketService {
   private currentToken: string | null = null;
   private status: SocketConnectionStatus = 'disconnected';
   private statusListeners: Set<(status: SocketConnectionStatus) => void> = new Set();
+  private notificationListeners: Set<(notification: any) => void> = new Set();
 
   private setStatus(newStatus: SocketConnectionStatus) {
     if (this.status !== newStatus) {
@@ -49,6 +50,13 @@ class RiderSocketService {
     };
   }
 
+  public subscribeNotifications(listener: (notification: any) => void): () => void {
+    this.notificationListeners.add(listener);
+    return () => {
+      this.notificationListeners.delete(listener);
+    };
+  }
+
   /**
    * Initializes or reuses authenticated Socket.IO connection.
    */
@@ -74,7 +82,7 @@ class RiderSocketService {
       extraHeaders: {
         Authorization: `Bearer ${token}`,
       },
-      transports: ['websocket', 'polling'],
+      transports: ['polling', 'websocket'],
       reconnection: true,
       reconnectionAttempts: 15,
       reconnectionDelay: 2000,
@@ -103,6 +111,16 @@ class RiderSocketService {
 
     this.socket.on('reconnect', () => {
       this.setStatus('connected');
+    });
+
+    this.socket.on('notification:new', (payload) => {
+      this.notificationListeners.forEach((listener) => {
+        try {
+          listener(payload);
+        } catch (e) {
+          console.warn('[riderSocketService] Error in notification listener:', e);
+        }
+      });
     });
 
     return this.socket;

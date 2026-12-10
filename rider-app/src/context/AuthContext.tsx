@@ -4,6 +4,11 @@ import authService, { LoginCredentials } from '../services/authService';
 import apiClient from '../api/client';
 import riderLocationService from '../services/riderLocationService';
 import riderSocketService from '../services/riderSocketService';
+import {
+  configureRiderNotificationChannels,
+  registerRiderExpoPushToken,
+  unregisterRiderExpoPushToken,
+} from '../services/riderNotificationService';
 
 export interface AuthContextType {
   token: string | null;
@@ -24,6 +29,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = useCallback(async () => {
     try {
+      await unregisterRiderExpoPushToken();
       await riderLocationService.stopTracking();
       riderSocketService.disconnect();
       await authService.logout();
@@ -82,6 +88,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       isMounted = false;
     };
   }, []);
+
+  // Create Android notification channels immediately on app startup (before login)
+  useEffect(() => {
+    configureRiderNotificationChannels().catch(() => {});
+  }, []);
+
+  // Register Expo push token whenever an authenticated rider session is active
+  useEffect(() => {
+    if (token && user) {
+      registerRiderExpoPushToken().catch(() => {});
+    }
+  }, [token, user]);
 
   const value: AuthContextType = {
     token,

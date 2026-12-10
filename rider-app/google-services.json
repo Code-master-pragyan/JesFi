@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "1050804593528",
+    "project_id": "jesfi-17e2c",
+    "storage_bucket": "jesfi-17e2c.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1050804593528:android:18e7ecad0b2208856ede8d",
+        "android_client_info": {
+          "package_name": "com.jesfi.grocery"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCh1njqaLkgCsundeUjWeLjaNYywrjTs9M"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1050804593528:android:6f0059f2c0805deb6ede8d",
+        "android_client_info": {
+          "package_name": "com.jesfi.rider"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCh1njqaLkgCsundeUjWeLjaNYywrjTs9M"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -73,7 +73,7 @@ function resolveUrlsForMode(mode: NetworkMode, customHost?: string): { serverRoo
 }
 
 function getInitialMode(): NetworkMode {
-  if (process.env.NODE_ENV === 'production') {
+  if (process.env.NODE_ENV === 'production' || ENV_API_URL.startsWith('https://')) {
     return 'production';
   }
   if (ENV_API_URL.includes('127.0.0.1') || ENV_API_URL.includes('localhost')) {
@@ -106,7 +106,12 @@ const listeners = new Set<(config: NetworkConfigState) => void>();
       AsyncStorage.getItem(STORAGE_KEY_HOST),
     ]);
 
-    if (savedMode && ['lan', 'adb', 'emulator', 'manual'].includes(savedMode)) {
+    if (
+      savedMode &&
+      !ENV_API_URL.startsWith('https://') &&
+      process.env.NODE_ENV !== 'production' &&
+      ['lan', 'adb', 'emulator', 'manual'].includes(savedMode)
+    ) {
       const urls = resolveUrlsForMode(savedMode as NetworkMode, savedHost || undefined);
       activeState = {
         ...activeState,

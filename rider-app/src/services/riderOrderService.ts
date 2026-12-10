@@ -154,6 +154,84 @@ export const riderOrderService = {
   },
 
   /**
+   * Generates (or idempotently fetches) a single-use fixed-amount Razorpay UPI QR
+   * for a COD order fallback.
+   * Backend route: POST /api/orders/:orderId/upi-qr
+   */
+  async generateUpiQr(orderId: string): Promise<{
+    success: boolean;
+    isExisting?: boolean;
+    data: {
+      qrCodeId?: string;
+      qrImageUrl?: string;
+      amountPaise?: number;
+      qrStatus?: string;
+      expiresAt?: string | number | null;
+      closeBy?: number | null;
+      [key: string]: any;
+    };
+  }> {
+    if (!orderId || !orderId.trim()) {
+      throw new Error('Valid orderId is required.');
+    }
+
+    const response = await apiClient.post<any>(
+      `/orders/${encodeURIComponent(orderId)}/upi-qr`
+    );
+
+    if (!response || !response.data) {
+      throw new Error(response?.message || 'Failed to generate UPI QR code.');
+    }
+
+    return {
+      success: Boolean(response.success ?? true),
+      isExisting: response.isExisting,
+      data: response.data,
+    };
+  },
+
+  /**
+   * Fetches and reconciles order payment status.
+   * Backend route: GET /api/orders/:orderId/payment-status
+   */
+  async getPaymentStatus(orderId: string): Promise<{
+    success: boolean;
+    data: {
+      payment?: {
+        method?: string;
+        status?: string;
+        depositStatus?: string;
+        razorpay?: {
+          qrCodeId?: string | null;
+          qrImageUrl?: string;
+          qrStatus?: string;
+          paymentId?: string | null;
+        };
+      };
+      status?: string;
+      qrStatus?: string;
+      [key: string]: any;
+    };
+  }> {
+    if (!orderId || !orderId.trim()) {
+      throw new Error('Valid orderId is required.');
+    }
+
+    const response = await apiClient.get<any>(
+      `/orders/${encodeURIComponent(orderId)}/payment-status`
+    );
+
+    if (!response || !response.data) {
+      throw new Error(response?.message || 'Failed to check payment status.');
+    }
+
+    return {
+      success: Boolean(response.success ?? true),
+      data: response.data,
+    };
+  },
+
+  /**
    * REST fallback for transmitting real-time GPS coordinates when Socket.IO is disconnected.
    * Backend route: PATCH /api/orders/:orderId/location
    */

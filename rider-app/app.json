@@ -22,6 +22,7 @@
     },
     "android": {
       "package": "com.jesfi.rider",
+      "googleServicesFile": "./google-services.json",
       "splash": {
         "image": "./assets/branding/jesfi-logo.png",
         "resizeMode": "contain",
@@ -38,11 +39,11 @@
         "android.permission.ACCESS_FINE_LOCATION",
         "android.permission.ACCESS_BACKGROUND_LOCATION",
         "android.permission.FOREGROUND_SERVICE",
-        "android.permission.FOREGROUND_SERVICE_LOCATION"
+        "android.permission.FOREGROUND_SERVICE_LOCATION",
+        "android.permission.POST_NOTIFICATIONS"
       ]
     },
     "plugins": [
-      "./plugins/withMappls",
       [
         "expo-font",
         {
@@ -68,6 +69,14 @@
         {
           "locationAlwaysAndWhenInUsePermission": "JesFi Rider uses your location to track live parcel delivery progress for customers.",
           "isAndroidBackgroundLocationEnabled": true
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/branding/jesfi-logo.png",
+          "color": "#FFE500",
+          "sounds": ["./assets/sounds/order_ring.wav"]
         }
       ]
     ],

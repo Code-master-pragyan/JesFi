@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { View, StyleSheet, TouchableOpacity, Text, ActivityIndicator } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -9,8 +9,14 @@ import { LoginScreen } from '../features/auth/LoginScreen';
 import { RiderDashboardScreen } from '../features/dashboard/RiderDashboardScreen';
 import { DeliveryDetailsScreen } from '../features/deliveries/DeliveryDetailsScreen';
 import { ProfileScreen } from '../features/profile/ProfileScreen';
+import { RiderNotificationsScreen } from '../features/notifications/RiderNotificationsScreen';
+import {
+  riderNotificationService,
+  subscribeToRiderNotificationTaps,
+} from '../services/riderNotificationService';
+import riderSocketService from '../services/riderSocketService';
 
-export type ActiveTab = 'dashboard' | 'profile';
+export type ActiveTab = 'dashboard' | 'profile' | 'notifications';
 
 export const AppNavigator: React.FC = () => {
   const { isAuthenticated, isLoading, user } = useAuth();
@@ -18,6 +24,27 @@ export const AppNavigator: React.FC = () => {
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [dashboardVersion, setDashboardVersion] = useState<number>(0);
+  const [unreadCount, setUnreadCount] = useState<number>(0);
+
+  useEffect(() => {
+    if (!isAuthenticated || !user) {
+      setUnreadCount(0);
+      return;
+    }
+
+    riderNotificationService.fetchUnreadCount().then(setUnreadCount).catch(() => {});
+    const unsubSocket = riderSocketService.subscribeNotifications(() => {
+      setUnreadCount((prev) => prev + 1);
+    });
+    const unsubTap = subscribeToRiderNotificationTaps((orderId) => {
+      setSelectedOrderId(orderId);
+    });
+
+    return () => {
+      unsubSocket();
+      unsubTap();
+    };
+  }, [isAuthenticated, user]);
 
   // 1. Initial Session Restoration State
   if (isLoading) {
@@ -55,6 +82,8 @@ export const AppNavigator: React.FC = () => {
   // 4. Authenticated Main Navigation
   const getHeaderTitle = (): string => {
     switch (activeTab) {
+      case 'notifications':
+        return 'Notifications';
       case 'profile':
         return 'Partner Profile';
       case 'dashboard':
@@ -65,6 +94,8 @@ export const AppNavigator: React.FC = () => {
 
   const getHeaderSubtitle = (): string => {
     switch (activeTab) {
+      case 'notifications':
+        return 'Dispatch & Delivery Alerts';
       case 'profile':
         return 'Account & Station Details';
       case 'dashboard':
@@ -80,6 +111,38 @@ export const AppNavigator: React.FC = () => {
         title={getHeaderTitle()}
         subtitle={getHeaderSubtitle()}
         onBack={activeTab !== 'dashboard' ? () => setActiveTab('dashboard') : undefined}
+        rightAction={
+          activeTab !== 'notifications' ? (
+            <TouchableOpacity
+              onPress={() => setActiveTab('notifications')}
+              activeOpacity={0.75}
+              style={{ padding: 6, position: 'relative' }}
+              accessibilityLabel="Open rider notifications"
+            >
+              <Ionicons name="notifications-outline" size={22} color={colors.charcoal} />
+              {unreadCount > 0 && (
+                <View
+                  style={{
+                    position: 'absolute',
+                    top: 2,
+                    right: 2,
+                    minWidth: 16,
+                    height: 16,
+                    borderRadius: 8,
+                    backgroundColor: '#E52222',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    paddingHorizontal: 3,
+                  }}
+                >
+                  <Text style={{ color: '#FFFFFF', fontSize: 9, fontWeight: '800' }}>
+                    {unreadCount > 99 ? '99+' : unreadCount}
+                  </Text>
+                </View>
+              )}
+            </TouchableOpacity>
+          ) : undefined
+        }
       />
 
       {/* Screen Container */}
@@ -91,6 +154,12 @@ export const AppNavigator: React.FC = () => {
           />
         )}
         {activeTab === 'profile' && <ProfileScreen />}
+        {activeTab === 'notifications' && (
+          <RiderNotificationsScreen
+            onSelectOrder={(orderId) => setSelectedOrderId(orderId)}
+            onUnreadCountChange={setUnreadCount}
+          />
+        )}
       </View>
 
       {/* Bottom Navigation Tab Bar */}
@@ -99,62 +168,62 @@ export const AppNavigator: React.FC = () => {
         <TouchableOpacity
           style={styles.tabItem}
           onPress={() => setActiveTab('dashboard')}
-          activeOpacity={0.7}
+          activeOpacity={0.8}
           accessibilityRole="tab"
           accessibilityLabel="Deliveries Dashboard Tab"
           accessibilityState={{ selected: activeTab === 'dashboard' }}
         >
           <View
             style={[
-              styles.iconWrapper,
-              activeTab === 'dashboard' && styles.iconWrapperActive,
+              styles.tabCapsule,
+              activeTab === 'dashboard' && styles.tabCapsuleActive,
             ]}
           >
             <Ionicons
               name={activeTab === 'dashboard' ? 'bicycle' : 'bicycle-outline'}
-              size={22}
+              size={20}
               color={activeTab === 'dashboard' ? colors.charcoal : colors.textSecondary}
             />
+            <Text
+              style={[
+                styles.tabLabel,
+                activeTab === 'dashboard' && styles.tabLabelActive,
+              ]}
+            >
+              Tasks
+            </Text>
           </View>
-          <Text
-            style={[
-              styles.tabLabel,
-              activeTab === 'dashboard' && styles.tabLabelActive,
-            ]}
-          >
-            Tasks
-          </Text>
         </TouchableOpacity>
 
         {/* Tab 2: Profile */}
         <TouchableOpacity
           style={styles.tabItem}
           onPress={() => setActiveTab('profile')}
-          activeOpacity={0.7}
+          activeOpacity={0.8}
           accessibilityRole="tab"
           accessibilityLabel="Partner Profile Tab"
           accessibilityState={{ selected: activeTab === 'profile' }}
         >
           <View
             style={[
-              styles.iconWrapper,
-              activeTab === 'profile' && styles.iconWrapperActive,
+              styles.tabCapsule,
+              activeTab === 'profile' && styles.tabCapsuleActive,
             ]}
           >
             <Ionicons
               name={activeTab === 'profile' ? 'person' : 'person-outline'}
-              size={20}
+              size={18}
               color={activeTab === 'profile' ? colors.charcoal : colors.textSecondary}
             />
+            <Text
+              style={[
+                styles.tabLabel,
+                activeTab === 'profile' && styles.tabLabelActive,
+              ]}
+            >
+              Profile
+            </Text>
           </View>
-          <Text
-            style={[
-              styles.tabLabel,
-              activeTab === 'profile' && styles.tabLabelActive,
-            ]}
-          >
-            Profile
-          </Text>
         </TouchableOpacity>
       </View>
     </SafeAreaView>
@@ -196,19 +265,23 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     flex: 1,
   },
-  iconWrapper: {
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.xs,
-    borderRadius: radii.pill,
+  tabCapsule: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    paddingHorizontal: 22,
+    paddingVertical: 9,
+    borderRadius: 999,
+    overflow: 'hidden',
   },
-  iconWrapperActive: {
+  tabCapsuleActive: {
     backgroundColor: colors.primaryYellow,
   },
   tabLabel: {
     fontSize: typography.sizes.xs,
     color: colors.textSecondary,
-    fontWeight: typography.weights.medium,
-    marginTop: 2,
+    fontWeight: typography.weights.semibold,
   },
   tabLabelActive: {
     color: colors.charcoal,

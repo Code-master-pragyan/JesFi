@@ -1,5 +1,15 @@
+const { Expo } = require('expo-server-sdk');
 const Notification = require('../models/Notification');
 const User = require('../models/User');
+
+let expoClient = null;
+function getExpoClient() {
+  if (!expoClient) {
+    const accessToken = (process.env.EXPO_ACCESS_TOKEN || '').trim();
+    expoClient = accessToken ? new Expo({ accessToken }) : new Expo();
+  }
+  return expoClient;
+}
 
 let getIOInstance = null;
 try {
@@ -39,7 +49,7 @@ class NotificationService {
    * @param {string} [params.eventId] - Unique idempotency key
    * @returns {Promise<Notification>}
    */
-  async createNotification({ recipient, type, event, title, message, data = {}, eventId }) {
+  async createNotification({ recipient, type, event, title, message, data = {}, eventId, pushOptions = {} }) {
     if (!recipient || !title || !message || !event) {
       throw new Error('Notification requires recipient, title, message, and event.');
     }
@@ -119,45 +129,146 @@ class NotificationService {
       console.warn('[NotificationService] Socket.IO emission failed:', socketErr.message);
     }
 
-    // 5. Operating System Push Dispatch (FCM / Expo Push)
-    // Note: If Firebase Admin SDK / Push credentials are not configured in environment,
-    // we document the missing configuration instead of fabricating delivery.
-    await this.dispatchPushIfConfigured(user, notification);
+    // 5. Operating System Push Dispatch via Expo Push Service (FCM v1 / APNs)
+    await this.dispatchPushIfConfigured(user, notification, pushOptions);
 
     return notification;
   }
 
   /**
-   * Safely attempts OS push dispatch if configured.
+   * Sends push notifications to a list of Expo push tokens in chunks,
+   * pruning any DeviceNotRegistered tokens automatically.
    */
-  async dispatchPushIfConfigured(user, notification) {
-    if (!user.pushTokens || user.pushTokens.length === 0) {
-      return; // No registered device tokens
+  async sendPushToTokens(tokens, { title, body, data = {}, sound = 'default', channelId = 'default', priority = 'high' }) {
+    const validTokens = Array.from(
+      new Set((tokens || []).filter((t) => typeof t === 'string' && Expo.isExpoPushToken(t.trim())).map((t) => t.trim()))
+    );
+    if (validTokens.length === 0) {
+      return { sent: 0, invalidTokensRemoved: 0 };
     }
 
-    // Production check: In this environment, FCM / Expo push server credentials are not configured.
-    // We log and return safely without blocking or throwing.
-    // In production with FCM credentials:
-    // admin.messaging().sendMulticast({ tokens, notification: { title, body }, data })
+    const expo = getExpoClient();
+    const messages = validTokens.map((pushToken) => ({
+      to: pushToken,
+      sound,
+      title,
+      body,
+      data,
+      channelId,
+      priority
+    }));
+
+    const chunks = expo.chunkPushNotifications(messages);
+    const deadTokens = [];
+    let sentCount = 0;
+
+    for (const chunk of chunks) {
+      try {
+        const tickets = await expo.sendPushNotificationsAsync(chunk);
+        tickets.forEach((ticket, idx) => {
+          if (ticket.status === 'ok') {
+            sentCount += 1;
+          } else if (ticket.status === 'error') {
+            console.warn('[NotificationService] Push ticket error:', {
+              message: ticket.message,
+              error: ticket.details?.error
+            });
+            if (ticket.details?.error === 'DeviceNotRegistered' && chunk[idx]?.to) {
+              deadTokens.push(chunk[idx].to);
+            }
+          }
+        });
+      } catch (chunkErr) {
+        console.warn('[NotificationService] Push chunk dispatch failed:', chunkErr.message);
+      }
+    }
+
+    if (deadTokens.length > 0) {
+      await User.updateMany(
+        { 'pushTokens.token': { $in: deadTokens } },
+        { $pull: { pushTokens: { token: { $in: deadTokens } } } }
+      ).catch((pullErr) => {
+        console.warn('[NotificationService] Failed to prune dead push tokens:', pullErr.message);
+      });
+    }
+
+    return { sent: sentCount, invalidTokensRemoved: deadTokens.length };
   }
 
   /**
-   * Fetch paginated notifications for a customer.
+   * Safely attempts OS push dispatch for a user's registered Expo push tokens.
+   */
+  async dispatchPushIfConfigured(user, notification, pushOptions = {}) {
+    if (!user.pushTokens || user.pushTokens.length === 0) {
+      return;
+    }
+
+    const tokens = user.pushTokens.map((entry) => entry?.token).filter(Boolean);
+    const payloadData = {
+      notificationId: notification._id ? notification._id.toString() : undefined,
+      event: notification.event,
+      type: notification.type,
+      orderId: notification.data?.orderId ? notification.data.orderId.toString() : undefined,
+      slipId: notification.data?.slipId ? notification.data.slipId.toString() : undefined,
+      ...(notification.data?.meta || {}),
+      ...(pushOptions.data || {})
+    };
+
+    await this.sendPushToTokens(tokens, {
+      title: notification.title,
+      body: notification.message,
+      data: payloadData,
+      sound: pushOptions.sound || 'default',
+      channelId: pushOptions.channelId || 'default',
+      priority: pushOptions.priority || 'high'
+    });
+  }
+
+  /**
+   * Builds a query matching personal notifications plus customer-wide broadcasts.
+   */
+  _buildFeedFilter(recipientId) {
+    return {
+      $or: [
+        { recipient: recipientId },
+        { recipient: null, audience: { $in: ['customer', 'all'] } }
+      ]
+    };
+  }
+
+  /**
+   * Fetch paginated notifications for a user (including customer broadcasts).
    */
   async getNotifications(recipientId, { page = 1, limit = 20 } = {}) {
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const limitNum = Math.min(50, Math.max(1, parseInt(limit, 10) || 20));
     const skip = (pageNum - 1) * limitNum;
 
-    const [items, total, unreadCount] = await Promise.all([
-      Notification.find({ recipient: recipientId })
+    const feedFilter = this._buildFeedFilter(recipientId);
+    const unreadFilter = {
+      $or: [
+        { recipient: recipientId, isRead: false },
+        { recipient: null, audience: { $in: ['customer', 'all'] }, readBy: { $ne: recipientId } }
+      ]
+    };
+
+    const [rawItems, total, unreadCount] = await Promise.all([
+      Notification.find(feedFilter)
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limitNum)
         .lean(),
-      Notification.countDocuments({ recipient: recipientId }),
-      Notification.countDocuments({ recipient: recipientId, isRead: false })
+      Notification.countDocuments(feedFilter),
+      Notification.countDocuments(unreadFilter)
     ]);
+
+    const items = rawItems.map((item) => {
+      if (item.recipient === null) {
+        const hasRead = Array.isArray(item.readBy) && item.readBy.some((id) => String(id) === String(recipientId));
+        return { ...item, isRead: hasRead };
+      }
+      return item;
+    });
 
     return {
       notifications: items,
@@ -173,23 +284,36 @@ class NotificationService {
   }
 
   /**
-   * Get unread notification count for a customer.
+   * Get unread notification count for a user (including customer broadcasts).
    */
   async getUnreadCount(recipientId) {
-    return await Notification.countDocuments({ recipient: recipientId, isRead: false });
+    return await Notification.countDocuments({
+      $or: [
+        { recipient: recipientId, isRead: false },
+        { recipient: null, audience: { $in: ['customer', 'all'] }, readBy: { $ne: recipientId } }
+      ]
+    });
   }
 
   /**
-   * Mark a single notification as read by customer.
+   * Mark a single notification as read by user (supports personal & broadcast notifications).
    */
   async markAsRead(notificationId, recipientId) {
     const notification = await Notification.findOne({
       _id: notificationId,
-      recipient: recipientId
+      ...this._buildFeedFilter(recipientId)
     });
 
     if (!notification) {
       return null;
+    }
+
+    if (notification.recipient === null) {
+      await Notification.updateOne(
+        { _id: notification._id },
+        { $addToSet: { readBy: recipientId } }
+      );
+      return { ...notification.toObject(), isRead: true };
     }
 
     if (!notification.isRead) {
@@ -202,14 +326,20 @@ class NotificationService {
   }
 
   /**
-   * Mark all notifications as read for a customer.
+   * Mark all notifications as read for a user (personal & customer broadcasts).
    */
   async markAllAsRead(recipientId) {
-    const result = await Notification.updateMany(
-      { recipient: recipientId, isRead: false },
-      { $set: { isRead: true, readAt: new Date() } }
-    );
-    return { modifiedCount: result.modifiedCount };
+    const [personalRes, broadcastRes] = await Promise.all([
+      Notification.updateMany(
+        { recipient: recipientId, isRead: false },
+        { $set: { isRead: true, readAt: new Date() } }
+      ),
+      Notification.updateMany(
+        { recipient: null, audience: { $in: ['customer', 'all'] }, readBy: { $ne: recipientId } },
+        { $addToSet: { readBy: recipientId } }
+      )
+    ]);
+    return { modifiedCount: (personalRes.modifiedCount || 0) + (broadcastRes.modifiedCount || 0) };
   }
 
   /**
@@ -224,20 +354,28 @@ class NotificationService {
   }
 
   /**
-   * Register or update a device push token for a customer.
+   * Register or update a device push token for a user with cross-user deduplication.
    */
   async registerPushToken(userId, token, platform = 'android') {
-    if (!token || typeof token !== 'string') {
+    if (!token || typeof token !== 'string' || !token.trim()) {
       throw new Error('Valid token string required');
     }
+    const trimmedToken = token.trim();
+
+    // Cross-user deduplication: remove this device token from any other user account
+    await User.updateMany(
+      { _id: { $ne: userId }, 'pushTokens.token': trimmedToken },
+      { $pull: { pushTokens: { token: trimmedToken } } }
+    );
+
     const user = await User.findById(userId);
     if (!user) throw new Error('User not found');
 
     if (!user.pushTokens) user.pushTokens = [];
 
-    // Remove any matching token if already registered to prevent duplicates
-    user.pushTokens = user.pushTokens.filter(t => t.token !== token);
-    user.pushTokens.push({ token, platform, createdAt: new Date() });
+    // Remove any matching token if already registered to prevent duplicates on same user
+    user.pushTokens = user.pushTokens.filter((t) => t.token !== trimmedToken);
+    user.pushTokens.push({ token: trimmedToken, platform, createdAt: new Date() });
     await user.save();
     return { success: true };
   }
@@ -277,6 +415,104 @@ class NotificationService {
 
     await user.save();
     return user.notificationPreferences;
+  }
+
+  /**
+   * Broadcasts a promotional/general notification to all active customers
+   * with registered Expo push tokens, persisting one global Notification record.
+   */
+  async broadcastToAllCustomers({ title, message, screen = 'Home', productId, category, route, sentBy }) {
+    const trimmedTitle = String(title || '').trim();
+    const trimmedMessage = String(message || '').trim();
+    if (!trimmedTitle || !trimmedMessage) {
+      throw new Error('Broadcast title and message are required.');
+    }
+
+    const resolvedScreen = typeof screen === 'string' && screen.trim() ? screen.trim() : 'Home';
+    const meta = {
+      category: 'promotion',
+      screen: resolvedScreen,
+      ...(productId ? { productId: String(productId).trim() } : {}),
+      ...(category ? { category: String(category).trim() } : {}),
+      ...(route ? { route: String(route).trim() } : {}),
+      ...(sentBy ? { sentBy: sentBy.toString() } : {})
+    };
+
+    const notification = await Notification.create({
+      recipient: null,
+      audience: 'customer',
+      type: 'general',
+      event: 'admin_broadcast',
+      title: trimmedTitle,
+      message: trimmedMessage,
+      data: {
+        type: 'promotion',
+        meta
+      }
+    });
+
+    const customers = await User.find({
+      role: 'customer',
+      isActive: true,
+      'pushTokens.0': { $exists: true }
+    })
+      .select('pushTokens')
+      .lean();
+
+    const allTokens = [];
+    for (const c of customers) {
+      if (Array.isArray(c.pushTokens)) {
+        for (const entry of c.pushTokens) {
+          if (entry?.token) allTokens.push(entry.token);
+        }
+      }
+    }
+
+    const pushResult = await this.sendPushToTokens(allTokens, {
+      title: trimmedTitle,
+      body: trimmedMessage,
+      data: {
+        notificationId: notification._id.toString(),
+        event: 'admin_broadcast',
+        type: 'promotion',
+        ...meta
+      },
+      sound: 'default',
+      channelId: 'default',
+      priority: 'high'
+    });
+
+    return {
+      notification,
+      targetedCustomers: customers.length,
+      targetedTokens: allTokens.length,
+      ...pushResult
+    };
+  }
+
+  /**
+   * Lists recent Super Admin broadcast notifications.
+   */
+  async getBroadcastHistory({ page = 1, limit = 20 } = {}) {
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const limitNum = Math.min(50, Math.max(1, parseInt(limit, 10) || 20));
+    const skip = (pageNum - 1) * limitNum;
+
+    const filter = { recipient: null, audience: { $in: ['customer', 'all'] } };
+    const [broadcasts, total] = await Promise.all([
+      Notification.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limitNum).lean(),
+      Notification.countDocuments(filter)
+    ]);
+
+    return {
+      broadcasts,
+      pagination: {
+        total,
+        page: pageNum,
+        limit: limitNum,
+        totalPages: Math.ceil(total / limitNum) || 1
+      }
+    };
   }
 }
 

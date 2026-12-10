@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const { getIO } = require('../socket');
 const notificationService = require('./notificationService');
 
@@ -75,8 +76,12 @@ function emitOrderCreated(order) {
       event: 'order_placed',
       title: 'Order Placed Successfully',
       message: `Your order #${orderId.slice(-6)} has been placed and is pending store confirmation.`,
-      data: { orderId, type: 'order' },
-      eventId: `order_${orderId}_placed`
+      data: { orderId, type: 'order', meta: { screen: 'OrderDetails', orderId } },
+      eventId: `order_${orderId}_placed`,
+      pushOptions: {
+        priority: 'high',
+        data: { orderId, screen: 'OrderDetails' }
+      }
     }).catch(err => console.warn('[orderEvents] Failed to create order_placed notification:', err.message));
   }
 
@@ -229,9 +234,33 @@ function emitOrderRiderAssigned(order, rider) {
       event: 'rider_assigned',
       title: 'Delivery Partner Assigned',
       message: `${riderName} has been assigned to deliver your order #${orderId.slice(-6)}.`,
-      data: { orderId, type: 'delivery' },
-      eventId: `order_${orderId}_rider_assigned`
+      data: { orderId, type: 'delivery', meta: { screen: 'OrderTracking', orderId } },
+      eventId: `order_${orderId}_rider_assigned`,
+      pushOptions: {
+        priority: 'high',
+        data: { orderId, screen: 'OrderTracking' }
+      }
     }).catch(err => console.warn('[orderEvents] Failed to create rider_assigned notification:', err.message));
+  }
+
+  // Send high-priority push + persistent notification to the assigned rider
+  const assignedRiderId = rider?._id || rider?.id || order.rider?._id || order.rider;
+  if (assignedRiderId && mongoose.Types.ObjectId.isValid(assignedRiderId)) {
+    notificationService.createNotification({
+      recipient: assignedRiderId,
+      type: 'delivery',
+      event: 'rider_order_assigned',
+      title: 'New Delivery Assigned!',
+      message: `Order #${orderId.slice(-6)} is assigned to you. Tap to view pickup details.`,
+      data: { orderId, type: 'delivery', meta: { screen: 'DeliveryDetails', orderId } },
+      eventId: `order_${orderId}_rider_${assignedRiderId.toString()}_assigned`,
+      pushOptions: {
+        sound: 'order_ring.wav',
+        channelId: 'new-orders',
+        priority: 'high',
+        data: { orderId, screen: 'DeliveryDetails' }
+      }
+    }).catch(err => console.warn('[orderEvents] Failed to create rider assignment notification:', err.message));
   }
 
   withIO(io => {
@@ -270,8 +299,12 @@ function emitOrderPickedUp(order) {
       event: 'order_out_for_delivery',
       title: 'Out for Delivery!',
       message: `Your order #${orderId.slice(-6)} is on its way with our delivery partner!`,
-      data: { orderId, type: 'delivery' },
-      eventId: `order_${orderId}_out_for_delivery`
+      data: { orderId, type: 'delivery', meta: { screen: 'OrderTracking', orderId } },
+      eventId: `order_${orderId}_out_for_delivery`,
+      pushOptions: {
+        priority: 'high',
+        data: { orderId, screen: 'OrderTracking' }
+      }
     }).catch(err => console.warn('[orderEvents] Failed to create out_for_delivery notification:', err.message));
   }
 
@@ -307,8 +340,12 @@ function emitOrderDelivered(order) {
       event: 'order_delivered',
       title: 'Order Delivered',
       message: `Your order #${orderId.slice(-6)} has been delivered. Thank you for shopping with JesFi!`,
-      data: { orderId, type: 'order' },
-      eventId: `order_${orderId}_delivered`
+      data: { orderId, type: 'order', meta: { screen: 'OrderDetails', orderId } },
+      eventId: `order_${orderId}_delivered`,
+      pushOptions: {
+        priority: 'high',
+        data: { orderId, screen: 'OrderDetails' }
+      }
     }).catch(err => console.warn('[orderEvents] Failed to create order_delivered notification:', err.message));
   }
 

@@ -131,5 +131,6 @@ userSchema.index(
     partialFilterExpression: { phone: { $type: 'string', $gt: '' } }
   }
 );
+userSchema.index({ 'pushTokens.token': 1 });
 
 module.exports = mongoose.models.User || mongoose.model('User', userSchema);

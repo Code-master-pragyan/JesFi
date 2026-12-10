@@ -11,6 +11,7 @@ const Order = require('../models/Order');
 
 const { auth, allow } = require('../middleware');
 const { geocodeAddress } = require('../services/geocodingService');
+const notificationService = require('../services/notificationService');
 
 // Strict Super Admin Access Guard across all routes in this router
 router.use(auth);
@@ -2270,6 +2271,66 @@ router.put('/profile/password', async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to update super admin password.', error: err.message });
+  }
+});
+
+// ============================================================================
+// 11. SUPER ADMIN CUSTOMER PUSH BROADCASTS
+// ============================================================================
+
+/**
+ * POST /api/admin/notifications/broadcast
+ * Sends a promotional/general push notification to all active customers.
+ */
+router.post('/notifications/broadcast', async (req, res) => {
+  try {
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+    const rawMessage = req.body?.message !== undefined ? req.body.message : req.body?.body;
+    const message = typeof rawMessage === 'string' ? rawMessage.trim() : '';
+
+    if (!title) {
+      return res.status(400).json({ success: false, message: 'Notification title is required.' });
+    }
+    if (!message) {
+      return res.status(400).json({ success: false, message: 'Notification message is required.' });
+    }
+
+    const result = await notificationService.broadcastToAllCustomers({
+      title,
+      message,
+      screen: req.body?.screen || 'Home',
+      productId: req.body?.productId,
+      category: req.body?.category,
+      route: req.body?.route,
+      sentBy: req.user._id
+    });
+
+    res.status(201).json({
+      success: true,
+      message: 'Broadcast notification sent to customers.',
+      data: result
+    });
+  } catch (err) {
+    res.status(500).json({
+      success: false,
+      message: err.message || 'Failed to send broadcast notification.'
+    });
+  }
+});
+
+/**
+ * GET /api/admin/notifications/broadcasts
+ * Returns recent customer broadcast history for the Super Admin panel.
+ */
+router.get('/notifications/broadcasts', async (req, res) => {
+  try {
+    const history = await notificationService.getBroadcastHistory(req.query);
+    res.json({ success: true, ...history });
+  } catch (err) {
+    res.status(500).json({
+      success: false,
+      message: err.message || 'Failed to load broadcast history.'
+    });
   }
 });
 

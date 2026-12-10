@@ -95,38 +95,44 @@ router.delete('/:id', auth, async (req, res) => {
 });
 
 /**
- * POST /api/notifications/push-token
- * Registers an OS device token for push notifications.
+ * POST /api/notifications/push-token (and /register-token alias)
+ * Registers an OS device token for push notifications with cross-user deduplication.
  */
-router.post('/push-token', auth, async (req, res) => {
+async function handleRegisterPushToken(req, res) {
   try {
     const { token, platform } = req.body;
-    if (!token) {
+    if (!token || typeof token !== 'string' || !token.trim()) {
       return res.status(400).json({ message: 'Device token is required' });
     }
-    await notificationService.registerPushToken(req.user._id, token, platform || 'android');
+    await notificationService.registerPushToken(req.user._id, token.trim(), platform || 'android');
     res.json({ success: true, message: 'Push token registered successfully' });
   } catch (err) {
     res.status(500).json({ message: 'Failed to register device token', error: err.message });
   }
-});
+}
+
+router.post('/push-token', auth, handleRegisterPushToken);
+router.post('/register-token', auth, handleRegisterPushToken);
 
 /**
- * DELETE /api/notifications/push-token
+ * DELETE /api/notifications/push-token (and /token alias)
  * Removes a device token on logout.
  */
-router.delete('/push-token', auth, async (req, res) => {
+async function handleUnregisterPushToken(req, res) {
   try {
-    const { token } = req.body;
-    if (!token) {
+    const token = req.body?.token || req.query?.token;
+    if (!token || typeof token !== 'string' || !token.trim()) {
       return res.status(400).json({ message: 'Device token is required' });
     }
-    await notificationService.unregisterPushToken(req.user._id, token);
+    await notificationService.unregisterPushToken(req.user._id, token.trim());
     res.json({ success: true, message: 'Push token unregistered' });
   } catch (err) {
     res.status(500).json({ message: 'Failed to unregister push token', error: err.message });
   }
-});
+}
+
+router.delete('/push-token', auth, handleUnregisterPushToken);
+router.delete('/token', auth, handleUnregisterPushToken);
 
 /**
  * GET /api/notifications/preferences

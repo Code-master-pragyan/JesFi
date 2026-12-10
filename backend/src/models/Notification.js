@@ -10,7 +10,14 @@ const notificationSchema = new mongoose.Schema(
     recipient: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
-      required: true,
+      required: false,
+      default: null,
+      index: true
+    },
+    audience: {
+      type: String,
+      enum: ['user', 'customer', 'rider', 'all'],
+      default: 'user',
       index: true
     },
     type: {
@@ -44,6 +51,10 @@ const notificationSchema = new mongoose.Schema(
       default: false,
       index: true
     },
+    readBy: {
+      type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+      default: []
+    },
     readAt: {
       type: Date,
       default: null
@@ -63,5 +74,6 @@ const notificationSchema = new mongoose.Schema(
 // Compound indexes for optimal performance
 notificationSchema.index({ recipient: 1, createdAt: -1 });
 notificationSchema.index({ recipient: 1, isRead: 1 });
+notificationSchema.index({ audience: 1, createdAt: -1 });
 
 module.exports = mongoose.model('Notification', notificationSchema);

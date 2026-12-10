@@ -325,3 +325,18 @@ export async function resetOrderSuccessSound() {
     method: 'DELETE'
   });
 }
+
+// ============================================================================
+// 11. PUSH NOTIFICATION BROADCASTS
+// ============================================================================
+
+export async function sendAdminBroadcastNotification(payload) {
+  return apiClient('/admin/notifications/broadcast', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function getAdminBroadcastHistory(params = {}) {
+  return apiClient(`/admin/notifications/broadcasts${buildQueryString(params)}`);
+}

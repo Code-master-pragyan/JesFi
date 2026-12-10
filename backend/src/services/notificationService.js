@@ -160,21 +160,31 @@ class NotificationService {
 
     const chunks = expo.chunkPushNotifications(messages);
     const deadTokens = [];
+    const ticketIds = [];
+    const ticketIdToToken = new Map();
     let sentCount = 0;
+
+    console.log(`[NotificationService] Sending Expo push to ${validTokens.length} token(s) on channel '${channelId}'`);
 
     for (const chunk of chunks) {
       try {
         const tickets = await expo.sendPushNotificationsAsync(chunk);
         tickets.forEach((ticket, idx) => {
+          const targetToken = chunk[idx]?.to;
           if (ticket.status === 'ok') {
             sentCount += 1;
+            if (ticket.id) {
+              ticketIds.push(ticket.id);
+              if (targetToken) ticketIdToToken.set(ticket.id, targetToken);
+            }
           } else if (ticket.status === 'error') {
             console.warn('[NotificationService] Push ticket error:', {
+              token: targetToken,
               message: ticket.message,
               error: ticket.details?.error
             });
-            if (ticket.details?.error === 'DeviceNotRegistered' && chunk[idx]?.to) {
-              deadTokens.push(chunk[idx].to);
+            if (ticket.details?.error === 'DeviceNotRegistered' && targetToken) {
+              deadTokens.push(targetToken);
             }
           }
         });
@@ -190,6 +200,41 @@ class NotificationService {
       ).catch((pullErr) => {
         console.warn('[NotificationService] Failed to prune dead push tokens:', pullErr.message);
       });
+    }
+
+    // Asynchronously inspect Expo Push Receipts so FCM v1 errors (e.g. InvalidCredentials) are visible in logs
+    if (ticketIds.length > 0) {
+      const receiptTimer = setTimeout(async () => {
+        try {
+          const receiptIdChunks = expo.chunkPushNotificationReceiptIds(ticketIds);
+          const deadFromReceipts = [];
+          for (const idChunk of receiptIdChunks) {
+            const receipts = await expo.getPushNotificationReceiptsAsync(idChunk);
+            for (const [rId, receipt] of Object.entries(receipts || {})) {
+              if (receipt.status === 'error') {
+                console.warn('[NotificationService] Expo receipt error:', {
+                  receiptId: rId,
+                  message: receipt.message,
+                  error: receipt.details?.error
+                });
+                if (receipt.details?.error === 'DeviceNotRegistered') {
+                  const badToken = ticketIdToToken.get(rId);
+                  if (badToken) deadFromReceipts.push(badToken);
+                }
+              }
+            }
+          }
+          if (deadFromReceipts.length > 0) {
+            await User.updateMany(
+              { 'pushTokens.token': { $in: deadFromReceipts } },
+              { $pull: { pushTokens: { token: { $in: deadFromReceipts } } } }
+            ).catch(() => {});
+          }
+        } catch (receiptErr) {
+          console.warn('[NotificationService] Failed to fetch push receipts:', receiptErr.message);
+        }
+      }, 3500);
+      if (receiptTimer.unref) receiptTimer.unref();
     }
 
     return { sent: sentCount, invalidTokensRemoved: deadTokens.length };

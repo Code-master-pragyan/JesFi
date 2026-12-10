@@ -12,6 +12,7 @@ const Order = require('../models/Order');
 const { auth, allow } = require('../middleware');
 const { geocodeAddress } = require('../services/geocodingService');
 const notificationService = require('../services/notificationService');
+const deliveryPricingService = require('../services/deliveryPricingService');
 
 // Strict Super Admin Access Guard across all routes in this router
 router.use(auth);
@@ -2330,6 +2331,53 @@ router.get('/notifications/broadcasts', async (req, res) => {
     res.status(500).json({
       success: false,
       message: err.message || 'Failed to load broadcast history.'
+    });
+  }
+});
+
+// ============================================================================
+// 12. DELIVERY PRICING RATE CONFIGURATION (₹/km)
+// ============================================================================
+
+/**
+ * GET /api/admin/settings/delivery-rate
+ * Returns the active platform delivery rate per km.
+ */
+router.get('/settings/delivery-rate', async (_req, res) => {
+  try {
+    const ratePerKm = await deliveryPricingService.getDeliveryRatePerKm();
+    res.json({
+      success: true,
+      data: { ratePerKm }
+    });
+  } catch (err) {
+    res.status(500).json({
+      success: false,
+      message: err.message || 'Failed to fetch delivery rate configuration.'
+    });
+  }
+});
+
+/**
+ * PUT /api/admin/settings/delivery-rate
+ * Updates the platform-wide delivery fee per km (₹0 to ₹100).
+ */
+router.put('/settings/delivery-rate', async (req, res) => {
+  try {
+    const ratePerKm = await deliveryPricingService.setDeliveryRatePerKm(
+      req.body?.ratePerKm,
+      req.user._id
+    );
+    res.json({
+      success: true,
+      message: `Delivery rate updated to ₹${ratePerKm}/km across the platform.`,
+      data: { ratePerKm }
+    });
+  } catch (err) {
+    const statusCode = err?.statusCode || 500;
+    res.status(statusCode).json({
+      success: false,
+      message: err.message || 'Failed to update delivery rate.'
     });
   }
 });

@@ -8,6 +8,7 @@ import Card from '../../components/common/Card';
 import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
 import OrderSuccessAudioSettingsCard from '../../components/settings/OrderSuccessAudioSettingsCard';
+import DeliveryRateSettingsCard from '../../components/settings/DeliveryRateSettingsCard';
 
 import {
   Shield,
@@ -247,6 +248,9 @@ export default function AdminSettings() {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left Column: Audio Customization & Password Form */}
         <div className="lg:col-span-7 space-y-6">
+          {/* Dynamic Per-KM Delivery Fee Configuration */}
+          <DeliveryRateSettingsCard />
+
           {/* Order Completion Celebration Music Configuration */}
           <OrderSuccessAudioSettingsCard />
 

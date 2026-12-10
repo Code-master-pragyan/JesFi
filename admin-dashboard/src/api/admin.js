@@ -340,3 +340,18 @@ export async function sendAdminBroadcastNotification(payload) {
 export async function getAdminBroadcastHistory(params = {}) {
   return apiClient(`/admin/notifications/broadcasts${buildQueryString(params)}`);
 }
+
+// ============================================================================
+// 12. DELIVERY PRICING RATE (₹/km)
+// ============================================================================
+
+export async function getAdminDeliveryRate() {
+  return apiClient('/admin/settings/delivery-rate');
+}
+
+export async function updateAdminDeliveryRate(ratePerKm) {
+  return apiClient('/admin/settings/delivery-rate', {
+    method: 'PUT',
+    body: JSON.stringify({ ratePerKm })
+  });
+}

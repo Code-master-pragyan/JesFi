@@ -19,10 +19,79 @@
  */
 
 const { isValidCoordinate } = require('../utils/geo');
+const AppConfig = require('../models/AppConfig');
 
-// Official Delivery Pricing Policy Rate: ₹8 per kilometer
-// TODO: Restore to 8 after payment testing
-const DELIVERY_RATE_PER_KM = 0;
+// Default Official Delivery Pricing Policy Rate: ₹8 per kilometer (overridable via AppConfig)
+const DEFAULT_DELIVERY_RATE_PER_KM = 8;
+const DELIVERY_RATE_PER_KM = DEFAULT_DELIVERY_RATE_PER_KM;
+const DELIVERY_RATE_CONFIG_KEY = 'delivery_rate_per_km';
+const RATE_CACHE_TTL_MS = 30 * 1000;
+
+let cachedRatePerKm = null;
+let cachedRateFetchedAt = 0;
+let inFlightRatePromise = null;
+
+/**
+ * Retrieves the active delivery fee rate (₹/km) from AppConfig with a 30s
+ * in-memory cache and in-flight coalescing for high-concurrency safety.
+ */
+async function getDeliveryRatePerKm() {
+  const now = Date.now();
+  if (cachedRatePerKm !== null && now - cachedRateFetchedAt < RATE_CACHE_TTL_MS) {
+    return cachedRatePerKm;
+  }
+
+  if (inFlightRatePromise) {
+    return inFlightRatePromise;
+  }
+
+  inFlightRatePromise = (async () => {
+    try {
+      const raw = await AppConfig.getSetting(DELIVERY_RATE_CONFIG_KEY, DEFAULT_DELIVERY_RATE_PER_KM);
+      const parsed = Number(raw);
+      const validRate =
+        Number.isFinite(parsed) && parsed >= 0 && parsed <= 100
+          ? Math.round(parsed * 100) / 100
+          : DEFAULT_DELIVERY_RATE_PER_KM;
+      cachedRatePerKm = validRate;
+      cachedRateFetchedAt = Date.now();
+      return validRate;
+    } catch (err) {
+      console.warn('[DeliveryPricing] Failed to load rate from AppConfig, using fallback:', err.message);
+      return cachedRatePerKm !== null ? cachedRatePerKm : DEFAULT_DELIVERY_RATE_PER_KM;
+    }
+  })();
+
+  try {
+    return await inFlightRatePromise;
+  } finally {
+    inFlightRatePromise = null;
+  }
+}
+
+/**
+ * Updates the platform-wide delivery fee rate (₹/km) in AppConfig and
+ * refreshes the in-memory cache immediately.
+ */
+async function setDeliveryRatePerKm(ratePerKm, userId = null) {
+  const parsed = Number(ratePerKm);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+    const err = new Error('Delivery rate per km must be a valid number between ₹0 and ₹100.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const normalized = Math.round(parsed * 100) / 100;
+  await AppConfig.setSetting(
+    DELIVERY_RATE_CONFIG_KEY,
+    normalized,
+    userId,
+    `Platform delivery fee per km (₹${normalized}/km)`
+  );
+  cachedRatePerKm = normalized;
+  cachedRateFetchedAt = Date.now();
+  return normalized;
+}
 
 // In-memory token cache for Mappls OAuth2 if client credentials are used
 let cachedOAuthToken = null;
@@ -403,17 +472,20 @@ async function getRoadDistanceKm(origin, destination) {
  * @returns {Promise<Object>} Authoritative delivery fee calculation
  */
 async function calculateDeliveryFee(origin, destination) {
-  const route = await getRoadDistanceKm(origin, destination);
+  const [route, ratePerKm] = await Promise.all([
+    getRoadDistanceKm(origin, destination),
+    getDeliveryRatePerKm()
+  ]);
   const distanceKm = route.distanceKm;
 
-  // Exact rate multiplication: distanceInKm * ₹8, rounded to clean integer
-  const rawFee = distanceKm * DELIVERY_RATE_PER_KM;
+  // Exact rate multiplication: distanceInKm * active ratePerKm, rounded to clean integer
+  const rawFee = distanceKm * ratePerKm;
   const deliveryFee = Math.round(rawFee);
 
   return {
     distanceKm,
     durationMinutes: route.durationMinutes,
-    ratePerKm: DELIVERY_RATE_PER_KM,
+    ratePerKm,
     deliveryFee,
     provider: route.provider,
     isConfigured: true,
@@ -435,6 +507,9 @@ async function getShortestRoute(riderCoords, destinationCoords) {
 
 module.exports = {
   DELIVERY_RATE_PER_KM,
+  DEFAULT_DELIVERY_RATE_PER_KM,
+  getDeliveryRatePerKm,
+  setDeliveryRatePerKm,
   extractCoordinates,
   isMapplsConfigured,
   getMapplsOAuthToken,

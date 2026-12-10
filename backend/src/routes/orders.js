@@ -845,9 +845,27 @@ router.post('/', auth, allow('customer'), async (req, res) => {
 });
 
 /**
+ * GET /api/orders/delivery-rate
+ * Public endpoint returning the current platform delivery fee rate per km (₹/km).
+ */
+router.get('/delivery-rate', async (_req, res) => {
+  try {
+    const ratePerKm = await deliveryPricingService.getDeliveryRatePerKm();
+    res.json({
+      success: true,
+      data: { ratePerKm }
+    });
+  } catch (err) {
+    res.status(500).json({
+      success: false,
+      message: err.message || 'Failed to load delivery rate.'
+    });
+  }
+});
+
+/**
  * GET /api/orders/delivery-fee
  * Calculates the authoritative road-route delivery fee between a shop and customer coordinates.
- * Policy: deliveryFee = distanceInKm * ₹8.
  */
 router.get('/delivery-fee', async (req, res) => {
   try {

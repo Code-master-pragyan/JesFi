@@ -803,41 +803,44 @@ router.get('/manage/overview', auth, allow('shop_manager'), async (req, res) => 
 });
 
 /**
- * GET /api/shops?townId=:townId
- * Discovers active shops within a designated town with optional category, search, and distance calculations.
+ * GET /api/shops?townId=:townId&lat=:lat&lng=:lng
+ * Discovers active shops across all active towns (or a specific town if townId is provided),
+ * strictly excluding deactivated shops and inactive towns, sorted by distance when lat/lng are provided.
  */
 router.get('/', async (req, res) => {
   try {
     const { townId, category, search, lat, lng } = req.query;
 
-    if (!townId) {
-      return res.status(400).json({
-        success: false,
-        message: 'townId query parameter is required to browse shops.'
-      });
-    }
-
-    if (!mongoose.Types.ObjectId.isValid(townId)) {
-      return res.status(400).json({
-        success: false,
-        message: 'Invalid town ID format.'
-      });
-    }
-
-    // Enforce town existence and active status
-    const town = await Town.findOne({ _id: townId, isActive: true }).lean();
-    if (!town) {
-      return res.status(404).json({
-        success: false,
-        message: 'Town not found or is currently inactive.'
-      });
-    }
-
-    // Build matching criteria
     const matchFilter = {
-      town: new mongoose.Types.ObjectId(townId),
       isActive: true
     };
+
+    if (townId) {
+      if (!mongoose.Types.ObjectId.isValid(townId)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid town ID format.'
+        });
+      }
+
+      // Enforce town existence and active status
+      const town = await Town.findOne({ _id: townId, isActive: true }).lean();
+      if (!town) {
+        return res.status(404).json({
+          success: false,
+          message: 'Town not found or is currently inactive.'
+        });
+      }
+      matchFilter.town = new mongoose.Types.ObjectId(townId);
+    } else {
+      // Cross-town discovery: include all active towns
+      const activeTowns = await Town.find({ isActive: true }).select('_id').lean();
+      const activeTownIds = activeTowns.map((t) => t._id);
+      if (activeTownIds.length === 0) {
+        return res.json({ success: true, data: [] });
+      }
+      matchFilter.town = { $in: activeTownIds };
+    }
 
     if (category && category !== 'All') {
       matchFilter.category = String(category).trim();
@@ -940,9 +943,9 @@ router.get('/', async (req, res) => {
         .lean();
     }
 
-    // Unify distance calculation with Mappls road route distance across all shop discovery
+    // Unify distance calculation with Mappls road route distance for the nearest shops
     if (hasCoords && isMapplsConfigured() && Array.isArray(shops) && shops.length > 0) {
-      await Promise.all(shops.map(async (s) => {
+      await Promise.all(shops.slice(0, 8).map(async (s) => {
         try {
           if (s.location) {
             const road = await getRoadDistanceKm(s.location, { lat: customerLat, lng: customerLng });

@@ -57,17 +57,38 @@ function sanitizeProduct(product, distanceKm = null) {
     defaultDelivery = times[abs % times.length];
   }
 
+  const resolvedPrice = product.retailPrice !== undefined ? product.retailPrice : product.price;
+  const resolvedOriginal = product.originalPrice !== undefined ? product.originalPrice : null;
+  const resolvedDiscountPercent =
+    resolvedOriginal && resolvedOriginal > resolvedPrice
+      ? Math.round(((resolvedOriginal - resolvedPrice) / resolvedOriginal) * 100)
+      : 0;
+  const resolvedImages = Array.isArray(product.images) && product.images.length > 0
+    ? product.images
+    : (product.image ? [product.image] : []);
+  const resolvedVariants = Array.isArray(product.variants)
+    ? product.variants.map((v) => ({
+        label: v.label,
+        price: Number(v.price),
+        originalPrice: v.originalPrice !== undefined && v.originalPrice !== null ? Number(v.originalPrice) : null,
+        stock: v.stock !== undefined && v.stock !== null ? Number(v.stock) : null
+      }))
+    : [];
+
   const formatted = {
     id: product._id || product.id,
     name: product.name,
     category: product.category,
     description: product.description || '',
     unit: product.unit || '1 unit',
-    price: product.retailPrice !== undefined ? product.retailPrice : product.price,
-    retailPrice: product.retailPrice !== undefined ? product.retailPrice : product.price,
-    originalPrice: product.originalPrice !== undefined ? product.originalPrice : null,
+    price: resolvedPrice,
+    retailPrice: resolvedPrice,
+    originalPrice: resolvedOriginal,
+    discountPercent: resolvedDiscountPercent,
     stock: product.stock,
-    image: product.image || '',
+    image: product.image || resolvedImages[0] || '',
+    images: resolvedImages,
+    variants: resolvedVariants,
     isAvailable: product.isAvailable,
     rating: product.rating !== undefined ? product.rating : defaultRating,
     ratingCount: product.ratingCount || product.reviewCount || defaultReviewCount,
@@ -556,7 +577,9 @@ function formatMerchantProduct(product) {
     costPrice: wholesale,
     originalPrice: p.originalPrice !== undefined ? p.originalPrice : null,
     stock: p.stock !== undefined ? p.stock : 0,
-    image: p.image || '',
+    image: p.image || (Array.isArray(p.images) && p.images[0]) || '',
+    images: Array.isArray(p.images) && p.images.length > 0 ? p.images : (p.image ? [p.image] : []),
+    variants: Array.isArray(p.variants) ? p.variants : [],
     isAvailable: p.isAvailable !== undefined ? p.isAvailable : true,
     shop: p.shop,
     town: p.town,
@@ -877,8 +900,37 @@ router.post('/', auth, allow('super_admin', 'shop_manager'), async (req, res) =>
       });
     }
 
+    const sanitizedImages = Array.isArray(req.body.images)
+      ? req.body.images.map((u) => String(u || '').trim()).filter(Boolean)
+      : (req.body.image ? [String(req.body.image).trim()] : []);
+    const primaryImage = sanitizedImages[0] || (req.body.image ? String(req.body.image).trim() : '');
+
+    const sanitizedVariants = Array.isArray(req.body.variants)
+      ? req.body.variants
+          .filter((v) => v && String(v.label || '').trim() && Number.isFinite(Number(v.price)) && Number(v.price) >= 0)
+          .map((v) => ({
+            label: String(v.label).trim(),
+            price: Number(v.price),
+            originalPrice:
+              v.originalPrice !== undefined && v.originalPrice !== null && v.originalPrice !== '' && Number(v.originalPrice) >= 0
+                ? Number(v.originalPrice)
+                : undefined,
+            wholesalePrice:
+              v.wholesalePrice !== undefined && v.wholesalePrice !== null && v.wholesalePrice !== '' && Number(v.wholesalePrice) >= 0
+                ? Number(v.wholesalePrice)
+                : numWholesale,
+            stock:
+              v.stock !== undefined && v.stock !== null && v.stock !== '' && Number(v.stock) >= 0
+                ? Number(v.stock)
+                : undefined
+          }))
+      : [];
+
     const productData = {
       ...req.body,
+      image: primaryImage,
+      images: sanitizedImages,
+      variants: sanitizedVariants,
       retailPrice: numRetail,
       wholesalePrice: numWholesale,
       price: numRetail,
@@ -965,6 +1017,41 @@ router.patch('/:id', auth, allow('super_admin', 'shop_manager'), async (req, res
       req.body.wholesalePrice = newWholesale;
       req.body.price = newRetail;
       req.body.costPrice = newWholesale;
+    }
+
+    // Sanitize images and variants on PATCH if provided
+    if (Array.isArray(req.body.images)) {
+      const cleanImages = req.body.images.map((u) => String(u || '').trim()).filter(Boolean);
+      req.body.images = cleanImages;
+      req.body.image = cleanImages[0] || req.body.image || '';
+    } else if (req.body.image !== undefined) {
+      const single = String(req.body.image || '').trim();
+      req.body.image = single;
+      req.body.images = single ? [single] : [];
+    }
+
+    if (Array.isArray(req.body.variants)) {
+      const baseWholesale = req.body.wholesalePrice !== undefined
+        ? req.body.wholesalePrice
+        : (product.wholesalePrice !== undefined ? product.wholesalePrice : (product.costPrice || 0));
+      req.body.variants = req.body.variants
+        .filter((v) => v && String(v.label || '').trim() && Number.isFinite(Number(v.price)) && Number(v.price) >= 0)
+        .map((v) => ({
+          label: String(v.label).trim(),
+          price: Number(v.price),
+          originalPrice:
+            v.originalPrice !== undefined && v.originalPrice !== null && v.originalPrice !== '' && Number(v.originalPrice) >= 0
+              ? Number(v.originalPrice)
+              : undefined,
+          wholesalePrice:
+            v.wholesalePrice !== undefined && v.wholesalePrice !== null && v.wholesalePrice !== '' && Number(v.wholesalePrice) >= 0
+              ? Number(v.wholesalePrice)
+              : baseWholesale,
+          stock:
+            v.stock !== undefined && v.stock !== null && v.stock !== '' && Number(v.stock) >= 0
+              ? Number(v.stock)
+              : undefined
+        }));
     }
 
     // Do not allow reassigning shop or town via PATCH

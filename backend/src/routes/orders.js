@@ -283,9 +283,10 @@ router.post('/', auth, allow('customer'), async (req, res) => {
       return res.status(400).json({ success: false, message: 'Order must contain at least one item.' });
     }
 
-    // 2. Validate product IDs and quantities
-    const productIds = [];
+    // 2. Validate product IDs and quantities (preserving optional variantLabel per line)
+    const productIdSet = new Set();
     const quantityMap = {};
+    const requestedLines = [];
 
     for (const item of items) {
       if (!item.productId || !mongoose.Types.ObjectId.isValid(item.productId)) {
@@ -295,9 +296,13 @@ router.post('/', auth, allow('customer'), async (req, res) => {
       if (!Number.isInteger(qty) || qty < 1) {
         return res.status(400).json({ success: false, message: 'Quantity must be a positive integer.' });
       }
-      productIds.push(item.productId);
-      quantityMap[item.productId] = (quantityMap[item.productId] || 0) + qty;
+      const pidStr = String(item.productId);
+      const variantLabel = item.variantLabel ? String(item.variantLabel).trim() : '';
+      productIdSet.add(pidStr);
+      quantityMap[pidStr] = (quantityMap[pidStr] || 0) + qty;
+      requestedLines.push({ productId: pidStr, quantity: qty, variantLabel });
     }
+    const productIds = Array.from(productIdSet);
 
     // 3. Validate delivery address and contact
     const finalCustomerName = (customerName || req.user.name || '').trim();
@@ -427,8 +432,9 @@ router.post('/', auth, allow('customer'), async (req, res) => {
       }
     }
 
-    // 7. Validate stock and snapshot items with shop metadata
+    // 7. Validate stock and snapshot items with shop metadata & authoritative variant pricing
     const orderLines = [];
+    const productById = new Map(products.map((p) => [p._id.toString(), p]));
 
     for (const p of products) {
       const requestedQty = quantityMap[p._id.toString()];
@@ -446,9 +452,23 @@ router.post('/', auth, allow('customer'), async (req, res) => {
           message: `Insufficient stock for product '${p.name}'. Available: ${p.stock}, Requested: ${requestedQty}.`
         });
       }
+    }
 
-      const wholesaleUnitPrice = p.wholesalePrice !== undefined ? p.wholesalePrice : (p.costPrice || 0);
-      const retailUnitPrice = p.retailPrice !== undefined ? p.retailPrice : p.price;
+    for (const reqLine of requestedLines) {
+      const p = productById.get(reqLine.productId);
+      const requestedQty = reqLine.quantity;
+      const matchedVariant = reqLine.variantLabel && Array.isArray(p.variants)
+        ? p.variants.find((v) => String(v.label).trim().toLowerCase() === reqLine.variantLabel.toLowerCase())
+        : null;
+
+      const wholesaleUnitPrice = matchedVariant && matchedVariant.wholesalePrice !== undefined
+        ? matchedVariant.wholesalePrice
+        : (p.wholesalePrice !== undefined ? p.wholesalePrice : (p.costPrice || 0));
+      const retailUnitPrice = matchedVariant
+        ? Number(matchedVariant.price)
+        : (p.retailPrice !== undefined ? p.retailPrice : p.price);
+      const lineName = matchedVariant ? `${p.name} (${matchedVariant.label})` : p.name;
+
       const wholesaleTotal = Math.round(wholesaleUnitPrice * requestedQty * 100) / 100;
       const retailTotal = Math.round(retailUnitPrice * requestedQty * 100) / 100;
       const lineMargin = Math.round((retailTotal - wholesaleTotal) * 100) / 100;
@@ -457,7 +477,7 @@ router.post('/', auth, allow('customer'), async (req, res) => {
         product: p._id,
         shop: p.shop._id,
         shopName: p.shop.name || '',
-        name: p.name,
+        name: lineName,
         wholesalePrice: wholesaleUnitPrice,
         retailPrice: retailUnitPrice,
         wholesaleTotal,
@@ -466,7 +486,7 @@ router.post('/', auth, allow('customer'), async (req, res) => {
         price: retailUnitPrice,
         costPrice: wholesaleUnitPrice,
         quantity: requestedQty,
-        image: p.image || ''
+        image: p.image || (Array.isArray(p.images) && p.images[0]) || ''
       });
     }
 

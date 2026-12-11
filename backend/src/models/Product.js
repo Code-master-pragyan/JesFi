@@ -81,6 +81,17 @@ const productSchema = new mongoose.Schema({
     default: '', 
     trim: true 
   },
+  images: [{
+    type: String,
+    trim: true
+  }],
+  variants: [{
+    label: { type: String, required: true, trim: true },
+    price: { type: Number, required: true, min: 0 },
+    originalPrice: { type: Number, min: 0 },
+    wholesalePrice: { type: Number, default: 0, min: 0 },
+    stock: { type: Number, min: 0 }
+  }],
   isAvailable: { 
     type: Boolean, 
     default: true, 
@@ -110,6 +121,18 @@ productSchema.pre('validate', function() {
     if (Number(this.retailPrice) < Number(this.wholesalePrice)) {
       this.invalidate('retailPrice', 'Retail price cannot be less than wholesale price.');
     }
+  }
+
+  // Synchronize primary image with images array
+  if (Array.isArray(this.images)) {
+    this.images = this.images.map((img) => String(img || '').trim()).filter(Boolean);
+    if (this.images.length > 0 && !this.image) {
+      this.image = this.images[0];
+    } else if (this.image && this.images.length === 0) {
+      this.images = [this.image];
+    }
+  } else if (this.image) {
+    this.images = [this.image];
   }
 });
 

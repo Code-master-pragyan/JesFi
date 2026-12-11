@@ -16,7 +16,9 @@ import {
   FileText,
   Loader2,
   Sparkles,
-  ArrowRight
+  ArrowRight,
+  Plus,
+  X
 } from 'lucide-react';
 
 const COMMON_CATEGORIES = JESFI_CATEGORIES;
@@ -57,6 +59,8 @@ export default function ProductModal({
   const [stock, setStock] = useState('10');
   const [isAvailable, setIsAvailable] = useState(true);
   const [image, setImage] = useState('');
+  const [images, setImages] = useState([]);
+  const [variants, setVariants] = useState([]);
 
   // Upload State
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -92,7 +96,21 @@ export default function ProductModal({
       }
       setStock(product.stock !== undefined ? String(product.stock) : '10');
       setIsAvailable(product.isAvailable !== undefined ? Boolean(product.isAvailable) : true);
-      setImage(product.image || '');
+      const initImages = Array.isArray(product.images) && product.images.length > 0
+        ? product.images.filter(Boolean)
+        : (product.image ? [product.image] : []);
+      setImages(initImages);
+      setImage(initImages[0] || '');
+      setVariants(
+        Array.isArray(product.variants)
+          ? product.variants.map((v) => ({
+              label: v.label || '',
+              price: v.price !== undefined && v.price !== null ? String(v.price) : '',
+              originalPrice: v.originalPrice !== undefined && v.originalPrice !== null ? String(v.originalPrice) : '',
+              stock: v.stock !== undefined && v.stock !== null ? String(v.stock) : ''
+            }))
+          : []
+      );
     } else {
       setName('');
       setCategory('Grocery');
@@ -106,6 +124,8 @@ export default function ProductModal({
       setStock('10');
       setIsAvailable(true);
       setImage('');
+      setImages([]);
+      setVariants([]);
     }
     setErrors({});
     setSubmitError('');
@@ -115,28 +135,41 @@ export default function ProductModal({
     setShowUrlInput(false);
   }, [product, isOpen, shops]);
 
-  // Process and upload selected image directly to Cloudinary
-  const processImageFile = async (file) => {
-    if (!file) return;
+  // Process and upload one or multiple selected images directly to Cloudinary
+  const processImageFiles = async (fileList) => {
+    const files = Array.from(fileList || []).filter(Boolean);
+    if (files.length === 0) return;
 
-    if (!file.type.startsWith('image/')) {
-      setUploadError('Please select a valid image file (PNG, JPG, JPEG, WEBP).');
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      setUploadError('Image file size must be less than 5MB.');
-      return;
+    for (const file of files) {
+      if (!file.type.startsWith('image/')) {
+        setUploadError('Please select valid image files (PNG, JPG, JPEG, WEBP).');
+        return;
+      }
+      if (file.size > 5 * 1024 * 1024) {
+        setUploadError('Each image file size must be less than 5MB.');
+        return;
+      }
     }
 
     setUploadingImage(true);
     setUploadError('');
-    setUploadProgress('Uploading and optimizing image...');
+    setUploadProgress(`Uploading ${files.length} image${files.length > 1 ? 's' : ''}...`);
 
     try {
-      const res = await uploadProductImage(file, shopId);
-      if (res && res.secure_url) {
-        setImage(res.secure_url);
-        setUploadProgress('Image uploaded successfully!');
+      const uploadedUrls = [];
+      for (const file of files) {
+        const res = await uploadProductImage(file, shopId);
+        if (res && res.secure_url) {
+          uploadedUrls.push(res.secure_url);
+        }
+      }
+      if (uploadedUrls.length > 0) {
+        setImages((prev) => {
+          const next = [...prev, ...uploadedUrls];
+          setImage(next[0] || '');
+          return next;
+        });
+        setUploadProgress(`${uploadedUrls.length} image${uploadedUrls.length > 1 ? 's' : ''} uploaded!`);
         setTimeout(() => setUploadProgress(''), 3000);
       } else {
         throw new Error('Upload succeeded but no secure URL was returned.');
@@ -150,11 +183,18 @@ export default function ProductModal({
   };
 
   const handleFileChange = (e) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      processImageFile(file);
+    if (e.target.files && e.target.files.length > 0) {
+      processImageFiles(e.target.files);
     }
     if (e.target) e.target.value = '';
+  };
+
+  const handleRemoveImageAt = (idx) => {
+    setImages((prev) => {
+      const next = prev.filter((_, i) => i !== idx);
+      setImage(next[0] || '');
+      return next;
+    });
   };
 
   const handleDragOver = (e) => {
@@ -173,9 +213,8 @@ export default function ProductModal({
     e.preventDefault();
     e.stopPropagation();
     setIsDragging(false);
-    const file = e.dataTransfer?.files?.[0];
-    if (file) {
-      processImageFile(file);
+    if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+      processImageFiles(e.dataTransfer.files);
     }
   };
 
@@ -226,18 +265,31 @@ export default function ProductModal({
     setSubmitting(true);
     setSubmitError('');
 
+    const finalImages = images.length > 0 ? images : (image.trim() ? [image.trim()] : []);
+    const cleanVariants = variants
+      .filter((v) => String(v.label || '').trim() && v.price !== '' && !isNaN(Number(v.price)) && Number(v.price) >= 0)
+      .map((v) => ({
+        label: String(v.label).trim(),
+        price: Number(v.price),
+        originalPrice: v.originalPrice !== '' && Number(v.originalPrice) > 0 ? Number(v.originalPrice) : undefined,
+        wholesalePrice: Number(costPrice || 0),
+        stock: v.stock !== '' && Number(v.stock) >= 0 ? Number(v.stock) : undefined
+      }));
+
     const payload = {
       name: name.trim(),
       category: category.trim(),
       description: description.trim(),
-      unit: unit.trim() || '1 unit',
+      unit: unit.trim() || (cleanVariants[0]?.label || '1 unit'),
       retailPrice: Number(price),
       wholesalePrice: Number(costPrice || 0),
       price: Number(price),
       costPrice: Number(costPrice || 0),
       stock: Number(stock),
       isAvailable: Boolean(isAvailable),
-      image: image.trim()
+      image: finalImages[0] || '',
+      images: finalImages,
+      variants: cleanVariants
     };
 
     if (originalPrice !== '' && Number(originalPrice) > 0) {
@@ -565,6 +617,115 @@ export default function ProductModal({
               </span>
             </div>
           )}
+
+          {/* Multiple Units / Sizes & Per-Unit Pricing */}
+          <div className="mt-4 p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <h5 className="text-xs font-extrabold text-[#171717]">
+                  Multiple Units / Sizes (Optional)
+                </h5>
+                <p className="text-[10px] text-gray-500">
+                  Add pack sizes (e.g. 250g, 500g, 1kg, Pack of 2) or clothing sizes (S, M, L, XL) with individual prices
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setVariants((prev) => [
+                    ...prev,
+                    { label: '', price: price || '', originalPrice: originalPrice || '', stock: '' }
+                  ])
+                }
+                className="px-2.5 py-1.5 bg-[#171717] text-[#FFE500] rounded-lg text-[11px] font-bold flex items-center gap-1 hover:bg-black transition cursor-pointer"
+              >
+                <Plus size={13} />
+                <span>Add Unit / Size</span>
+              </button>
+            </div>
+
+            {/* Quick Unit / Size Presets */}
+            <div className="flex flex-wrap gap-1.5">
+              {['250g', '500g', '1kg', 'Pack of 2', 'Pack of 5', 'S', 'M', 'L', 'XL'].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => {
+                    if (variants.some((v) => v.label.toLowerCase() === preset.toLowerCase())) return;
+                    setVariants((prev) => [
+                      ...prev,
+                      { label: preset, price: price || '', originalPrice: originalPrice || '', stock: '' }
+                    ]);
+                  }}
+                  className="px-2 py-0.5 text-[10px] font-bold bg-white border border-gray-200 hover:border-[#FFE500] rounded-md text-gray-700 cursor-pointer"
+                >
+                  + {preset}
+                </button>
+              ))}
+            </div>
+
+            {variants.length > 0 && (
+              <div className="space-y-2 pt-1">
+                {variants.map((v, idx) => (
+                  <div key={idx} className="grid grid-cols-12 gap-2 items-center bg-white p-2 rounded-lg border border-gray-200">
+                    <div className="col-span-4">
+                      <input
+                        type="text"
+                        placeholder="Unit / Size (e.g. 500g, M)"
+                        value={v.label}
+                        onChange={(e) => {
+                          const next = [...variants];
+                          next[idx] = { ...next[idx], label: e.target.value };
+                          setVariants(next);
+                        }}
+                        className="w-full text-xs px-2.5 py-1.5 border border-gray-200 rounded-lg font-semibold"
+                      />
+                    </div>
+                    <div className="col-span-3">
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        placeholder="Price ₹"
+                        value={v.price}
+                        onChange={(e) => {
+                          const next = [...variants];
+                          next[idx] = { ...next[idx], price: e.target.value };
+                          setVariants(next);
+                        }}
+                        className="w-full text-xs px-2.5 py-1.5 border border-gray-200 rounded-lg font-bold"
+                      />
+                    </div>
+                    <div className="col-span-3">
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        placeholder="MRP ₹ (opt)"
+                        value={v.originalPrice}
+                        onChange={(e) => {
+                          const next = [...variants];
+                          next[idx] = { ...next[idx], originalPrice: e.target.value };
+                          setVariants(next);
+                        }}
+                        className="w-full text-xs px-2.5 py-1.5 border border-gray-200 rounded-lg"
+                      />
+                    </div>
+                    <div className="col-span-2 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => setVariants((prev) => prev.filter((_, i) => i !== idx))}
+                        className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg transition cursor-pointer"
+                        title="Delete unit"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Section 3: Inventory & Availability */}
@@ -613,24 +774,27 @@ export default function ProductModal({
           </div>
         </div>
 
-        {/* Section 4: Product Image (Modern Dotted Upload Box) */}
+        {/* Section 4: Product Images (Multiple Upload Support) */}
         <div>
           <div className="flex items-center justify-between pb-2 mb-3 border-b border-gray-100">
             <div className="flex items-center gap-2">
               <ImageIcon size={16} className="text-[#171717]" />
-              <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#171717]">Product Image</h4>
+              <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#171717]">
+                Product Images ({images.length})
+              </h4>
             </div>
-            {image && !uploadingImage && (
+            {images.length > 0 && !uploadingImage && (
               <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full flex items-center gap-1">
-                <CheckCircle2 size={12} className="text-emerald-600" /> Image Uploaded
+                <CheckCircle2 size={12} className="text-emerald-600" /> {images.length} Image{images.length > 1 ? 's' : ''} Ready
               </span>
             )}
           </div>
 
-          {/* Hidden File Input */}
+          {/* Hidden File Input (supports selecting multiple images) */}
           <input
             ref={fileInputRef}
             type="file"
+            multiple
             accept="image/*,.png,.jpg,.jpeg,.webp"
             onChange={handleFileChange}
             disabled={uploadingImage}
@@ -648,7 +812,7 @@ export default function ProductModal({
             className={`relative rounded-2xl border-2 border-dashed transition-all duration-200 cursor-pointer overflow-hidden ${
               isDragging
                 ? 'border-[#FFE500] bg-amber-50/70 scale-[1.01] shadow-md ring-2 ring-[#FFE500]/30'
-                : image
+                : images.length > 0
                 ? 'border-gray-200 bg-gray-50/50 hover:border-amber-400 hover:bg-amber-50/20'
                 : 'border-gray-300 bg-gray-50/60 hover:border-[#FFE500] hover:bg-amber-50/30'
             }`}
@@ -659,7 +823,7 @@ export default function ProductModal({
                 <div className="w-12 h-12 rounded-2xl bg-[#FFE500]/20 border border-[#FFE500]/50 flex items-center justify-center mb-3">
                   <Loader2 size={24} className="text-[#171717] animate-spin" />
                 </div>
-                <h5 className="text-xs font-extrabold text-[#171717]">Uploading & Optimizing Image...</h5>
+                <h5 className="text-xs font-extrabold text-[#171717]">Uploading & Optimizing Images...</h5>
                 <p className="text-[11px] text-gray-500 mt-0.5">Directly uploading to cloud storage</p>
                 <div className="w-44 h-1.5 bg-gray-100 rounded-full mt-3 overflow-hidden">
                   <div className="h-full bg-[#FFE500] rounded-full animate-pulse w-3/4" />
@@ -667,53 +831,49 @@ export default function ProductModal({
               </div>
             )}
 
-            {/* Uploaded Image Preview */}
-            {!uploadingImage && image && (
-              <div className="p-4 flex flex-col sm:flex-row items-center gap-4">
-                <div className="w-28 h-28 sm:w-32 sm:h-32 rounded-xl bg-white border border-gray-200 overflow-hidden shadow-xs shrink-0 flex items-center justify-center p-1.5">
-                  <img
-                    src={image}
-                    alt={name || 'Product'}
-                    className="w-full h-full object-contain rounded-lg"
-                  />
-                </div>
-                <div className="flex-1 text-center sm:text-left space-y-2 min-w-0">
-                  <div>
-                    <span className="text-xs font-bold text-[#171717] block">Product Image Selected</span>
-                    <span className="text-[11px] text-gray-500 block truncate max-w-sm mt-0.5 font-mono">
-                      {image.split('/').pop() || image}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        fileInputRef.current?.click();
-                      }}
-                      className="px-3.5 py-1.5 bg-white hover:bg-gray-100 border border-gray-200 rounded-xl text-xs font-bold text-gray-800 shadow-2xs transition flex items-center gap-1.5 cursor-pointer"
+            {/* Uploaded Multiple Images Preview Grid */}
+            {!uploadingImage && images.length > 0 && (
+              <div className="p-4 space-y-3" onClick={(e) => e.stopPropagation()}>
+                <div className="flex flex-wrap gap-3">
+                  {images.map((imgUrl, idx) => (
+                    <div
+                      key={`${imgUrl}-${idx}`}
+                      className="relative w-24 h-24 rounded-xl bg-white border border-gray-200 overflow-hidden shadow-2xs flex items-center justify-center p-1"
                     >
-                      <Upload size={13} />
-                      <span>Change Image</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setImage('');
-                      }}
-                      className="px-3 py-1.5 bg-red-50 hover:bg-red-100 border border-red-200 rounded-xl text-xs font-bold text-[#E52222] transition flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Trash2 size={13} />
-                      <span>Remove</span>
-                    </button>
-                  </div>
+                      <img
+                        src={imgUrl}
+                        alt={`${name || 'Product'} ${idx + 1}`}
+                        className="w-full h-full object-contain rounded-lg"
+                      />
+                      {idx === 0 && (
+                        <span className="absolute bottom-1 left-1 px-1.5 py-0.5 bg-[#171717] text-[#FFE500] text-[9px] font-extrabold rounded">
+                          Main
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveImageAt(idx)}
+                        className="absolute top-1 right-1 w-5 h-5 rounded-full bg-red-600 text-white flex items-center justify-center hover:bg-red-700 transition cursor-pointer"
+                        title="Remove image"
+                      >
+                        <X size={11} />
+                      </button>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="w-24 h-24 rounded-xl border-2 border-dashed border-gray-300 hover:border-[#FFE500] bg-white flex flex-col items-center justify-center gap-1 text-gray-600 hover:text-[#171717] transition cursor-pointer"
+                  >
+                    <Plus size={18} />
+                    <span className="text-[10px] font-bold">Add More</span>
+                  </button>
                 </div>
               </div>
             )}
 
             {/* Empty State: Dotted Upload Box */}
-            {!uploadingImage && !image && (
+            {!uploadingImage && images.length === 0 && (
               <div className="py-8 px-4 flex flex-col items-center justify-center text-center select-none">
                 <div className="w-12 h-12 rounded-2xl bg-amber-100/70 border border-amber-200/60 text-amber-900 flex items-center justify-center mb-2.5 transition-transform group-hover:scale-105">
                   <Upload size={22} className="text-amber-800" />

@@ -3,7 +3,7 @@ import apiClient from './client';
 /**
  * Retrieves delivery partners for dispatch.
  * Backend security invariant:
- * - Shop Manager is strictly constrained to riders in their assigned shop's town.
+ * - All active delivery partners across all towns are returned for cross-town dispatch.
  * - Super Admin can optionally supply townId.
  *
  * @param {string} [townId] - Super Admin optional town filter

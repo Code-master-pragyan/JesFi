@@ -35,6 +35,7 @@ import {
   updateAdminTown,
   toggleAdminTownStatus,
   createLocationManager,
+  toggleLocationManagerStatus,
   deleteLocationManager
 } from '../../api/admin';
 import { geocodeAddress } from '../../api/geocoding';
@@ -377,13 +378,25 @@ export default function AdminTowns() {
     }
   };
 
-  const handleRemoveManager = async (managerId) => {
-    if (!window.confirm('Are you sure you want to remove the Location Manager for this town?')) return;
+  const handleDeactivateManager = async (managerId) => {
+    if (!window.confirm('Deactivate this Location Manager and unassign them from the town?')) return;
     try {
-      await deleteLocationManager(managerId);
+      await toggleLocationManagerStatus(managerId, false);
+      setIsManagerModalOpen(false);
       fetchTowns();
     } catch (err) {
-      alert(err.message || 'Failed to remove manager.');
+      alert(err.message || 'Failed to deactivate manager.');
+    }
+  };
+
+  const handleRemoveManager = async (managerId) => {
+    if (!window.confirm('Permanently delete this Location Manager account? This cannot be undone.')) return;
+    try {
+      await deleteLocationManager(managerId);
+      setIsManagerModalOpen(false);
+      fetchTowns();
+    } catch (err) {
+      alert(err.message || 'Failed to delete manager.');
     }
   };
 
@@ -1270,20 +1283,29 @@ export default function AdminTowns() {
           )}
 
           {selectedTown?.manager && (
-            <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 text-emerald-800 flex items-center justify-between">
-              <div>
+            <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 text-emerald-800 flex items-center justify-between gap-2">
+              <div className="min-w-0">
                 <p className="font-bold">Currently Assigned Manager</p>
-                <p className="text-[11px] text-emerald-700 font-mono mt-0.5">
+                <p className="text-[11px] text-emerald-700 font-mono mt-0.5 truncate">
                   {selectedTown.manager.name} ({selectedTown.manager.phone || selectedTown.manager.email})
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => handleRemoveManager(selectedTown.manager._id || selectedTown.manager.id)}
-                className="px-2.5 py-1 text-[11px] font-bold text-red-700 bg-red-100 hover:bg-red-200 rounded-lg transition"
-              >
-                Unassign
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleDeactivateManager(selectedTown.manager._id || selectedTown.manager.id)}
+                  className="px-2.5 py-1 text-[11px] font-bold text-amber-800 bg-amber-100 hover:bg-amber-200 rounded-lg transition"
+                >
+                  Deactivate
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleRemoveManager(selectedTown.manager._id || selectedTown.manager.id)}
+                  className="px-2.5 py-1 text-[11px] font-bold text-red-700 bg-red-100 hover:bg-red-200 rounded-lg transition"
+                >
+                  Delete
+                </button>
+              </div>
             </div>
           )}
 

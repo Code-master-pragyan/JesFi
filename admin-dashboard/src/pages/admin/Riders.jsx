@@ -6,6 +6,7 @@ import {
   RefreshCw,
   Edit,
   Power,
+  Trash2,
   Building2,
   Phone,
   Mail,
@@ -26,6 +27,9 @@ import {
   createAdminRider,
   updateAdminRider,
   toggleAdminRiderStatus,
+  deleteAdminRider,
+  toggleLocationManagerStatus,
+  deleteLocationManager,
   getAdminTowns,
   getAdminUsers
 } from '../../api/admin';
@@ -42,7 +46,14 @@ export default function AdminRiders() {
   const [search, setSearch] = useState('');
   const [selectedTown, setSelectedTown] = useState('');
   const [selectedStatus, setSelectedStatus] = useState('');
-  const [userRoleFilter, setUserRoleFilter] = useState('');
+  const [userRoleFilter, setUserRoleFilter] = useState('customer');
+  const [roleCounts, setRoleCounts] = useState({
+    all: 0,
+    customer: 0,
+    rider: 0,
+    shop_manager: 0,
+    super_admin: 0
+  });
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [totalCount, setTotalCount] = useState(0);
@@ -51,6 +62,8 @@ export default function AdminRiders() {
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [isStatusDialogOpen, setIsStatusDialogOpen] = useState(false);
+  const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
+  const [actionTarget, setActionTarget] = useState(null); // rider or manager for status/delete actions
 
   // Selected Rider
   const [selectedRider, setSelectedRider] = useState(null);
@@ -113,6 +126,9 @@ export default function AdminRiders() {
         setUsers(res.data || []);
         setTotalPages(res.pages || 1);
         setTotalCount(res.total || 0);
+        if (res.roleCounts) {
+          setRoleCounts(res.roleCounts);
+        }
       }
     } catch (err) {
       setError(err.message || 'Failed to retrieve users.');
@@ -147,7 +163,7 @@ export default function AdminRiders() {
       email: '',
       phone: '+91',
       password: '',
-      town: towns[0]?._id || ''
+      town: ''
     });
     setFormError('');
     setIsCreateOpen(true);
@@ -178,7 +194,6 @@ export default function AdminRiders() {
     if (!formData.password || formData.password.length < 6) {
       return setFormError('Password must be at least 6 characters.');
     }
-    if (!formData.town) return setFormError('Town assignment is required.');
 
     setFormSubmitting(true);
     try {
@@ -187,7 +202,7 @@ export default function AdminRiders() {
         email: formData.email.trim().toLowerCase(),
         phone: formData.phone.trim(),
         password: formData.password,
-        town: formData.town
+        town: formData.town || null
       });
       setIsCreateOpen(false);
       fetchRiders();
@@ -205,14 +220,13 @@ export default function AdminRiders() {
 
     if (!formData.name.trim()) return setFormError('Rider name is required.');
     if (!formData.phone.trim()) return setFormError('Phone number is required.');
-    if (!formData.town) return setFormError('Town assignment is required.');
 
     setFormSubmitting(true);
     try {
       await updateAdminRider(selectedRider._id, {
         name: formData.name.trim(),
         phone: formData.phone.trim(),
-        town: formData.town
+        town: formData.town || null
       });
       setIsEditOpen(false);
       fetchRiders();
@@ -223,15 +237,41 @@ export default function AdminRiders() {
     }
   };
 
-  // Toggle Rider Active Status
+  // Toggle Rider or Manager Active Status
   const handleConfirmToggleStatus = async () => {
-    if (!selectedRider) return;
+    const target = actionTarget || selectedRider;
+    if (!target) return;
     try {
-      await toggleAdminRiderStatus(selectedRider._id, !selectedRider.isActive);
+      if (target.role === 'shop_manager') {
+        await toggleLocationManagerStatus(target._id, !target.isActive);
+      } else {
+        await toggleAdminRiderStatus(target._id, !target.isActive);
+      }
       setIsStatusDialogOpen(false);
-      fetchRiders();
+      setActionTarget(null);
+      if (activeTab === 'riders') fetchRiders();
+      else fetchUsers();
     } catch (err) {
-      alert(err.message || 'Failed to toggle rider status.');
+      alert(err.message || 'Failed to update account status.');
+    }
+  };
+
+  // Delete Rider or Manager Account Permanently
+  const handleConfirmDeleteAccount = async () => {
+    const target = actionTarget || selectedRider;
+    if (!target) return;
+    try {
+      if (target.role === 'shop_manager') {
+        await deleteLocationManager(target._id);
+      } else {
+        await deleteAdminRider(target._id);
+      }
+      setIsDeleteDialogOpen(false);
+      setActionTarget(null);
+      if (activeTab === 'riders') fetchRiders();
+      else fetchUsers();
+    } catch (err) {
+      alert(err.message || 'Failed to delete account.');
     }
   };
 
@@ -349,21 +389,39 @@ export default function AdminRiders() {
               </select>
             </div>
           ) : (
-            <div className="flex items-center gap-2.5 w-full sm:w-auto">
-              <select
-                value={userRoleFilter}
-                onChange={(e) => {
-                  setUserRoleFilter(e.target.value);
-                  setPage(1);
-                }}
-                className="px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold text-gray-700"
-              >
-                <option value="">All Roles</option>
-                <option value="customer">Customer</option>
-                <option value="shop_manager">Shop Manager</option>
-                <option value="rider">Rider</option>
-                <option value="super_admin">Super Admin</option>
-              </select>
+            <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
+              {[
+                { id: 'customer', label: 'Customers', count: roleCounts.customer },
+                { id: 'rider', label: 'Riders', count: roleCounts.rider },
+                { id: 'shop_manager', label: 'Managers', count: roleCounts.shop_manager },
+                { id: 'super_admin', label: 'Admins', count: roleCounts.super_admin },
+                { id: '', label: 'All', count: roleCounts.all }
+              ].map((cat) => (
+                <button
+                  key={cat.id || 'all'}
+                  type="button"
+                  onClick={() => {
+                    setUserRoleFilter(cat.id);
+                    setPage(1);
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 border ${
+                    userRoleFilter === cat.id
+                      ? 'bg-[#171717] text-white border-[#171717]'
+                      : 'bg-gray-50 text-gray-600 border-gray-200 hover:bg-gray-100'
+                  }`}
+                >
+                  <span>{cat.label}</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold ${
+                      userRoleFilter === cat.id
+                        ? 'bg-[#FFE500] text-[#171717]'
+                        : 'bg-gray-200 text-gray-700'
+                    }`}
+                  >
+                    {cat.count}
+                  </span>
+                </button>
+              ))}
             </div>
           )}
         </div>
@@ -408,15 +466,15 @@ export default function AdminRiders() {
                         <div className="text-[10px] text-slate-400 truncate max-w-[160px]">{r.email}</div>
                       </td>
                       <td className="py-4 px-6 text-slate-700 font-medium">
-                        {r.town?.name || 'Central Town'}
+                        {r.town?.name || 'All Towns (District-Wide)'}
                       </td>
                       <td className="py-4 px-6">
                         <span className={`px-2 py-0.5 rounded-full font-extrabold text-[11px] ${
-                          (r.stats?.activeDeliveriesCount || 0) > 0
+                          (r.stats?.activeDeliveriesCount ?? r.activeDeliveries ?? 0) > 0
                             ? 'bg-blue-100 text-blue-700'
                             : 'bg-slate-100 text-slate-500'
                         }`}>
-                          {r.stats?.activeDeliveriesCount || 0} active
+                          {r.stats?.activeDeliveriesCount ?? r.activeDeliveries ?? 0} active
                         </span>
                       </td>
                       <td className="py-4 px-6 font-extrabold text-slate-900 font-mono">
@@ -442,14 +500,26 @@ export default function AdminRiders() {
                           <button
                             onClick={() => {
                               setSelectedRider(r);
+                              setActionTarget({ ...r, role: 'rider' });
                               setIsStatusDialogOpen(true);
                             }}
                             title={r.isActive ? 'Deactivate Rider' : 'Activate Rider'}
                             className={`p-2 rounded-xl transition ${
-                              r.isActive ? 'text-rose-500 hover:bg-rose-50' : 'text-emerald-600 hover:bg-emerald-50'
+                              r.isActive ? 'text-amber-600 hover:bg-amber-50' : 'text-emerald-600 hover:bg-emerald-50'
                             }`}
                           >
                             <Power size={16} />
+                          </button>
+                          <button
+                            onClick={() => {
+                              setSelectedRider(r);
+                              setActionTarget({ ...r, role: 'rider' });
+                              setIsDeleteDialogOpen(true);
+                            }}
+                            title="Delete Rider Account"
+                            className="p-2 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-xl transition"
+                          >
+                            <Trash2 size={16} />
                           </button>
                         </div>
                       </td>
@@ -468,12 +538,13 @@ export default function AdminRiders() {
                   <th className="py-3.5 px-6">Town / Shop Association</th>
                   <th className="py-3.5 px-6">Status</th>
                   <th className="py-3.5 px-6">Created Date</th>
+                  <th className="py-3.5 px-6 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
                 {users.length === 0 ? (
                   <tr>
-                    <td colSpan="6" className="py-12 text-center text-slate-400 font-semibold">
+                    <td colSpan="7" className="py-12 text-center text-slate-400 font-semibold">
                       {loading ? 'Loading users...' : 'No users found.'}
                     </td>
                   </tr>
@@ -493,7 +564,7 @@ export default function AdminRiders() {
                       <td className="py-4 px-6 text-slate-600">
                         {u.town?.name ? `${u.town.name} (Town)` : ''}
                         {u.shop?.name ? `${u.shop.name} (Shop)` : ''}
-                        {!u.town?.name && !u.shop?.name ? '—' : ''}
+                        {!u.town?.name && !u.shop?.name ? (u.role === 'rider' ? 'All Towns' : '—') : ''}
                       </td>
                       <td className="py-4 px-6">
                         <Badge variant={u.isActive ? 'success' : 'neutral'}>
@@ -502,6 +573,36 @@ export default function AdminRiders() {
                       </td>
                       <td className="py-4 px-6 text-slate-400 text-[11px]">
                         {new Date(u.createdAt).toLocaleDateString()}
+                      </td>
+                      <td className="py-4 px-6 text-right">
+                        {(u.role === 'rider' || u.role === 'shop_manager') ? (
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              onClick={() => {
+                                setActionTarget(u);
+                                setIsStatusDialogOpen(true);
+                              }}
+                              title={u.isActive ? 'Deactivate Account' : 'Activate Account'}
+                              className={`p-2 rounded-xl transition ${
+                                u.isActive ? 'text-amber-600 hover:bg-amber-50' : 'text-emerald-600 hover:bg-emerald-50'
+                              }`}
+                            >
+                              <Power size={15} />
+                            </button>
+                            <button
+                              onClick={() => {
+                                setActionTarget(u);
+                                setIsDeleteDialogOpen(true);
+                              }}
+                              title="Delete Account Permanently"
+                              className="p-2 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-xl transition"
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-[10px] text-slate-300">—</span>
+                        )}
                       </td>
                     </tr>
                   ))
@@ -526,7 +627,7 @@ export default function AdminRiders() {
                       <Truck size={18} className="text-amber-500 shrink-0" />
                       <div>
                         <h4 className="font-display font-bold text-sm text-slate-900">{r.name}</h4>
-                        <p className="text-[11px] text-slate-400">{r.town?.name || 'Central Town'}</p>
+                        <p className="text-[11px] text-slate-400">{r.town?.name || 'All Towns (District-Wide)'}</p>
                       </div>
                     </div>
                     <Badge variant={r.isActive ? 'success' : 'neutral'}>
@@ -552,7 +653,7 @@ export default function AdminRiders() {
                   <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs">
                     <div className="flex items-center gap-2">
                       <span className="px-2 py-0.5 bg-blue-50 text-blue-700 rounded-md font-bold text-[10px]">
-                        {r.stats?.activeDeliveriesCount || 0} active
+                        {r.stats?.activeDeliveriesCount ?? r.activeDeliveries ?? 0} active
                       </span>
                       <span className="text-slate-400 text-[11px]">
                         {r.stats?.completedDeliveriesCount || 0} done
@@ -569,14 +670,26 @@ export default function AdminRiders() {
                       <button
                         onClick={() => {
                           setSelectedRider(r);
+                          setActionTarget({ ...r, role: 'rider' });
                           setIsStatusDialogOpen(true);
                         }}
                         className={`px-3 py-2 rounded-xl text-xs font-bold transition min-h-[40px] flex items-center gap-1 ${
-                          r.isActive ? 'text-rose-600 bg-rose-50 hover:bg-rose-100' : 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100'
+                          r.isActive ? 'text-amber-700 bg-amber-50 hover:bg-amber-100' : 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100'
                         }`}
                       >
                         <Power size={14} />
                         <span>{r.isActive ? 'Deactivate' : 'Activate'}</span>
+                      </button>
+                      <button
+                        onClick={() => {
+                          setSelectedRider(r);
+                          setActionTarget({ ...r, role: 'rider' });
+                          setIsDeleteDialogOpen(true);
+                        }}
+                        className="px-3 py-2 rounded-xl text-xs font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 transition min-h-[40px] flex items-center gap-1"
+                      >
+                        <Trash2 size={14} />
+                        <span>Delete</span>
                       </button>
                     </div>
                   </div>
@@ -691,14 +804,13 @@ export default function AdminRiders() {
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block font-bold text-gray-700 mb-1">Stationed Town *</label>
+              <label className="block font-bold text-gray-700 mb-1">Base Town (Optional — Cross-Town Enabled)</label>
               <select
-                required
                 value={formData.town}
                 onChange={(e) => setFormData({ ...formData, town: e.target.value })}
                 className="w-full px-3.5 py-2 bg-gray-50 border border-gray-200 rounded-xl font-semibold text-[#171717]"
               >
-                <option value="" disabled>Select Town</option>
+                <option value="">All Towns (District-Wide)</option>
                 {towns.map((t) => (
                   <option key={t._id} value={t._id}>{t.name}</option>
                 ))}
@@ -765,13 +877,13 @@ export default function AdminRiders() {
               />
             </div>
             <div>
-              <label className="block font-bold text-gray-700 mb-1">Stationed Town *</label>
+              <label className="block font-bold text-gray-700 mb-1">Base Town (Optional — Cross-Town Enabled)</label>
               <select
-                required
                 value={formData.town}
                 onChange={(e) => setFormData({ ...formData, town: e.target.value })}
                 className="w-full px-3.5 py-2 bg-gray-50 border border-gray-200 rounded-xl font-semibold text-[#171717]"
               >
+                <option value="">All Towns (District-Wide)</option>
                 {towns.map((t) => (
                   <option key={t._id} value={t._id}>{t.name}</option>
                 ))}
@@ -793,16 +905,37 @@ export default function AdminRiders() {
       {/* Confirmation Status Dialog */}
       <ConfirmDialog
         isOpen={isStatusDialogOpen}
-        onClose={() => setIsStatusDialogOpen(false)}
+        onClose={() => {
+          setIsStatusDialogOpen(false);
+          setActionTarget(null);
+        }}
         onConfirm={handleConfirmToggleStatus}
-        title={selectedRider?.isActive ? 'Deactivate Rider?' : 'Activate Rider?'}
-        message={
-          selectedRider?.isActive
-            ? `Are you sure you want to deactivate ${selectedRider?.name}? They will be logged out and cannot accept delivery tasks until reactivated.`
-            : `Activate ${selectedRider?.name} to allow them to log in and receive delivery dispatches.`
+        title={
+          (actionTarget || selectedRider)?.isActive
+            ? `Deactivate ${(actionTarget || selectedRider)?.role === 'shop_manager' ? 'Manager' : 'Rider'}?`
+            : `Activate ${(actionTarget || selectedRider)?.role === 'shop_manager' ? 'Manager' : 'Rider'}?`
         }
-        confirmText={selectedRider?.isActive ? 'Deactivate Partner' : 'Activate Partner'}
-        variant={selectedRider?.isActive ? 'danger' : 'primary'}
+        message={
+          (actionTarget || selectedRider)?.isActive
+            ? `Are you sure you want to deactivate ${(actionTarget || selectedRider)?.name}? They will not be able to log in until reactivated.`
+            : `Activate ${(actionTarget || selectedRider)?.name} so they can log in again.`
+        }
+        confirmText={(actionTarget || selectedRider)?.isActive ? 'Deactivate' : 'Activate'}
+        variant={(actionTarget || selectedRider)?.isActive ? 'danger' : 'primary'}
+      />
+
+      {/* Confirmation Permanent Delete Dialog */}
+      <ConfirmDialog
+        isOpen={isDeleteDialogOpen}
+        onClose={() => {
+          setIsDeleteDialogOpen(false);
+          setActionTarget(null);
+        }}
+        onConfirm={handleConfirmDeleteAccount}
+        title={`Delete ${(actionTarget || selectedRider)?.role === 'shop_manager' ? 'Manager' : 'Rider'} Account?`}
+        message={`This will permanently delete ${(actionTarget || selectedRider)?.name}'s account. This action cannot be undone.`}
+        confirmText="Delete Permanently"
+        variant="danger"
       />
     </div>
   );

@@ -246,6 +246,18 @@ router.post('/otp/request', otpRequestLimiter, async (req, res) => {
     const resolvedChannel = channel || (type === 'email' ? 'email' : 'whatsapp');
     const targetIdentifier = identifier || phone;
 
+    if (
+      (type === 'phone' || resolvedChannel === 'whatsapp') &&
+      process.env.NODE_ENV === 'production' &&
+      process.env.WHATSAPP_AUTH_ENABLED !== 'true'
+    ) {
+      return res.status(403).json({
+        success: false,
+        code: 'WHATSAPP_AUTH_DISABLED',
+        message: 'WhatsApp login is currently unavailable. Please sign in with your email address and mobile number.'
+      });
+    }
+
     if (!targetIdentifier) {
       return res.status(400).json({
         success: false,
@@ -307,7 +319,10 @@ router.post('/otp/request', otpRequestLimiter, async (req, res) => {
       } else if (process.env.NODE_ENV === 'production') {
         return res.status(503).json({
           success: false,
-          message: 'Email OTP service is currently unavailable. Please try WhatsApp login.'
+          message:
+            process.env.WHATSAPP_AUTH_ENABLED === 'true'
+              ? 'Email OTP service is currently unavailable. Please try WhatsApp login.'
+              : 'Email OTP service is currently unavailable. Please try again later.'
         });
       } else {
         console.warn(`[auth/otp/request] BREVO_API_KEY not configured in dev; skipping email dispatch for ${normId}`);
@@ -359,6 +374,18 @@ router.post('/otp/verify', otpVerifyLimiter, async (req, res) => {
     const { phone, identifier, otp, code, type = 'phone' } = req.body;
     const rawOtp = code || otp;
     const targetIdentifier = identifier || phone;
+
+    if (
+      type === 'phone' &&
+      process.env.NODE_ENV === 'production' &&
+      process.env.WHATSAPP_AUTH_ENABLED !== 'true'
+    ) {
+      return res.status(403).json({
+        success: false,
+        code: 'WHATSAPP_AUTH_DISABLED',
+        message: 'WhatsApp login is currently unavailable. Please sign in with your email address and mobile number.'
+      });
+    }
 
     if (!targetIdentifier || !rawOtp) {
       return res.status(400).json({
@@ -828,48 +855,16 @@ router.get('/coins', auth, async (req, res) => {
 
 /**
  * GET /api/auth/riders
- * Lists delivery partners in a town for dispatch with real-time active delivery workload.
- * Security Invariant: Shop Manager is strictly constrained to their assigned shop's town.
- * Any client-supplied townId query parameter is ignored for shop_manager.
- * Super Admin may optionally supply ?townId to filter by town.
+ * Lists all active delivery partners across all towns for cross-town dispatch with real-time workload.
+ * Any shop_manager or super_admin can view and assign any available rider regardless of town.
+ * Optional ?townId filter is only applied if explicitly requested.
  */
 router.get('/riders', auth, allow('super_admin', 'shop_manager'), async (req, res) => {
   try {
     const filter = { role: 'rider', isActive: true };
 
-    if (req.user.role === 'shop_manager') {
-      // Security Invariant: Force town scoping directly from authenticated manager's town/shop
-      let townId = req.user.town ? (req.user.town._id || req.user.town) : null;
-
-      if (!townId) {
-        const managerShop = req.user.shop;
-        if (managerShop && managerShop.town) {
-          townId = managerShop.town._id || managerShop.town;
-        } else if (managerShop) {
-          const dbShop = await Shop.findById(managerShop._id || managerShop).select('town');
-          townId = dbShop ? dbShop.town : null;
-        }
-      }
-
-      if (!townId) {
-        const Town = require('../models/Town');
-        const townDoc = await Town.findOne({ manager: req.user._id });
-        townId = townDoc ? townDoc._id : null;
-      }
-
-      if (!townId) {
-        return res.status(403).json({
-          success: false,
-          message: 'Access denied: Location Manager is not associated with an active town.'
-        });
-      }
-
-      filter.town = townId;
-    } else if (req.user.role === 'super_admin') {
-      // Super Admin is authorized to filter by townId if provided
-      if (req.query.townId) {
-        filter.town = req.query.townId;
-      }
+    if (req.query.townId && mongoose.Types.ObjectId.isValid(req.query.townId)) {
+      filter.town = req.query.townId;
     }
 
     const riders = await User.find(filter)

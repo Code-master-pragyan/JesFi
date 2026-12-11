@@ -1322,13 +1322,27 @@ router.get('/shop', auth, allow('shop_manager'), async (req, res) => {
     }
 
     if (search && String(search).trim()) {
-      const q = String(search).trim();
+      const rawQ = String(search).trim();
+      const safeRegex = rawQ.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const normalizedOrderQuery = rawQ.replace(/^#/, '').trim();
       const searchConditions = [
-        { customerName: { $regex: q, $options: 'i' } },
-        { phone: { $regex: q, $options: 'i' } }
+        { customerName: { $regex: safeRegex, $options: 'i' } },
+        { phone: { $regex: safeRegex, $options: 'i' } }
       ];
-      if (mongoose.Types.ObjectId.isValid(q)) {
-        searchConditions.push({ _id: new mongoose.Types.ObjectId(q) });
+      if (/^[a-f0-9]{4,24}$/i.test(normalizedOrderQuery)) {
+        if (mongoose.Types.ObjectId.isValid(normalizedOrderQuery)) {
+          searchConditions.push({ _id: new mongoose.Types.ObjectId(normalizedOrderQuery) });
+        } else {
+          searchConditions.push({
+            $expr: {
+              $regexMatch: {
+                input: { $toString: '$_id' },
+                regex: `${normalizedOrderQuery}$`,
+                options: 'i'
+              }
+            }
+          });
+        }
       }
       if (filter.$or) {
         const preservedStatus = filter.status;
@@ -1750,18 +1764,10 @@ router.patch('/:orderId/assign-rider', auth, allow('shop_manager', 'super_admin'
       });
     }
 
-    // Verify Rider account and status
+    // Verify Rider account and active status (cross-town delivery allowed across all towns)
     const rider = await User.findById(riderId);
     if (!rider || !rider.isActive || rider.role !== 'rider') {
       return res.status(400).json({ success: false, message: 'Selected user is not an active delivery partner (rider).' });
-    }
-
-    // Enforce Town Isolation: Rider must belong to the order's town
-    if (!rider.town || rider.town.toString() !== order.town.toString()) {
-      return res.status(400).json({
-        success: false,
-        message: 'Town mismatch: Delivery partners can only be assigned to orders in their designated town.'
-      });
     }
 
     order.rider = rider._id;

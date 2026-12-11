@@ -146,8 +146,8 @@ export default function ShopRiders() {
 
       {/* Page Header */}
       <PageHeader
-        title={`${townName} Delivery Fleet`}
-        subtitle={`Town Delivery Partner Fleet stationed in ${townName} • 20km Radius Dispatch Zone`}
+        title="District Delivery Fleet"
+        subtitle={`All active delivery partners available for ${townName} and cross-town dispatch`}
         action={
           <Button
             variant="secondary"
@@ -161,7 +161,7 @@ export default function ShopRiders() {
         }
         badge={
           <div className="flex items-center gap-2">
-            <Badge variant="primary">{totalRiders} Stationed Riders</Badge>
+            <Badge variant="primary">{totalRiders} Active Riders</Badge>
             <Badge variant={socketConnected ? 'success' : 'neutral'}>
               <span className="flex items-center gap-1.5">
                 <Radio size={12} className={socketConnected ? 'animate-pulse text-green-600' : 'text-gray-400'} />
@@ -181,7 +181,7 @@ export default function ShopRiders() {
           </div>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-2xl font-black text-[#171717]">{totalRiders}</span>
-            <span className="text-xs text-gray-500 font-medium">In {townName}</span>
+            <span className="text-xs text-gray-500 font-medium">All Towns</span>
           </div>
         </Card>
 

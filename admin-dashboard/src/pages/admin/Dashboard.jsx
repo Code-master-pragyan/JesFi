@@ -353,7 +353,7 @@ export default function AdminDashboard() {
                     <div>
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-mono font-extrabold text-sm text-slate-900">
-                          #{String(orderId).slice(-6)}
+                          #{String(orderId).slice(-6).toUpperCase()}
                         </span>
                         <Badge
                           variant={
@@ -454,7 +454,7 @@ export default function AdminDashboard() {
                   <div>
                     <div className="flex items-center gap-2">
                       <span className="font-mono font-extrabold text-sm text-slate-900">
-                        Slip #{String(s._id || s.id).slice(-6)}
+                        Slip #{String(s._id || s.id).slice(-6).toUpperCase()}
                       </span>
                       <Badge
                         variant={

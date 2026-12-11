@@ -55,6 +55,7 @@ export default function AdminOrders() {
   const [selectedShop, setSelectedShop] = useState('');
   const [selectedStatus, setSelectedStatus] = useState('');
   const [selectedDepositStatus, setSelectedDepositStatus] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [totalCount, setTotalCount] = useState(0);
@@ -89,6 +90,7 @@ export default function AdminOrders() {
         shop: selectedShop,
         status: selectedStatus,
         depositStatus: selectedDepositStatus,
+        search: searchQuery.trim(),
         page,
         limit: 15
       });
@@ -116,7 +118,7 @@ export default function AdminOrders() {
     return () => {
       unsub();
     };
-  }, [page, selectedTown, selectedShop, selectedStatus, selectedDepositStatus]);
+  }, [page, selectedTown, selectedShop, selectedStatus, selectedDepositStatus, searchQuery]);
 
   // Open Details Modal
   const handleOpenDetails = async (order) => {
@@ -215,7 +217,39 @@ export default function AdminOrders() {
       )}
 
       {/* Filters Bar */}
-      <Card className="bg-white p-4">
+      <Card className="bg-white p-4 space-y-3">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            setPage(1);
+            fetchOrders();
+          }}
+          className="relative"
+        >
+          <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+          <input
+            type="text"
+            placeholder="Search by Order ID (e.g. #A1B2C3), customer name, or phone..."
+            value={searchQuery}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setPage(1);
+            }}
+            className="w-full pl-10 pr-20 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-[#171717] focus:outline-hidden focus:ring-2 focus:ring-[#FFE600] transition"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                setPage(1);
+              }}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-bold text-slate-500 hover:text-slate-800"
+            >
+              Clear
+            </button>
+          )}
+        </form>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
           {/* Town Filter */}
           <div>
@@ -320,7 +354,7 @@ export default function AdminOrders() {
                 orders.map((o) => (
                   <tr key={o._id} className="hover:bg-slate-50/75 transition-colors">
                     <td className="py-4 px-6 font-extrabold text-slate-900">
-                      <div className="font-mono text-xs">#{String(o._id).slice(-6)}</div>
+                      <div className="font-mono text-xs">#{String(o._id).slice(-6).toUpperCase()}</div>
                       <div className="text-[10px] text-slate-400 font-normal">
                         {new Date(o.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} &bull;{' '}
                         {new Date(o.createdAt).toLocaleDateString()}
@@ -417,7 +451,7 @@ export default function AdminOrders() {
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <span className="font-mono font-black text-sm text-slate-900">
-                      #{String(o._id).slice(-6)}
+                      #{String(o._id).slice(-6).toUpperCase()}
                     </span>
                     <p className="text-[10px] text-slate-400 mt-0.5">
                       {new Date(o.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} &bull;{' '}
@@ -527,7 +561,7 @@ export default function AdminOrders() {
       <Modal
         isOpen={isDetailsOpen}
         onClose={() => setIsDetailsOpen(false)}
-        title={`Order Specifications: #${String(selectedOrder?._id).slice(-6)}`}
+        title={`Order Specifications: #${String(selectedOrder?._id || '').slice(-6).toUpperCase()}`}
         subtitle={`${selectedOrder?.shop?.name} &bull; ${selectedOrder?.town?.name}`}
         maxWidth="max-w-3xl"
       >
@@ -643,7 +677,7 @@ export default function AdminOrders() {
         onClose={() => setIsCancelDialogOpen(false)}
         onConfirm={handleCancelOrderSubmit}
         title="Confirm Order Cancellation"
-        message={`Are you sure you want to cancel order #${String(selectedOrder?._id).slice(-6)}? This will release reserved inventory back to the merchant.`}
+        message={`Are you sure you want to cancel order #${String(selectedOrder?._id || '').slice(-6).toUpperCase()}? This will release reserved inventory back to the merchant.`}
         confirmText="Cancel Order"
         variant="danger"
       >

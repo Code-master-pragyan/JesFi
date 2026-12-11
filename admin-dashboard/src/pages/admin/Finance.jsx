@@ -292,7 +292,7 @@ export default function AdminFinance() {
                 codOrders.map((o) => (
                   <tr key={o._id} className="hover:bg-slate-50/75 transition-colors">
                     <td className="py-4 px-6 font-mono font-extrabold text-slate-900">
-                      #{String(o._id).slice(-6)}
+                      #{String(o._id).slice(-6).toUpperCase()}
                     </td>
                     <td className="py-4 px-6 font-semibold text-slate-900">
                       {o.shop?.name || 'Shop'}
@@ -352,7 +352,7 @@ export default function AdminFinance() {
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <span className="font-mono font-black text-sm text-slate-900">
-                      #{String(o._id).slice(-6)}
+                      #{String(o._id).slice(-6).toUpperCase()}
                     </span>
                     <p className="text-[10px] text-slate-400 mt-0.5">
                       {new Date(o.createdAt).toLocaleDateString()}

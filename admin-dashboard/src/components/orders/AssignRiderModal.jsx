@@ -101,7 +101,7 @@ export default function AssignRiderModal({
       isOpen={isOpen}
       onClose={onClose}
       title={`Assign Delivery Partner — ${shortId}`}
-      subtitle={`Select a verified rider from your designated town fleet`}
+      subtitle={`Select an available rider from the district fleet (cross-town delivery enabled)`}
       maxWidth="max-w-2xl"
     >
       <div className="space-y-4">
@@ -153,11 +153,11 @@ export default function AssignRiderModal({
         ) : filteredRiders.length === 0 ? (
           <EmptyState
             icon={Truck}
-            title={searchTerm ? 'No matching riders found' : 'No delivery partners in town'}
+            title={searchTerm ? 'No matching riders found' : 'No delivery partners available'}
             description={
               searchTerm
                 ? `No riders matched "${searchTerm}".`
-                : 'There are currently no active delivery partners stationed in your shop\'s designated town.'
+                : 'There are currently no active delivery partners available in the district fleet.'
             }
           />
         ) : (

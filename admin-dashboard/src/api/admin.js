@@ -147,6 +147,12 @@ export async function toggleAdminRiderStatus(riderId, isActive) {
   });
 }
 
+export async function deleteAdminRider(riderId) {
+  return apiClient(`/admin/riders/${riderId}`, {
+    method: 'DELETE',
+  });
+}
+
 export async function getAdminUsers(params = {}) {
   return apiClient(`/admin/users${buildQueryString(params)}`);
 }
@@ -263,6 +269,13 @@ export async function updateLocationManager(managerId, data) {
   return apiClient(`/admin/managers/${managerId}`, {
     method: 'PATCH',
     body: JSON.stringify(data),
+  });
+}
+
+export async function toggleLocationManagerStatus(managerId, isActive) {
+  return apiClient(`/admin/managers/${managerId}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ isActive }),
   });
 }
 

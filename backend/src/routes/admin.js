@@ -818,6 +818,7 @@ router.get('/users', async (req, res) => {
   try {
     const { page, limit, skip } = getPagination(req);
     const filter = {};
+    const andClauses = [];
 
     if (req.query.role) {
       const validRoles = ['customer', 'rider', 'shop_manager', 'super_admin'];
@@ -831,23 +832,29 @@ router.get('/users', async (req, res) => {
     }
 
     if (req.query.shop && mongoose.Types.ObjectId.isValid(req.query.shop)) {
-      filter.$or = [{ shop: req.query.shop }, { shops: req.query.shop }];
+      andClauses.push({ $or: [{ shop: req.query.shop }, { shops: req.query.shop }] });
     }
 
     if (req.query.isActive !== undefined && req.query.isActive !== '') {
       filter.isActive = req.query.isActive === 'true';
     }
 
-    if (req.query.search) {
-      const safe = req.query.search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      filter.$or = [
-        { name: { $regex: safe, $options: 'i' } },
-        { email: { $regex: safe, $options: 'i' } },
-        { phone: { $regex: safe, $options: 'i' } }
-      ];
+    if (req.query.search && String(req.query.search).trim()) {
+      const safe = String(req.query.search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      andClauses.push({
+        $or: [
+          { name: { $regex: safe, $options: 'i' } },
+          { email: { $regex: safe, $options: 'i' } },
+          { phone: { $regex: safe, $options: 'i' } }
+        ]
+      });
     }
 
-    const [total, users] = await Promise.all([
+    if (andClauses.length > 0) {
+      filter.$and = andClauses;
+    }
+
+    const [total, users, roleAgg] = await Promise.all([
       User.countDocuments(filter),
       User.find(filter)
         .select('-passwordHash')
@@ -856,8 +863,17 @@ router.get('/users', async (req, res) => {
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limit)
-        .lean()
+        .lean(),
+      User.aggregate([{ $group: { _id: '$role', count: { $sum: 1 } } }])
     ]);
+
+    const roleCounts = { all: 0, customer: 0, rider: 0, shop_manager: 0, super_admin: 0 };
+    roleAgg.forEach((r) => {
+      if (r._id && Object.prototype.hasOwnProperty.call(roleCounts, r._id)) {
+        roleCounts[r._id] = r.count;
+      }
+      roleCounts.all += r.count;
+    });
 
     res.json({
       success: true,
@@ -866,6 +882,7 @@ router.get('/users', async (req, res) => {
       page,
       limit,
       pages: Math.ceil(total / limit) || 1,
+      roleCounts,
       data: users
     });
   } catch (err) {
@@ -1131,8 +1148,71 @@ router.patch('/managers/:managerId', async (req, res) => {
 });
 
 /**
+ * PATCH /api/admin/managers/:managerId/status
+ * Activates or deactivates a Location Manager (clears town assignment on deactivation).
+ */
+router.patch('/managers/:managerId/status', async (req, res) => {
+  try {
+    const { managerId } = req.params;
+    const { isActive } = req.body;
+
+    if (!mongoose.Types.ObjectId.isValid(managerId)) {
+      return res.status(400).json({ success: false, message: 'Invalid manager ID format.' });
+    }
+    if (isActive === undefined) {
+      return res.status(400).json({ success: false, message: 'isActive boolean flag is required.' });
+    }
+
+    const manager = await User.findOne({ _id: managerId, role: 'shop_manager' });
+    if (!manager) {
+      return res.status(404).json({ success: false, message: 'Location Manager not found.' });
+    }
+
+    const targetStatus = Boolean(isActive);
+
+    if (!targetStatus) {
+      manager.isActive = false;
+      if (manager.town) {
+        await Town.findByIdAndUpdate(manager.town, { manager: null });
+      }
+    } else {
+      if (manager.town) {
+        const existingActive = await User.findOne({
+          _id: { $ne: manager._id },
+          town: manager.town,
+          role: 'shop_manager',
+          isActive: true
+        });
+        if (existingActive) {
+          return res.status(409).json({
+            success: false,
+            message: `Cannot reactivate: town already has active manager '${existingActive.name}'.`
+          });
+        }
+        await Town.findByIdAndUpdate(manager.town, { manager: manager._id });
+      }
+      manager.isActive = true;
+    }
+
+    await manager.save();
+
+    const populated = await User.findById(manager._id)
+      .select('-passwordHash')
+      .populate('town', 'name district location serviceRadiusKm');
+
+    res.json({
+      success: true,
+      message: `Location Manager ${targetStatus ? 'activated' : 'deactivated'} successfully.`,
+      data: populated
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to update manager status.', error: err.message });
+  }
+});
+
+/**
  * DELETE /api/admin/managers/:managerId
- * Deactivates Location Manager and clears town assignment.
+ * Permanently deletes Location Manager account and clears town assignment.
  */
 router.delete('/managers/:managerId', async (req, res) => {
   try {
@@ -1146,18 +1226,17 @@ router.delete('/managers/:managerId', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Location Manager not found.' });
     }
 
-    manager.isActive = false;
     if (manager.town) {
       await Town.findByIdAndUpdate(manager.town, { manager: null });
     }
-    await manager.save();
+    await User.deleteOne({ _id: manager._id });
 
     res.json({
       success: true,
-      message: 'Location Manager deactivated successfully.'
+      message: 'Location Manager deleted permanently.'
     });
   } catch (err) {
-    res.status(500).json({ success: false, message: 'Failed to deactivate location manager.', error: err.message });
+    res.status(500).json({ success: false, message: 'Failed to delete location manager.', error: err.message });
   }
 });
 
@@ -1221,7 +1300,7 @@ router.get('/riders', async (req, res) => {
 
 /**
  * POST /api/admin/riders
- * Provisions a new delivery rider account stationed in a valid town.
+ * Provisions a new delivery rider account (cross-town capable; base town is optional).
  */
 router.post('/riders', async (req, res) => {
   try {
@@ -1231,12 +1310,16 @@ router.post('/riders', async (req, res) => {
     if (!email || !email.trim()) return res.status(400).json({ success: false, message: 'Rider email is required.' });
     if (!password || password.length < 6) return res.status(400).json({ success: false, message: 'Password must be at least 6 characters.' });
 
-    if (!town || !mongoose.Types.ObjectId.isValid(town)) {
-      return res.status(400).json({ success: false, message: 'Valid town reference is required.' });
-    }
-    const townDoc = await Town.findById(town);
-    if (!townDoc) {
-      return res.status(400).json({ success: false, message: 'Referenced town does not exist.' });
+    let townId = null;
+    if (town && String(town).trim()) {
+      if (!mongoose.Types.ObjectId.isValid(town)) {
+        return res.status(400).json({ success: false, message: 'Invalid town reference.' });
+      }
+      const townDoc = await Town.findById(town);
+      if (!townDoc) {
+        return res.status(400).json({ success: false, message: 'Referenced town does not exist.' });
+      }
+      townId = townDoc._id;
     }
 
     const existingUser = await User.findOne({ email: email.toLowerCase().trim() });
@@ -1252,7 +1335,7 @@ router.post('/riders', async (req, res) => {
       phone: (phone || '').trim(),
       passwordHash,
       role: 'rider',
-      town: townDoc._id,
+      town: townId,
       isActive: true
     });
 
@@ -1291,28 +1374,19 @@ router.patch('/riders/:riderId', async (req, res) => {
     if (name && name.trim()) rider.name = name.trim();
     if (phone !== undefined) rider.phone = phone.trim();
 
-    if (town && town.toString() !== (rider.town ? rider.town.toString() : '')) {
-      if (!mongoose.Types.ObjectId.isValid(town)) {
-        return res.status(400).json({ success: false, message: 'Invalid town ID format.' });
+    if (town !== undefined && String(town || '') !== (rider.town ? rider.town.toString() : '')) {
+      if (!town || !String(town).trim()) {
+        rider.town = null;
+      } else {
+        if (!mongoose.Types.ObjectId.isValid(town)) {
+          return res.status(400).json({ success: false, message: 'Invalid town ID format.' });
+        }
+        const townDoc = await Town.findById(town);
+        if (!townDoc) {
+          return res.status(400).json({ success: false, message: 'Referenced town does not exist.' });
+        }
+        rider.town = townDoc._id;
       }
-      const townDoc = await Town.findById(town);
-      if (!townDoc) {
-        return res.status(400).json({ success: false, message: 'Referenced town does not exist.' });
-      }
-
-      // Safeguard: Check active deliveries before transferring rider to another town
-      const activeDeliveries = await Order.countDocuments({
-        rider: riderId,
-        status: { $in: ['ready_for_pickup', 'out_for_delivery'] }
-      });
-      if (activeDeliveries > 0) {
-        return res.status(400).json({
-          success: false,
-          message: `Cannot transfer rider with ${activeDeliveries} active assigned delivery task(s).`
-        });
-      }
-
-      rider.town = townDoc._id;
     }
 
     await rider.save();
@@ -1385,6 +1459,44 @@ router.patch('/riders/:riderId/status', async (req, res) => {
   }
 });
 
+/**
+ * DELETE /api/admin/riders/:riderId
+ * Permanently deletes a delivery rider account if they have no active assigned deliveries.
+ */
+router.delete('/riders/:riderId', async (req, res) => {
+  try {
+    const { riderId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(riderId)) {
+      return res.status(400).json({ success: false, message: 'Invalid rider ID format.' });
+    }
+
+    const rider = await User.findOne({ _id: riderId, role: 'rider' });
+    if (!rider) {
+      return res.status(404).json({ success: false, message: 'Rider not found.' });
+    }
+
+    const activeDeliveries = await Order.countDocuments({
+      rider: riderId,
+      status: { $in: ['ready_for_pickup', 'out_for_delivery'] }
+    });
+    if (activeDeliveries > 0) {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot delete rider with ${activeDeliveries} active assigned delivery task(s). Reassign or complete deliveries first.`
+      });
+    }
+
+    await User.deleteOne({ _id: rider._id });
+
+    res.json({
+      success: true,
+      message: 'Rider account deleted permanently.'
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to delete rider.', error: err.message });
+  }
+});
+
 
 // ============================================================================
 // 4. PLATFORM-WIDE ORDER ADMINISTRATION
@@ -1398,12 +1510,13 @@ router.get('/orders', async (req, res) => {
   try {
     const { page, limit, skip } = getPagination(req);
     const filter = {};
+    const andClauses = [];
 
     if (req.query.town && mongoose.Types.ObjectId.isValid(req.query.town)) {
       filter.town = req.query.town;
     }
     if (req.query.shop && mongoose.Types.ObjectId.isValid(req.query.shop)) {
-      filter.$or = [{ shop: req.query.shop }, { shops: req.query.shop }];
+      andClauses.push({ $or: [{ shop: req.query.shop }, { shops: req.query.shop }] });
     }
     if (req.query.rider && mongoose.Types.ObjectId.isValid(req.query.rider)) {
       filter.rider = req.query.rider;
@@ -1422,6 +1535,36 @@ router.get('/orders', async (req, res) => {
     }
     if (req.query.depositStatus) {
       filter['payment.depositStatus'] = req.query.depositStatus;
+    }
+
+    if (req.query.search && String(req.query.search).trim()) {
+      const rawQ = String(req.query.search).trim();
+      const safeRegex = rawQ.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const normalizedOrderQuery = rawQ.replace(/^#/, '').trim();
+      const searchConditions = [
+        { customerName: { $regex: safeRegex, $options: 'i' } },
+        { phone: { $regex: safeRegex, $options: 'i' } }
+      ];
+      if (/^[a-f0-9]{4,24}$/i.test(normalizedOrderQuery)) {
+        if (mongoose.Types.ObjectId.isValid(normalizedOrderQuery)) {
+          searchConditions.push({ _id: new mongoose.Types.ObjectId(normalizedOrderQuery) });
+        } else {
+          searchConditions.push({
+            $expr: {
+              $regexMatch: {
+                input: { $toString: '$_id' },
+                regex: `${normalizedOrderQuery}$`,
+                options: 'i'
+              }
+            }
+          });
+        }
+      }
+      andClauses.push({ $or: searchConditions });
+    }
+
+    if (andClauses.length > 0) {
+      filter.$and = andClauses;
     }
 
     if (req.query.startDate || req.query.endDate) {

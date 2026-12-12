@@ -48,6 +48,13 @@ const apiLimiter = rateLimit({
 });
 app.use('/api', apiLimiter);
 app.use('/api/auth', require('./routes/auth'));
+app.use('/api/users', (req, res, next) => {
+  if (req.method === 'DELETE' && req.path === '/me') {
+    req.url = '/me';
+    return require('./routes/auth')(req, res, next);
+  }
+  return next();
+});
 app.use('/api/towns', require('./routes/towns'));
 app.use('/api/shops', require('./routes/shops'));
 app.use('/api/products', require('./routes/products'));
@@ -95,6 +102,19 @@ app.get('/api/health', (_req, res) => {
   });
 });
 app.get('/', (_req, res) => res.json({ ok: true, service: 'JesFi Hyperlocal API Server', docs: '/api/health' }));
+
+// Global Express JSON error handler (prevents HTML stack traces on malformed JSON or unhandled route errors)
+app.use((err, _req, res, _next) => {
+  console.error('[JesFi-Backend] [EXPRESS ERROR]:', err);
+  if (res.headersSent) return;
+  const isJsonSyntaxError = err?.type === 'entity.parse.failed' || err instanceof SyntaxError;
+  const status = isJsonSyntaxError ? 400 : (err?.status || err?.statusCode || 500);
+  const message = isJsonSyntaxError
+    ? 'Invalid JSON request payload.'
+    : (err?.message || 'Internal server error');
+  res.status(status).json({ success: false, message });
+});
+
 const PORT = process.env.PORT || 5000;
 
 // High-concurrency MongoDB Atlas connection pool and socket resilience

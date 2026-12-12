@@ -295,6 +295,23 @@ router.post('/otp/request', otpRequestLimiter, async (req, res) => {
           message: 'This email and phone number are already linked to different accounts.'
         });
       }
+
+      // Google Play / App Store Reviewer Test Account Bypass (works in both dev & production)
+      const reviewerEmail = process.env.REVIEWER_TEST_EMAIL
+        ? String(process.env.REVIEWER_TEST_EMAIL).trim().toLowerCase()
+        : '';
+      const reviewerOtp = process.env.REVIEWER_TEST_OTP
+        ? String(process.env.REVIEWER_TEST_OTP).trim()
+        : '';
+      if (reviewerEmail && reviewerOtp && normId === reviewerEmail) {
+        const now = Date.now();
+        return res.json({
+          success: true,
+          message: `Verification code dispatched to ${normId}.`,
+          expiresAt: new Date(now + 5 * 60 * 1000).toISOString(),
+          resendAvailableAt: new Date(now + 60 * 1000).toISOString()
+        });
+      }
     }
 
     // Create persistent, hashed OTP in MongoDB with 60s cooldown enforcement
@@ -428,7 +445,28 @@ router.post('/otp/verify', otpVerifyLimiter, async (req, res) => {
       isDevDemoBypass = true;
     }
 
-    if (!isDevDemoBypass) {
+    // Google Play / App Store Reviewer Test Account Bypass (works in both dev & production)
+    const reviewerEmail = process.env.REVIEWER_TEST_EMAIL
+      ? String(process.env.REVIEWER_TEST_EMAIL).trim().toLowerCase()
+      : '';
+    const reviewerOtp = process.env.REVIEWER_TEST_OTP
+      ? String(process.env.REVIEWER_TEST_OTP).trim()
+      : '';
+    const isReviewerBypass = Boolean(
+      reviewerEmail &&
+      reviewerOtp &&
+      type === 'email' &&
+      normId === reviewerEmail &&
+      cleanedOtp === reviewerOtp
+    );
+    if (isReviewerBypass && process.env.REVIEWER_TEST_PHONE) {
+      const reviewerPhone = otpService.normalizeIdentifier(process.env.REVIEWER_TEST_PHONE, 'phone');
+      if (otpService.isValidIdentifier(reviewerPhone, 'phone')) {
+        normPhone = reviewerPhone;
+      }
+    }
+
+    if (!isDevDemoBypass && !isReviewerBypass) {
       // Authoritatively verify against persistent MongoDB OTP collection
       const verification = await otpService.verifyOtp({
         identifier: normId,
@@ -560,6 +598,64 @@ router.post('/otp/verify', otpVerifyLimiter, async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Verification failed.',
+      error: err.message
+    });
+  }
+});
+
+/**
+ * DELETE /api/auth/me (and /api/users/me alias)
+ * Self-service account deletion for Google Play / App Store compliance.
+ * Blocks deletion if the customer/rider has active in-progress orders; otherwise
+ * anonymizes all PII while preserving historical Order/payment records for tax compliance.
+ */
+router.delete('/me', auth, async (req, res) => {
+  try {
+    const userId = req.user._id;
+    const activeStatuses = ['pending', 'confirmed', 'preparing', 'ready_for_pickup', 'out_for_delivery'];
+
+    const activeOrderCount = await Order.countDocuments({
+      $or: [{ customer: userId }, { rider: userId }],
+      status: { $in: activeStatuses }
+    });
+
+    if (activeOrderCount > 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'You cannot delete your account while you have active orders in progress. Please wait until all active orders are completed.'
+      });
+    }
+
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User account not found.' });
+    }
+
+    const randomSecret = require('crypto').randomBytes(24).toString('hex');
+    const passwordHash = await bcrypt.hash(randomSecret, 10);
+
+    user.name = 'Deleted User';
+    user.email = `deleted_${user._id}_${Date.now()}@deleted.jesfi.app`;
+    user.phone = '';
+    user.passwordHash = passwordHash;
+    user.addresses = [];
+    user.pushTokens = [];
+    user.isActive = false;
+    user.deletedAt = new Date();
+    await user.save();
+
+    if (res.clearCookie) {
+      res.clearCookie('token');
+    }
+
+    return res.json({
+      success: true,
+      message: 'Your account and personal data have been permanently deleted.'
+    });
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to delete account. Please try again later.',
       error: err.message
     });
   }

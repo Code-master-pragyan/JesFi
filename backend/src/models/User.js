@@ -89,6 +89,10 @@ const userSchema = new mongoose.Schema({
     default: true,
     index: true 
   },
+  deletedAt: {
+    type: Date,
+    default: null
+  },
   coins: {
     type: Number,
     default: 0,

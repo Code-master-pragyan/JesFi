@@ -1,5 +1,6 @@
 const router = require('express').Router();
 const mongoose = require('mongoose');
+const rateLimit = require('express-rate-limit');
 const Order = require('../models/Order');
 const Product = require('../models/Product');
 const Shop = require('../models/Shop');
@@ -224,12 +225,22 @@ function sanitizeOrderForRider(order) {
 // CUSTOMER ORDER APIS
 // =============================================================================
 
+// Checkout rate limiter: 20 order creation requests per minute per authenticated user or IP
+const checkoutLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 20,
+  keyGenerator: (req) => (req.user?._id ? String(req.user._id) : req.ip),
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: 'Too many order requests. Please wait a moment and try again.' }
+});
+
 /**
  * POST /api/orders
  * Creates a new order in pending status without deducting stock.
  * Enforces single-shop ordering, active shop & town, positive integer quantities.
  */
-router.post('/', auth, allow('customer'), async (req, res) => {
+router.post('/', auth, allow('customer'), checkoutLimiter, async (req, res) => {
   try {
     const {
       shopId,

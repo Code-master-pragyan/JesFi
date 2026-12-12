@@ -27,6 +27,7 @@ const shopSchema = new mongoose.Schema({
         'Electronics',
         'Furniture',
         'Gift & Cake',
+        'Others',
         'Fruits & Vegetables',
         'Bakery',
         'Meat & Poultry',

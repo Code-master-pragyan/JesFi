@@ -9,4 +9,5 @@ export const JESFI_CATEGORIES = [
   'Electronics',
   'Furniture',
   'Gift & Cake',
+  'Others',
 ];

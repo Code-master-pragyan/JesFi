@@ -461,6 +461,8 @@ router.post('/shops', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Commission rate must be between 0% and 100%.' });
     }
 
+    const resolvedImage = String(req.body.image || req.body.logo || '').trim();
+
     // Create Shop
     const shop = await Shop.create({
       name: name.trim(),
@@ -475,7 +477,9 @@ router.post('/shops', async (req, res) => {
       manager: managerDoc._id,
       commissionRate: commRate,
       isActive: isActive !== undefined ? Boolean(isActive) : true,
-      operatingHours: operatingHours || { opensAt: '08:00', closesAt: '21:00' }
+      operatingHours: operatingHours || { opensAt: '08:00', closesAt: '21:00' },
+      image: resolvedImage,
+      logo: resolvedImage
     });
 
     // Update manager's shop reference
@@ -635,15 +639,22 @@ router.patch('/shops/:shopId', async (req, res) => {
       commissionRate,
       operatingHours,
       manager,
-      town
+      town,
+      image,
+      logo
     } = req.body;
 
     if (name && name.trim()) shop.name = name.trim();
     if (address && address.trim()) shop.address = address.trim();
     if (phone && phone.trim()) shop.phone = phone.trim();
+    if (image !== undefined || logo !== undefined) {
+      const resolvedImage = String(image !== undefined ? image : logo).trim();
+      shop.image = resolvedImage;
+      shop.logo = resolvedImage;
+    }
 
     if (category) {
-      const validCategories = ['Grocery', 'Fruits & Vegetables', 'Bakery', 'Meat & Poultry', 'Dairy', 'Daily Essentials', 'General'];
+      const validCategories = Shop.schema.path('category').enumValues || ['Grocery'];
       if (!validCategories.includes(category)) {
         return res.status(400).json({ success: false, message: 'Invalid shop category.' });
       }

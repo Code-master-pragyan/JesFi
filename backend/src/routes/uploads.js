@@ -56,6 +56,44 @@ router.post(
 );
 
 /**
+ * POST /api/uploads/shop
+ * Uploads a shop storefront photo to Cloudinary.
+ * Access: Super Admin or Shop Manager.
+ */
+router.post(
+  '/shop',
+  auth,
+  allow('super_admin', 'shop_manager'),
+  requireCloudinaryConfig,
+  singleImage('image'),
+  async (req, res) => {
+    try {
+      const result = await uploadImageBuffer(req.file.buffer, {
+        folder: 'jesfi/shops'
+      });
+
+      res.status(201).json({
+        message: 'Shop photo uploaded successfully.',
+        secure_url: result.secure_url,
+        public_id: result.public_id,
+        format: result.format,
+        bytes: result.bytes
+      });
+    } catch (err) {
+      if (err.code === 'CLOUDINARY_UPLOAD_ERROR') {
+        return res.status(502).json({
+          message: 'Cloudinary media upload failed. Please try again.'
+        });
+      }
+      res.status(500).json({
+        message: 'Internal error during shop photo upload.',
+        error: err.message
+      });
+    }
+  }
+);
+
+/**
  * POST /api/uploads/product
  * Uploads a catalog product image to Cloudinary.
  * Access: Super Admin or Shop Manager.

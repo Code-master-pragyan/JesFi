@@ -61,6 +61,19 @@ export async function getLocationShops() {
 }
 
 /**
+ * Uploads a real shop storefront photo to Cloudinary via backend.
+ * @param {File} file
+ */
+export async function uploadShopImage(file) {
+  const formData = new FormData();
+  formData.append('image', file);
+  return apiClient('/uploads/shop', {
+    method: 'POST',
+    body: formData
+  });
+}
+
+/**
  * Location Manager provisions a new shop in their town.
  */
 export async function createLocationShop(data) {

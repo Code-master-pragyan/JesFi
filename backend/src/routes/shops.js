@@ -15,6 +15,7 @@ const { isMapplsConfigured, getRoadDistanceKm } = require('../services/deliveryP
  * Never exposes sensitive merchant fields (commissionRate, manager, credentials).
  */
 function sanitizeShop(shop, distanceKm = null) {
+  const resolvedImage = shop.image || shop.logo || '';
   const result = {
     id: shop._id || shop.id,
     name: shop.name,
@@ -22,7 +23,9 @@ function sanitizeShop(shop, distanceKm = null) {
     address: shop.address,
     phone: shop.phone,
     description: shop.description || '',
-    logo: shop.logo || '',
+    logo: resolvedImage,
+    image: resolvedImage,
+    imageUrl: resolvedImage,
     isActive: shop.isActive !== undefined ? shop.isActive : true,
     isAcceptingOrders: shop.isAcceptingOrders !== undefined ? shop.isAcceptingOrders : true,
     operatingHours: shop.operatingHours || { opensAt: '08:00', closesAt: '21:00' },
@@ -261,7 +264,8 @@ router.post('/manage/shops', auth, allow('shop_manager'), async (req, res) => {
       isAcceptingOrders: true,
       operatingHours: operatingHours || { opensAt: '08:00', closesAt: '21:00' },
       description: description ? String(description).trim() : '',
-      logo: logo ? String(logo).trim() : ''
+      logo: String(req.body.image || logo || '').trim(),
+      image: String(req.body.image || logo || '').trim()
     });
 
     const populated = await Shop.findById(shop._id).populate('town', 'name district location');
@@ -294,14 +298,18 @@ router.patch('/manage/shops/:shopId', auth, allow('shop_manager'), async (req, r
       return res.status(404).json({ success: false, message: 'Shop not found in your assigned location.' });
     }
 
-    const { name, category, address, phone, location, coordinates, operatingHours, description, logo, isAcceptingOrders, isActive } = req.body;
+    const { name, category, address, phone, location, coordinates, operatingHours, description, logo, image, isAcceptingOrders, isActive } = req.body;
 
     if (name && name.trim()) shop.name = name.trim();
     if (category) shop.category = category;
     if (address && address.trim()) shop.address = address.trim();
     if (phone && phone.trim()) shop.phone = phone.trim();
     if (description !== undefined) shop.description = String(description).trim();
-    if (logo !== undefined) shop.logo = String(logo).trim();
+    if (image !== undefined || logo !== undefined) {
+      const resolvedImage = String(image !== undefined ? image : logo).trim();
+      shop.image = resolvedImage;
+      shop.logo = resolvedImage;
+    }
     if (isAcceptingOrders !== undefined) shop.isAcceptingOrders = Boolean(isAcceptingOrders);
     if (isActive !== undefined) shop.isActive = Boolean(isActive);
 
@@ -912,6 +920,7 @@ router.get('/', async (req, res) => {
               phone: 1,
               description: 1,
               logo: 1,
+              image: 1,
               isActive: 1,
               isAcceptingOrders: 1,
               operatingHours: 1,
@@ -925,7 +934,7 @@ router.get('/', async (req, res) => {
         // Fallback to in-memory Haversine distance calculation if 2dsphere index is rebuilding
         const standardShops = await Shop.find(matchFilter)
           .populate('town', 'name district')
-          .select('name category address phone description logo operatingHours location town isActive isAcceptingOrders')
+          .select('name category address phone description logo image operatingHours location town isActive isAcceptingOrders')
           .lean();
 
         shops = standardShops.map(s => {
@@ -938,7 +947,7 @@ router.get('/', async (req, res) => {
     } else {
       shops = await Shop.find(matchFilter)
         .populate('town', 'name district')
-        .select('name category address phone description logo operatingHours location town isActive isAcceptingOrders')
+        .select('name category address phone description logo image operatingHours location town isActive isAcceptingOrders')
         .sort({ name: 1 })
         .lean();
     }

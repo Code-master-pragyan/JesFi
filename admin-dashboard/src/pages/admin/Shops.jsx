@@ -41,6 +41,7 @@ import {
 
 import { JESFI_CATEGORIES } from '../../constants/categories';
 import CustomSelect from '../../components/common/CustomSelect';
+import ShopImageUploader from '../../components/shops/ShopImageUploader';
 import ShopLocationPickerMap from '../../components/shops/ShopLocationPickerMap';
 
 const SHOP_CATEGORIES = JESFI_CATEGORIES;
@@ -85,7 +86,8 @@ export default function AdminShops() {
     manager: '',
     commissionRate: '10',
     opensAt: '08:00',
-    closesAt: '21:00'
+    closesAt: '21:00',
+    image: ''
   });
   const [formSubmitting, setFormSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
@@ -179,7 +181,8 @@ export default function AdminShops() {
       manager: shop.manager?._id || shop.manager || '',
       commissionRate: String(shop.commissionRate ?? 10),
       opensAt: shop.operatingHours?.opensAt || '08:00',
-      closesAt: shop.operatingHours?.closesAt || '21:00'
+      closesAt: shop.operatingHours?.closesAt || '21:00',
+      image: shop.image || shop.logo || ''
     });
     if (hasValidCoords) {
       setShopCoords({ lat: coords[1], lng: coords[0] });
@@ -207,7 +210,8 @@ export default function AdminShops() {
       manager: managers[0]?._id || '',
       commissionRate: '10',
       opensAt: '08:00',
-      closesAt: '21:00'
+      closesAt: '21:00',
+      image: ''
     });
     setShopCoords(hasTownCoords ? { lat: townCoords[1], lng: townCoords[0] } : null);
     setShowManualCoords(false);
@@ -283,7 +287,9 @@ export default function AdminShops() {
         operatingHours: {
           opensAt: formData.opensAt,
           closesAt: formData.closesAt
-        }
+        },
+        image: formData.image || '',
+        logo: formData.image || ''
       });
       setIsCreateOpen(false);
       fetchShops();
@@ -322,7 +328,9 @@ export default function AdminShops() {
         operatingHours: {
           opensAt: formData.opensAt,
           closesAt: formData.closesAt
-        }
+        },
+        image: formData.image || '',
+        logo: formData.image || ''
       });
       setIsEditOpen(false);
       fetchShops();
@@ -785,6 +793,11 @@ export default function AdminShops() {
             />
           </div>
 
+          <ShopImageUploader
+            value={formData.image}
+            onChange={(url) => setFormData((prev) => ({ ...prev, image: url }))}
+          />
+
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block font-bold text-gray-700 mb-1">Town *</label>
@@ -1020,6 +1033,11 @@ export default function AdminShops() {
               className="w-full px-3.5 py-2 bg-gray-50 border border-gray-200 rounded-xl font-semibold text-[#171717]"
             />
           </div>
+
+          <ShopImageUploader
+            value={formData.image}
+            onChange={(url) => setFormData((prev) => ({ ...prev, image: url }))}
+          />
 
           <div className="grid grid-cols-2 gap-3">
             <div>

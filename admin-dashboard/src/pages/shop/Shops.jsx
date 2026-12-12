@@ -14,6 +14,7 @@ import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
 import Modal from '../../components/common/Modal';
 import ConfirmDialog from '../../components/common/ConfirmDialog';
+import ShopImageUploader from '../../components/shops/ShopImageUploader';
 import {
   Store,
   Plus,
@@ -75,7 +76,8 @@ export default function ShopShops() {
     closesAt: '21:00',
     commissionRate: 10,
     lat: '',
-    lng: ''
+    lng: '',
+    image: ''
   });
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
@@ -132,7 +134,8 @@ export default function ShopShops() {
       closesAt: '21:00',
       commissionRate: 10,
       lat: '',
-      lng: ''
+      lng: '',
+      image: ''
     });
     setShopCoords(null);
     setShowManualCoords(false);
@@ -155,7 +158,8 @@ export default function ShopShops() {
       closesAt: targetShop.operatingHours?.closesAt || '21:00',
       commissionRate: targetShop.commissionRate !== undefined ? targetShop.commissionRate : 10,
       lat: hasValidCoords ? String(coords[1]) : '',
-      lng: hasValidCoords ? String(coords[0]) : ''
+      lng: hasValidCoords ? String(coords[0]) : '',
+      image: targetShop.image || targetShop.logo || ''
     });
     if (hasValidCoords) {
       setShopCoords({ lat: coords[1], lng: coords[0] });
@@ -222,7 +226,9 @@ export default function ShopShops() {
           opensAt: formData.opensAt || '08:00',
           closesAt: formData.closesAt || '21:00'
         },
-        commissionRate: Number(formData.commissionRate) || 10
+        commissionRate: Number(formData.commissionRate) || 10,
+        image: formData.image || '',
+        logo: formData.image || ''
       };
 
       if (formData.lat && formData.lng) {
@@ -546,9 +552,17 @@ export default function ShopShops() {
                   {/* Card Header */}
                   <div className="flex items-start justify-between gap-3 mb-3">
                     <div className="flex items-center gap-3">
-                      <div className="w-11 h-11 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center font-black shrink-0 border border-amber-200">
-                        <Store size={20} />
-                      </div>
+                      {(s.image || s.logo) ? (
+                        <img
+                          src={s.image || s.logo}
+                          alt={s.name}
+                          className="w-11 h-11 rounded-xl object-cover shrink-0 border border-gray-200 bg-white"
+                        />
+                      ) : (
+                        <div className="w-11 h-11 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center font-black shrink-0 border border-amber-200">
+                          <Store size={20} />
+                        </div>
+                      )}
                       <div>
                         <h3 className="font-extrabold text-base text-[#171717] leading-tight">{s.name}</h3>
                         <span className="inline-block mt-0.5 text-xs text-gray-500 font-semibold">{s.category}</span>
@@ -709,6 +723,11 @@ export default function ShopShops() {
               className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
             />
           </div>
+
+          <ShopImageUploader
+            value={formData.image}
+            onChange={(url) => setFormData((prev) => ({ ...prev, image: url }))}
+          />
 
           <div className="grid grid-cols-2 gap-3">
             <div>

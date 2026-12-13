@@ -58,6 +58,8 @@ export default function ProductModal({
   const [discountPercent, setDiscountPercent] = useState('');
   const [stock, setStock] = useState('10');
   const [isAvailable, setIsAvailable] = useState(true);
+  const [openBoxDelivery, setOpenBoxDelivery] = useState(false);
+  const [isReturnable, setIsReturnable] = useState(true);
   const [image, setImage] = useState('');
   const [images, setImages] = useState([]);
   const [variants, setVariants] = useState([]);
@@ -96,6 +98,8 @@ export default function ProductModal({
       }
       setStock(product.stock !== undefined ? String(product.stock) : '10');
       setIsAvailable(product.isAvailable !== undefined ? Boolean(product.isAvailable) : true);
+      setOpenBoxDelivery(Boolean(product.openBoxDelivery));
+      setIsReturnable(product.isReturnable !== false);
       const initImages = Array.isArray(product.images) && product.images.length > 0
         ? product.images.filter(Boolean)
         : (product.image ? [product.image] : []);
@@ -135,6 +139,8 @@ export default function ProductModal({
       setDiscountPercent('');
       setStock('10');
       setIsAvailable(true);
+      setOpenBoxDelivery(false);
+      setIsReturnable(true);
       setImage('');
       setImages([]);
       setVariants([]);
@@ -302,6 +308,8 @@ export default function ProductModal({
       costPrice: Number(costPrice || 0),
       stock: Number(stock),
       isAvailable: Boolean(isAvailable),
+      openBoxDelivery: Boolean(openBoxDelivery),
+      isReturnable: Boolean(isReturnable),
       image: finalImages[0] || '',
       images: finalImages,
       variants: cleanVariants
@@ -872,6 +880,44 @@ export default function ProductModal({
                   type="checkbox"
                   checked={isAvailable}
                   onChange={(e) => setIsAvailable(e.target.checked)}
+                  className="sr-only peer"
+                />
+                <div className="w-10 h-5 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-green-500"></div>
+              </label>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-4">
+            <div className="bg-[#F8FAFC] p-3.5 rounded-xl border border-gray-200 flex items-center justify-between gap-3">
+              <div>
+                <span className="block text-xs font-bold text-[#171717]">Open Box Delivery</span>
+                <span className="block text-[10px] text-gray-500">
+                  {openBoxDelivery ? 'Enabled — Customer can inspect at doorstep' : 'Disabled — Standard sealed delivery'}
+                </span>
+              </div>
+              <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  checked={openBoxDelivery}
+                  onChange={(e) => setOpenBoxDelivery(e.target.checked)}
+                  className="sr-only peer"
+                />
+                <div className="w-10 h-5 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-green-500"></div>
+              </label>
+            </div>
+
+            <div className="bg-[#F8FAFC] p-3.5 rounded-xl border border-gray-200 flex items-center justify-between gap-3">
+              <div>
+                <span className="block text-xs font-bold text-[#171717]">Return Policy (Easy Return)</span>
+                <span className="block text-[10px] text-gray-500">
+                  {isReturnable ? 'Enabled — Easy Return (₹7 fee applies)' : 'Disabled — No Return (e.g., food / perishables)'}
+                </span>
+              </div>
+              <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  checked={isReturnable}
+                  onChange={(e) => setIsReturnable(e.target.checked)}
                   className="sr-only peer"
                 />
                 <div className="w-10 h-5 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-green-500"></div>

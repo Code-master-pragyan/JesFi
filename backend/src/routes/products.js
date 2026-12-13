@@ -34,7 +34,7 @@ function sanitizeProduct(product, distanceKm = null) {
       id: product.town
     };
 
-  // Deterministic realistic rating & delivery time enrichment
+  // Universal 5.0-star default rating (real delivered soldCount & ratingCount only; no mock counts)
   const idStr = String(product._id || product.id || product.name || '');
   let hash = 0;
   for (let i = 0; i < idStr.length; i++) {
@@ -42,9 +42,7 @@ function sanitizeProduct(product, distanceKm = null) {
     hash |= 0;
   }
   const abs = Math.abs(hash);
-  const defaultRating = Math.round((4.2 + (abs % 7) * 0.1) * 10) / 10;
-  const counts = ['420', '850', '1.2k', '1.8k', '2.4k', '3.1k', '4.5k', '950', '2.8k'];
-  const defaultReviewCount = counts[abs % counts.length];
+  const defaultRating = 5.0;
 
   let defaultDelivery = '10 mins';
   if (distanceKm !== null && Number.isFinite(distanceKm)) {
@@ -90,9 +88,12 @@ function sanitizeProduct(product, distanceKm = null) {
     images: resolvedImages,
     variants: resolvedVariants,
     isAvailable: product.isAvailable,
-    rating: product.rating !== undefined ? product.rating : defaultRating,
-    ratingCount: product.ratingCount || product.reviewCount || defaultReviewCount,
-    reviewCount: product.reviewCount || product.ratingCount || defaultReviewCount,
+    openBoxDelivery: Boolean(product.openBoxDelivery),
+    isReturnable: product.isReturnable !== false,
+    rating: product.rating !== undefined && product.rating !== null ? Number(product.rating) : defaultRating,
+    ratingCount: Number(product.ratingCount || 0),
+    reviewCount: Number(product.reviewCount || product.ratingCount || 0),
+    soldCount: Number(product.soldCount || 0),
     deliveryEstimate: product.deliveryEstimate || product.deliveryTime || defaultDelivery,
     deliveryTime: product.deliveryTime || product.deliveryEstimate || defaultDelivery,
     shop: shopObj,

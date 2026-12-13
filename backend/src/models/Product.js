@@ -97,6 +97,25 @@ const productSchema = new mongoose.Schema({
     default: true, 
     index: true 
   },
+  openBoxDelivery: {
+    type: Boolean,
+    default: false
+  },
+  isReturnable: {
+    type: Boolean,
+    default: true
+  },
+  rating: {
+    type: Number,
+    default: 5.0,
+    min: 1,
+    max: 5
+  },
+  ratingCount: {
+    type: Number,
+    default: 0,
+    min: 0
+  },
   soldCount: {
     type: Number,
     default: 0,

@@ -329,7 +329,8 @@ export default function OrderDetailsModal({
         <div className="border border-gray-200 rounded-xl overflow-hidden">
           <div className="px-4 py-3 bg-gray-50 border-b border-gray-200 flex items-center justify-between">
             <span className="text-xs font-bold text-gray-700 uppercase tracking-wider flex items-center gap-2">
-              <Package size={14} /> Itemized Order List ({order.items?.length || 0} items)
+              <Package size={14} /> Itemized Order List (
+              {(order.items || []).reduce((sum, it) => sum + Math.max(1, Number(it.quantity) || 1), 0)} units · {order.items?.length || 0} {order.items?.length === 1 ? 'item' : 'items'})
             </span>
             {Array.isArray(order.shops) && order.shops.length > 1 && (
               <span className="text-xs font-semibold text-amber-800 bg-amber-50 px-2.5 py-1 rounded-md border border-amber-200">
@@ -356,6 +357,9 @@ export default function OrderDetailsModal({
                     )}
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
+                        <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-md bg-[#FFE500] text-[#171717] font-black text-xs shrink-0">
+                          {item.quantity || 1}×
+                        </span>
                         <p className="font-bold text-[#171717] truncate">{item.name}</p>
                         {item.shopName && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-gray-100 text-gray-700 font-semibold border border-gray-200 shrink-0">

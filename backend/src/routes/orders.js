@@ -2240,6 +2240,21 @@ router.patch('/:orderId/delivered', auth, allow('rider'), async (req, res) => {
 
     await order.save();
 
+    // Increment real delivered soldCount per product based on ordered quantity
+    const soldOps = (order.items || [])
+      .filter((item) => item.product && mongoose.Types.ObjectId.isValid(item.product))
+      .map((item) => ({
+        updateOne: {
+          filter: { _id: item.product },
+          update: { $inc: { soldCount: Math.max(1, Number(item.quantity) || 1) } }
+        }
+      }));
+    if (soldOps.length > 0) {
+      Product.bulkWrite(soldOps).catch((incErr) => {
+        console.warn('[Orders] Failed to increment product soldCount on delivery:', incErr.message);
+      });
+    }
+
     orderEvents.emitOrderDelivered(order);
 
     res.json({

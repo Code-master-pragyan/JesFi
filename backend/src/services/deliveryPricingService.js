@@ -306,25 +306,31 @@ async function queryMapplsRoute(originCoords, destCoords) {
     } catch (_) {}
   }
 
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timeout = setTimeout(() => controller?.abort(), 6000);
-
   let response;
-  try {
-    response = await fetch(requestUrl, {
-      method: 'GET',
-      headers,
-      signal: controller?.signal
-    });
-  } catch (netErr) {
-    clearTimeout(timeout);
-    const err = new Error(`Mappls road-routing network request failed: ${netErr.message}`);
-    err.code = 'ROUTING_SERVICE_UNAVAILABLE';
-    err.status = 503;
-    throw err;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeout = setTimeout(() => controller?.abort(), 8000);
+    try {
+      response = await fetch(requestUrl, {
+        method: 'GET',
+        headers,
+        signal: controller?.signal
+      });
+      clearTimeout(timeout);
+      if (response.ok || (response.status < 500 && response.status !== 429) || attempt === 2) {
+        break;
+      }
+    } catch (netErr) {
+      clearTimeout(timeout);
+      if (attempt === 2) {
+        const err = new Error(`Mappls road-routing network request failed: ${netErr.message}`);
+        err.code = 'ROUTING_SERVICE_UNAVAILABLE';
+        err.status = 503;
+        throw err;
+      }
+    }
+    await new Promise((r) => setTimeout(r, 250));
   }
-
-  clearTimeout(timeout);
 
   if (!response.ok) {
     let sanitizedErrorBody = '';

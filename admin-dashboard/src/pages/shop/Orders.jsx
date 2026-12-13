@@ -661,9 +661,14 @@ export default function ShopOrders() {
                         ₹{Math.round(ord.totalAmount || 0)}
                         <span className="text-[11px] font-normal text-gray-500 ml-1">COD</span>
                       </div>
-                      <span className="text-[11px] text-gray-500 font-medium">
-                        {itemCount} {itemCount === 1 ? 'item' : 'items'}
+                      <span className="text-[11px] text-gray-600 font-semibold block">
+                        {itemCount} {itemCount === 1 ? 'unit' : 'units'}
                       </span>
+                      {Array.isArray(ord.items) && ord.items.length > 0 && (
+                        <span className="text-[10px] text-gray-500 block truncate max-w-[170px]">
+                          {ord.items.map((it) => `${it.quantity || 1}× ${it.name}`).join(', ')}
+                        </span>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
@@ -797,11 +802,16 @@ export default function ShopOrders() {
                         <div className="text-xs text-gray-500 truncate max-w-xs">{ord.address}</div>
                       </td>
 
-                      {/* Item Count */}
-                      <td className="px-6 py-4 whitespace-nowrap">
-                        <span className="font-semibold text-gray-700">
-                          {itemCount} {itemCount === 1 ? 'item' : 'items'}
-                        </span>
+                      {/* Item Count & Quantities */}
+                      <td className="px-6 py-4">
+                        <div className="font-bold text-gray-800 whitespace-nowrap">
+                          {itemCount} {itemCount === 1 ? 'unit' : 'units'}
+                        </div>
+                        {Array.isArray(ord.items) && ord.items.length > 0 && (
+                          <div className="text-[11px] text-gray-500 truncate max-w-[180px]" title={ord.items.map((it) => `${it.quantity || 1}× ${it.name}`).join(', ')}>
+                            {ord.items.map((it) => `${it.quantity || 1}× ${it.name}`).join(', ')}
+                          </div>
+                        )}
                       </td>
 
                       {/* Financial Total */}

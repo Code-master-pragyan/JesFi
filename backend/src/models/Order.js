@@ -670,6 +670,24 @@ const orderSchema = new mongoose.Schema({
     type: String,
     trim: true,
     default: undefined
+  },
+
+  // Customer Post-Delivery Rating & Written Review
+  customerRating: {
+    type: Number,
+    min: 1,
+    max: 5,
+    default: null
+  },
+  customerReview: {
+    type: String,
+    trim: true,
+    default: '',
+    maxlength: 1000
+  },
+  ratedAt: {
+    type: Date,
+    default: null
   }
 }, { timestamps: true });
 

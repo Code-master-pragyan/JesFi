@@ -6,6 +6,7 @@ const Product = require('../models/Product');
 const Shop = require('../models/Shop');
 const Town = require('../models/Town');
 const User = require('../models/User');
+const Review = require('../models/Review');
 const PaymentAttempt = require('../models/PaymentAttempt');
 const { auth, allow } = require('../middleware');
 const orderEvents = require('../services/orderEvents');
@@ -117,6 +118,9 @@ function sanitizeOrderForCustomer(order) {
       }
       : (o.rider ? { id: o.rider } : null),
     riderLocation: o.riderLocation || null,
+    customerRating: o.customerRating ?? null,
+    customerReview: o.customerReview || '',
+    ratedAt: o.ratedAt || null,
     payment: {
       method: o.payment?.method || 'COD',
       status: o.payment?.status || 'pending',
@@ -199,6 +203,9 @@ function sanitizeOrderForRider(order) {
     estimatedDeliveryAt: o.estimatedDeliveryAt || null,
     deliveryDistanceKm: o.deliveryDistanceKm !== undefined ? o.deliveryDistanceKm : 0,
     riderLocation: o.riderLocation || null,
+    customerRating: o.customerRating ?? null,
+    customerReview: o.customerReview || '',
+    ratedAt: o.ratedAt || null,
     payment: {
       method: o.payment?.method || 'COD',
       status: o.payment?.status || 'pending',
@@ -2264,6 +2271,116 @@ router.patch('/:orderId/delivered', auth, allow('rider'), async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to mark order delivered.' });
+  }
+});
+
+/**
+ * POST /api/orders/:orderId/rate
+ * Customer rates and optionally writes a review for a delivered order.
+ * Recomputes true average Product.rating and Product.ratingCount across all Reviews.
+ */
+router.post('/:orderId/rate', auth, allow('customer'), async (req, res) => {
+  try {
+    const { orderId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(orderId)) {
+      return res.status(400).json({ success: false, message: 'Invalid order ID format.' });
+    }
+
+    const rawRating = Number(req.body?.rating);
+    if (!Number.isFinite(rawRating) || rawRating < 1 || rawRating > 5) {
+      return res.status(400).json({ success: false, message: 'Rating must be between 1 and 5 stars.' });
+    }
+    const rating = Math.round(rawRating);
+    const comment = typeof req.body?.comment === 'string' ? req.body.comment.trim().slice(0, 1000) : '';
+
+    const order = await Order.findById(orderId);
+    if (!order) {
+      return res.status(404).json({ success: false, message: 'Order not found.' });
+    }
+
+    if (!order.customer || !order.customer.equals(req.user._id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    if (order.status !== 'delivered') {
+      return res.status(400).json({
+        success: false,
+        message: 'You can rate an order only after it has been delivered.'
+      });
+    }
+
+    const customerName = req.user.name || order.customerName || 'Customer';
+    const targetProductId = req.body?.productId;
+
+    const productIds = Array.from(
+      new Set(
+        (order.items || [])
+          .map((it) => (it.product ? String(it.product) : ''))
+          .filter((id) => mongoose.Types.ObjectId.isValid(id))
+          .filter((id) => !targetProductId || id === String(targetProductId))
+      )
+    );
+
+    const updatedProducts = [];
+    for (const prodIdStr of productIds) {
+      const prodObjectId = new mongoose.Types.ObjectId(prodIdStr);
+      await Review.findOneAndUpdate(
+        { order: order._id, product: prodObjectId, customer: req.user._id },
+        {
+          $set: {
+            rating,
+            comment,
+            customerName
+          }
+        },
+        { upsert: true, new: true, setDefaultsOnInsert: true }
+      );
+
+      const agg = await Review.aggregate([
+        { $match: { product: prodObjectId } },
+        {
+          $group: {
+            _id: '$product',
+            avgRating: { $avg: '$rating' },
+            count: { $sum: 1 }
+          }
+        }
+      ]);
+
+      const stats = agg[0];
+      const nextAvg = stats ? Math.round(stats.avgRating * 10) / 10 : 5.0;
+      const nextCount = stats ? stats.count : 0;
+
+      await Product.findByIdAndUpdate(prodObjectId, {
+        $set: {
+          rating: nextAvg,
+          ratingCount: nextCount
+        }
+      });
+
+      updatedProducts.push({ productId: prodIdStr, rating: nextAvg, ratingCount: nextCount });
+    }
+
+    order.customerRating = rating;
+    if (req.body?.comment !== undefined) {
+      order.customerReview = comment;
+    }
+    order.ratedAt = new Date();
+    await order.save();
+
+    res.json({
+      success: true,
+      message: 'Thank you for rating your order!',
+      data: {
+        order: sanitizeOrderForCustomer(order),
+        rating,
+        comment: order.customerReview,
+        updatedProducts
+      }
+    });
+  } catch (err) {
+    console.error('[Orders] Failed to submit order rating:', err);
+    res.status(500).json({ success: false, message: 'Failed to submit rating.' });
   }
 });
 

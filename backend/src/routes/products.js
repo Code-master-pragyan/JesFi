@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const Product = require('../models/Product');
 const Shop = require('../models/Shop');
 const Town = require('../models/Town');
+const Review = require('../models/Review');
 const { auth, allow } = require('../middleware');
 const { isValidCoordinate, calculateDistanceKm } = require('../utils/geo');
 const { isMapplsConfigured, getRoadDistanceKm } = require('../services/deliveryPricingService');
@@ -815,9 +816,24 @@ router.get('/:id', async (req, res) => {
       }
     }
 
+    const recentReviews = await Review.find({ product: product._id, comment: { $ne: '' } })
+      .sort({ createdAt: -1 })
+      .limit(10)
+      .select('customerName rating comment createdAt')
+      .lean();
+
+    const formatted = sanitizeProduct(product, distanceKm);
+    formatted.reviews = recentReviews.map((r) => ({
+      id: r._id,
+      customerName: r.customerName || 'Customer',
+      rating: r.rating,
+      comment: r.comment,
+      createdAt: r.createdAt
+    }));
+
     res.json({
       success: true,
-      data: sanitizeProduct(product, distanceKm)
+      data: formatted
     });
   } catch (err) {
     res.status(500).json({

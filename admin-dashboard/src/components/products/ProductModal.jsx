@@ -103,12 +103,24 @@ export default function ProductModal({
       setImage(initImages[0] || '');
       setVariants(
         Array.isArray(product.variants)
-          ? product.variants.map((v) => ({
-              label: v.label || '',
-              price: v.price !== undefined && v.price !== null ? String(v.price) : '',
-              originalPrice: v.originalPrice !== undefined && v.originalPrice !== null ? String(v.originalPrice) : '',
-              stock: v.stock !== undefined && v.stock !== null ? String(v.stock) : ''
-            }))
+          ? product.variants.map((v) => {
+              const vPrice = v.price !== undefined && v.price !== null ? Number(v.price) : NaN;
+              const vMrp = v.originalPrice !== undefined && v.originalPrice !== null ? Number(v.originalPrice) : NaN;
+              const vDisc = !isNaN(vMrp) && vMrp > 0 && !isNaN(vPrice) && vMrp > vPrice
+                ? String(Math.round(((vMrp - vPrice) / vMrp) * 100))
+                : '';
+              return {
+                label: v.label || '',
+                price: !isNaN(vPrice) ? String(vPrice) : '',
+                originalPrice: !isNaN(vMrp) ? String(vMrp) : '',
+                discountPercent: vDisc,
+                wholesalePrice:
+                  v.wholesalePrice !== undefined && v.wholesalePrice !== null
+                    ? String(v.wholesalePrice)
+                    : (product.wholesalePrice !== undefined ? String(product.wholesalePrice) : '0'),
+                stock: v.stock !== undefined && v.stock !== null ? String(v.stock) : ''
+              };
+            })
           : []
       );
     } else {
@@ -272,7 +284,10 @@ export default function ProductModal({
         label: String(v.label).trim(),
         price: Number(v.price),
         originalPrice: v.originalPrice !== '' && Number(v.originalPrice) > 0 ? Number(v.originalPrice) : undefined,
-        wholesalePrice: Number(costPrice || 0),
+        wholesalePrice:
+          v.wholesalePrice !== '' && !isNaN(Number(v.wholesalePrice)) && Number(v.wholesalePrice) >= 0
+            ? Number(v.wholesalePrice)
+            : Number(costPrice || 0),
         stock: v.stock !== '' && Number(v.stock) >= 0 ? Number(v.stock) : undefined
       }));
 
@@ -335,7 +350,13 @@ export default function ProductModal({
     setOriginalPrice(val);
     const numOriginal = Number(val);
     const numPrice = Number(price);
-    if (val !== '' && !isNaN(numOriginal) && numOriginal > 0 && price !== '' && !isNaN(numPrice) && numOriginal > numPrice) {
+    const numDiscount = Number(discountPercent);
+
+    if (val !== '' && !isNaN(numOriginal) && numOriginal > 0 && discountPercent !== '' && !isNaN(numDiscount) && numDiscount > 0 && numDiscount < 100) {
+      // Apply active discount % directly onto the new MRP
+      const discounted = Math.round(numOriginal * (1 - numDiscount / 100) * 100) / 100;
+      setPrice(String(discounted));
+    } else if (val !== '' && !isNaN(numOriginal) && numOriginal > 0 && price !== '' && !isNaN(numPrice) && numOriginal > numPrice) {
       setDiscountPercent(String(Math.round(((numOriginal - numPrice) / numOriginal) * 100)));
     } else if (val === '' || isNaN(numOriginal) || numOriginal <= numPrice) {
       setDiscountPercent('');
@@ -349,14 +370,10 @@ export default function ProductModal({
     if (isNaN(pct) || pct < 0 || pct >= 100) return;
 
     const numOriginal = Number(originalPrice);
-    const numPrice = Number(price);
-
+    // Discount is applied strictly on MRP (originalPrice) to compute the real selling price
     if (originalPrice !== '' && !isNaN(numOriginal) && numOriginal > 0) {
       const discounted = Math.round(numOriginal * (1 - pct / 100) * 100) / 100;
       setPrice(String(discounted));
-    } else if (price !== '' && !isNaN(numPrice) && numPrice > 0 && pct > 0) {
-      const mrp = Math.round((numPrice / (1 - pct / 100)) * 100) / 100;
-      setOriginalPrice(String(mrp));
     }
   };
 
@@ -634,7 +651,14 @@ export default function ProductModal({
                 onClick={() =>
                   setVariants((prev) => [
                     ...prev,
-                    { label: '', price: price || '', originalPrice: originalPrice || '', stock: '' }
+                    {
+                      label: '',
+                      price: price || '',
+                      originalPrice: originalPrice || '',
+                      discountPercent: discountPercent || '',
+                      wholesalePrice: costPrice || '0',
+                      stock: ''
+                    }
                   ])
                 }
                 className="px-2.5 py-1.5 bg-[#171717] text-[#FFE500] rounded-lg text-[11px] font-bold flex items-center gap-1 hover:bg-black transition cursor-pointer"
@@ -654,7 +678,14 @@ export default function ProductModal({
                     if (variants.some((v) => v.label.toLowerCase() === preset.toLowerCase())) return;
                     setVariants((prev) => [
                       ...prev,
-                      { label: preset, price: price || '', originalPrice: originalPrice || '', stock: '' }
+                      {
+                        label: preset,
+                        price: price || '',
+                        originalPrice: originalPrice || '',
+                        discountPercent: discountPercent || '',
+                        wholesalePrice: costPrice || '0',
+                        stock: ''
+                      }
                     ]);
                   }}
                   className="px-2 py-0.5 text-[10px] font-bold bg-white border border-gray-200 hover:border-[#FFE500] rounded-md text-gray-700 cursor-pointer"
@@ -665,61 +696,136 @@ export default function ProductModal({
             </div>
 
             {variants.length > 0 && (
-              <div className="space-y-2 pt-1">
+              <div className="space-y-3 pt-1">
                 {variants.map((v, idx) => (
-                  <div key={idx} className="grid grid-cols-12 gap-2 items-center bg-white p-2 rounded-lg border border-gray-200">
-                    <div className="col-span-4">
-                      <input
-                        type="text"
-                        placeholder="Unit / Size (e.g. 500g, M)"
-                        value={v.label}
-                        onChange={(e) => {
-                          const next = [...variants];
-                          next[idx] = { ...next[idx], label: e.target.value };
-                          setVariants(next);
-                        }}
-                        className="w-full text-xs px-2.5 py-1.5 border border-gray-200 rounded-lg font-semibold"
-                      />
-                    </div>
-                    <div className="col-span-3">
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        placeholder="Price ₹"
-                        value={v.price}
-                        onChange={(e) => {
-                          const next = [...variants];
-                          next[idx] = { ...next[idx], price: e.target.value };
-                          setVariants(next);
-                        }}
-                        className="w-full text-xs px-2.5 py-1.5 border border-gray-200 rounded-lg font-bold"
-                      />
-                    </div>
-                    <div className="col-span-3">
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        placeholder="MRP ₹ (opt)"
-                        value={v.originalPrice}
-                        onChange={(e) => {
-                          const next = [...variants];
-                          next[idx] = { ...next[idx], originalPrice: e.target.value };
-                          setVariants(next);
-                        }}
-                        className="w-full text-xs px-2.5 py-1.5 border border-gray-200 rounded-lg"
-                      />
-                    </div>
-                    <div className="col-span-2 flex justify-end">
+                  <div key={idx} className="bg-white p-3 rounded-xl border border-gray-200 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-extrabold text-gray-500 uppercase tracking-wider">
+                        Unit / Size #{idx + 1}
+                      </span>
                       <button
                         type="button"
                         onClick={() => setVariants((prev) => prev.filter((_, i) => i !== idx))}
-                        className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg transition cursor-pointer"
+                        className="px-2 py-1 text-red-600 bg-red-50 hover:bg-red-100 rounded-lg text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
                         title="Delete unit"
                       >
-                        <Trash2 size={14} />
+                        <Trash2 size={12} />
+                        <span>Remove</span>
                       </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+                      <div>
+                        <label className="block text-[10px] font-bold text-gray-600 mb-1">Unit / Size *</label>
+                        <input
+                          type="text"
+                          placeholder="e.g. 500g, M"
+                          value={v.label}
+                          onChange={(e) => {
+                            const next = [...variants];
+                            next[idx] = { ...next[idx], label: e.target.value };
+                            setVariants(next);
+                          }}
+                          className="w-full text-xs px-2.5 py-2 border border-gray-200 rounded-lg font-semibold bg-gray-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] font-bold text-gray-600 mb-1">MRP (₹)</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          placeholder="MRP ₹"
+                          value={v.originalPrice}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            const next = [...variants];
+                            const cur = { ...next[idx], originalPrice: val };
+                            const mrp = Number(val);
+                            const disc = Number(cur.discountPercent);
+                            const p = Number(cur.price);
+                            if (val !== '' && !isNaN(mrp) && mrp > 0 && cur.discountPercent !== '' && !isNaN(disc) && disc > 0 && disc < 100) {
+                              cur.price = String(Math.round(mrp * (1 - disc / 100) * 100) / 100);
+                            } else if (val !== '' && !isNaN(mrp) && mrp > 0 && cur.price !== '' && !isNaN(p) && mrp > p) {
+                              cur.discountPercent = String(Math.round(((mrp - p) / mrp) * 100));
+                            } else if (val === '' || isNaN(mrp) || mrp <= p) {
+                              cur.discountPercent = '';
+                            }
+                            next[idx] = cur;
+                            setVariants(next);
+                          }}
+                          className="w-full text-xs px-2.5 py-2 border border-gray-200 rounded-lg bg-gray-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] font-bold text-gray-600 mb-1">Discount (%)</label>
+                        <input
+                          type="number"
+                          step="1"
+                          min="0"
+                          max="99"
+                          placeholder="0%"
+                          value={v.discountPercent || ''}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            const next = [...variants];
+                            const cur = { ...next[idx], discountPercent: val };
+                            const pct = Number(val);
+                            const mrp = Number(cur.originalPrice);
+                            if (val !== '' && !isNaN(pct) && pct >= 0 && pct < 100 && cur.originalPrice !== '' && !isNaN(mrp) && mrp > 0) {
+                              cur.price = String(Math.round(mrp * (1 - pct / 100) * 100) / 100);
+                            }
+                            next[idx] = cur;
+                            setVariants(next);
+                          }}
+                          className="w-full text-xs px-2.5 py-2 border border-gray-200 rounded-lg font-bold bg-gray-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] font-bold text-gray-600 mb-1">Final Price (₹) *</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          placeholder="Price ₹"
+                          value={v.price}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            const next = [...variants];
+                            const cur = { ...next[idx], price: val };
+                            const p = Number(val);
+                            const mrp = Number(cur.originalPrice);
+                            if (val !== '' && !isNaN(p) && cur.originalPrice !== '' && !isNaN(mrp) && mrp > p && mrp > 0) {
+                              cur.discountPercent = String(Math.round(((mrp - p) / mrp) * 100));
+                            } else {
+                              cur.discountPercent = '';
+                            }
+                            next[idx] = cur;
+                            setVariants(next);
+                          }}
+                          className="w-full text-xs px-2.5 py-2 border border-gray-200 rounded-lg font-bold bg-gray-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] font-bold text-gray-600 mb-1">Wholesale (₹)</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          placeholder="Cost ₹"
+                          value={v.wholesalePrice ?? ''}
+                          onChange={(e) => {
+                            const next = [...variants];
+                            next[idx] = { ...next[idx], wholesalePrice: e.target.value };
+                            setVariants(next);
+                          }}
+                          className="w-full text-xs px-2.5 py-2 border border-gray-200 rounded-lg font-semibold bg-gray-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
+                        />
+                      </div>
                     </div>
                   </div>
                 ))}

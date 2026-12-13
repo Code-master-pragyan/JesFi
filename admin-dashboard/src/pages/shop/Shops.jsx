@@ -226,7 +226,10 @@ export default function ShopShops() {
           opensAt: formData.opensAt || '08:00',
           closesAt: formData.closesAt || '21:00'
         },
-        commissionRate: Number(formData.commissionRate) || 10,
+        commissionRate:
+          formData.commissionRate !== '' && formData.commissionRate !== undefined && !isNaN(Number(formData.commissionRate))
+            ? Number(formData.commissionRate)
+            : 10,
         image: formData.image || '',
         logo: formData.image || ''
       };
@@ -905,7 +908,7 @@ export default function ShopShops() {
             </div>
           )}
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-bold text-gray-700 mb-1">Opens At</label>
               <input
@@ -922,6 +925,19 @@ export default function ShopShops() {
                 type="time"
                 value={formData.closesAt}
                 onChange={(e) => setFormData({ ...formData, closesAt: e.target.value })}
+                className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-gray-700 mb-1">Commission Rate (%) (Optional)</label>
+              <input
+                type="number"
+                min="0"
+                max="100"
+                placeholder="10"
+                value={formData.commissionRate}
+                onChange={(e) => setFormData({ ...formData, commissionRate: e.target.value })}
                 className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
               />
             </div>

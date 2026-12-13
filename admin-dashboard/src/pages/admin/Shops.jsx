@@ -266,7 +266,6 @@ export default function AdminShops() {
 
     if (!formData.name.trim()) return setFormError('Shop name is required.');
     if (!formData.town) return setFormError('Town selection is required.');
-    if (!formData.manager) return setFormError('Shop Manager must be assigned.');
     if (!formData.address.trim()) return setFormError('Physical address is required.');
     if (isNaN(lng) || isNaN(lat)) return setFormError('Valid GPS coordinates are required.');
 
@@ -282,7 +281,6 @@ export default function AdminShops() {
           coordinates: [lng, lat]
         },
         phone: formData.phone.trim(),
-        manager: formData.manager,
         commissionRate: isNaN(commRate) ? 10 : commRate,
         operatingHours: {
           opensAt: formData.opensAt,
@@ -772,7 +770,7 @@ export default function AdminShops() {
         isOpen={isCreateOpen}
         onClose={() => setIsCreateOpen(false)}
         title="Onboard Partner Merchant Shop"
-        subtitle="Establish storefront in a launch town and assign manager"
+        subtitle="Establish storefront in a launch town (managed automatically by that town's Location Manager)"
       >
         <form onSubmit={handleCreateSubmit} className="space-y-4 text-xs">
           {formError && (
@@ -798,7 +796,7 @@ export default function AdminShops() {
             onChange={(url) => setFormData((prev) => ({ ...prev, image: url }))}
           />
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block font-bold text-gray-700 mb-1">Town *</label>
               <select
@@ -821,30 +819,13 @@ export default function AdminShops() {
                 options={SHOP_CATEGORIES}
               />
             </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block font-bold text-gray-700 mb-1">Shop Manager *</label>
-              <select
-                required
-                value={formData.manager}
-                onChange={(e) => setFormData({ ...formData, manager: e.target.value })}
-                className="w-full px-3.5 py-2 bg-gray-50 border border-gray-200 rounded-xl font-semibold text-[#171717]"
-              >
-                <option value="" disabled>Select Shop Manager</option>
-                {managers.map((m) => (
-                  <option key={m._id} value={m._id}>{m.name} ({m.email})</option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block font-bold text-gray-700 mb-1">Commission Rate (%) *</label>
+              <label className="block font-bold text-gray-700 mb-1">Commission Rate (%) (Optional)</label>
               <input
                 type="number"
                 min="0"
                 max="100"
-                required
+                placeholder="10"
                 value={formData.commissionRate}
                 onChange={(e) => setFormData({ ...formData, commissionRate: e.target.value })}
                 className="w-full px-3.5 py-2 bg-gray-50 border border-gray-200 rounded-xl text-[#171717]"
@@ -1039,7 +1020,7 @@ export default function AdminShops() {
             onChange={(url) => setFormData((prev) => ({ ...prev, image: url }))}
           />
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block font-bold text-gray-700 mb-1">Category *</label>
               <CustomSelect
@@ -1049,12 +1030,12 @@ export default function AdminShops() {
               />
             </div>
             <div>
-              <label className="block font-bold text-gray-700 mb-1">Commission Rate (%) *</label>
+              <label className="block font-bold text-gray-700 mb-1">Commission Rate (%) (Optional)</label>
               <input
                 type="number"
                 min="0"
                 max="100"
-                required
+                placeholder="10"
                 value={formData.commissionRate}
                 onChange={(e) => setFormData({ ...formData, commissionRate: e.target.value })}
                 className="w-full px-3.5 py-2 bg-gray-50 border border-gray-200 rounded-xl text-[#171717]"

@@ -414,8 +414,8 @@ router.post('/shops', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Referenced town does not exist.' });
     }
 
-    // Validate category
-    const validCategories = ['Grocery', 'Fruits & Vegetables', 'Bakery', 'Meat & Poultry', 'Dairy', 'Daily Essentials', 'General'];
+    // Validate category against Shop schema enum
+    const validCategories = Shop.schema.path('category').enumValues || ['Grocery'];
     if (!category || !validCategories.includes(category)) {
       return res.status(400).json({
         success: false,
@@ -431,39 +431,27 @@ router.post('/shops', async (req, res) => {
       });
     }
 
-    // Validate manager
-    if (!manager || !mongoose.Types.ObjectId.isValid(manager)) {
-      return res.status(400).json({ success: false, message: 'Valid manager reference is required.' });
+    // Auto-resolve Town Manager (1 Town = 1 Manager handling multiple shops in that town)
+    let managerDoc = null;
+    if (manager && mongoose.Types.ObjectId.isValid(manager)) {
+      managerDoc = await User.findOne({ _id: manager, role: 'shop_manager', isActive: true });
     }
-    const managerDoc = await User.findById(manager);
+    if (!managerDoc && townDoc.manager) {
+      managerDoc = await User.findOne({ _id: townDoc.manager, role: 'shop_manager', isActive: true });
+    }
     if (!managerDoc) {
-      return res.status(400).json({ success: false, message: 'Referenced manager user does not exist.' });
-    }
-    if (managerDoc.role !== 'shop_manager') {
-      return res.status(400).json({ success: false, message: 'Assigned user must possess the shop_manager role.' });
-    }
-    if (!managerDoc.isActive) {
-      return res.status(400).json({ success: false, message: 'Assigned manager account is deactivated.' });
+      managerDoc = await User.findOne({ town: townDoc._id, role: 'shop_manager', isActive: true });
     }
 
-    // Check if manager is already assigned to another active shop
-    const existingShop = await Shop.findOne({ manager: managerDoc._id, isActive: true });
-    if (existingShop) {
-      return res.status(400).json({
-        success: false,
-        message: `Manager '${managerDoc.name}' is already assigned to active shop '${existingShop.name}'.`
-      });
-    }
-
-    // Validate commission rate
-    const commRate = commissionRate !== undefined ? Number(commissionRate) : 10;
+    // Validate optional commission rate (defaults to 10%)
+    const commRate = commissionRate !== undefined && commissionRate !== '' ? Number(commissionRate) : 10;
     if (!Number.isFinite(commRate) || commRate < 0 || commRate > 100) {
       return res.status(400).json({ success: false, message: 'Commission rate must be between 0% and 100%.' });
     }
 
     const resolvedImage = String(req.body.image || req.body.logo || '').trim();
 
-    // Create Shop
+    // Create Shop (a town manager can manage multiple shops in the town)
     const shop = await Shop.create({
       name: name.trim(),
       town: townDoc._id,
@@ -474,7 +462,7 @@ router.post('/shops', async (req, res) => {
         coordinates: [Number(location.coordinates[0]), Number(location.coordinates[1])]
       },
       phone: phone.trim(),
-      manager: managerDoc._id,
+      manager: managerDoc ? managerDoc._id : null,
       commissionRate: commRate,
       isActive: isActive !== undefined ? Boolean(isActive) : true,
       operatingHours: operatingHours || { opensAt: '08:00', closesAt: '21:00' },
@@ -482,10 +470,12 @@ router.post('/shops', async (req, res) => {
       logo: resolvedImage
     });
 
-    // Update manager's shop reference
-    managerDoc.shop = shop._id;
-    managerDoc.town = townDoc._id;
-    await managerDoc.save();
+    // Link shop to town manager if one exists and does not already have a primary shop set
+    if (managerDoc) {
+      if (!managerDoc.shop) managerDoc.shop = shop._id;
+      if (!managerDoc.town) managerDoc.town = townDoc._id;
+      await managerDoc.save();
+    }
 
     const populatedShop = await Shop.findById(shop._id)
       .populate('town', 'name district')

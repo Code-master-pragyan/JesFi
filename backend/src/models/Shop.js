@@ -75,7 +75,8 @@ const shopSchema = new mongoose.Schema({
   manager: { 
     type: mongoose.Schema.Types.ObjectId, 
     ref: 'User', 
-    required: [true, 'Shop manager user reference is required'],
+    required: false,
+    default: null,
     index: true 
   },
   commissionRate: { 

@@ -583,4 +583,162 @@ a:hover {
   .legal-card {
     padding: 24px 20px;
   }
+
+  .retention-grid,
+  .form-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Account Deletion Page Styles */
+.warning-box {
+  background: #fef2f2;
+  border-left: 4px solid #dc2626;
+  border-radius: 10px;
+  padding: 16px 18px;
+  margin: 16px 0 22px;
+  color: #7f1d1d;
+}
+
+.steps-list {
+  padding-left: 20px;
+  margin: 10px 0 12px;
+}
+
+.steps-list li {
+  margin-bottom: 6px;
+}
+
+.note-muted {
+  font-size: 0.88rem;
+  color: var(--text-muted);
+}
+
+.delete-form {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 20px;
+  margin-top: 14px;
+}
+
+.form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+
+.form-group {
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 14px;
+}
+
+.form-group label {
+  font-size: 0.88rem;
+  font-weight: 700;
+  margin-bottom: 6px;
+  color: var(--text);
+}
+
+.form-group .req {
+  color: #dc2626;
+}
+
+.form-group input,
+.form-group select,
+.form-group textarea {
+  width: 100%;
+  padding: 11px 13px;
+  border-radius: 10px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  font-family: inherit;
+  font-size: 0.94rem;
+  color: var(--text);
+}
+
+.form-group input:focus,
+.form-group select:focus,
+.form-group textarea:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.14);
+}
+
+.form-actions {
+  display: flex;
+  justify-content: flex-start;
+}
+
+.btn-danger {
+  background: #dc2626;
+  color: #ffffff;
+  border: none;
+  border-radius: 10px;
+  padding: 12px 22px;
+  font-size: 0.95rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-danger:hover {
+  background: #b91c1c;
+}
+
+.form-feedback {
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  font-size: 0.9rem;
+}
+
+.form-feedback.success {
+  background: #dcfce7;
+  color: #14532d;
+  border: 1px solid #86efac;
+}
+
+.form-feedback.error {
+  background: #fee2e2;
+  color: #7f1d1d;
+  border: 1px solid #fca5a5;
+}
+
+.retention-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  margin: 14px 0 22px;
+}
+
+.retention-card {
+  border-radius: 12px;
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+}
+
+.retention-card h3 {
+  margin: 0 0 10px;
+  font-size: 1rem;
+}
+
+.retention-card ul {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 0.9rem;
+}
+
+.retention-card li {
+  margin-bottom: 6px;
+}
+
+.retention-delete {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+}
+
+.retention-keep {
+  background: #fffbeb;
+  border-color: #fde68a;
 }

@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Account &amp; Data Deletion — JesFi &amp; JesFi Rider</title>
+  <meta
+    name="description"
+    content="Official Account & Data Deletion instructions and request portal for JesFi (com.jesfi.grocery) and JesFi Rider (com.jesfi.rider), operated by JesFi."
+  />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container">
+      <nav class="navbar" aria-label="Primary Navigation">
+        <a href="index.html" class="brand-mark">
+          <span class="brand-badge" aria-hidden="true">J</span>
+          <span>JesFi</span>
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html">Home</a></li>
+          <li><a href="privacy-policy.html">Privacy Policy</a></li>
+          <li><a href="terms.html">Terms of Service</a></li>
+          <li><a href="refund-policy.html">Refund Policy</a></li>
+          <li><a href="delete-account.html" class="active">Delete Account</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main class="legal-main">
+    <div class="legal-container">
+      <a href="index.html" class="back-link">&larr; Back to Home</a>
+
+      <article class="legal-card">
+        <h1>Account &amp; Data Deletion</h1>
+        <p class="legal-meta">
+          <strong>Apps Covered:</strong> JesFi (<code>com.jesfi.grocery</code>) &amp; JesFi Rider (<code>com.jesfi.rider</code>)<br />
+          <strong>Developer &amp; Operator:</strong> JesFi (Sole Proprietorship of Shah Md Injamamul Alam, Dalgaon, Darrang, Assam, India)
+        </p>
+
+        <div class="warning-box">
+          <p style="margin: 0;">
+            <strong>Permanent Action:</strong> Deleting your JesFi or JesFi Rider account is <strong>permanent and irreversible</strong> (it is not a temporary deactivation). Once processed, your personal profile and saved account data cannot be recovered. Completed requests are processed within <strong>7 to 30 days</strong>.
+          </p>
+        </div>
+
+        <h2>1. Option 1 — Delete Account Directly In-App (Instant)</h2>
+        <p>If you still have the app installed on your device, you can delete your account immediately in a few taps:</p>
+        <ol class="steps-list">
+          <li>Open the <strong>JesFi</strong> (<code>com.jesfi.grocery</code>) or <strong>JesFi Rider</strong> (<code>com.jesfi.rider</code>) app on your phone.</li>
+          <li>Go to <strong>Profile / Account Settings</strong>.</li>
+          <li>Tap <strong>Delete Account</strong>.</li>
+          <li>Review the confirmation prompt and tap <strong>Confirm Deletion</strong>.</li>
+        </ol>
+        <p class="note-muted">
+          Note: If you have an active order currently out for delivery, please wait until the delivery is completed before deleting your account.
+        </p>
+
+        <h2>2. Option 2 — Request Deletion Without Reinstalling the App (Web / Email)</h2>
+        <p>
+          If you have uninstalled the app or no longer have access to your device, submit a deletion request using the form below or email us directly:
+        </p>
+
+        <form id="deletionForm" class="delete-form" novalidate>
+          <div class="form-grid">
+            <div class="form-group">
+              <label for="appName">Select Application <span class="req">*</span></label>
+              <select id="appName" name="appName" required>
+                <option value="JesFi (com.jesfi.grocery)">JesFi — Customer App (com.jesfi.grocery)</option>
+                <option value="JesFi Rider (com.jesfi.rider)">JesFi Rider — Delivery Partner App (com.jesfi.rider)</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label for="accountIdentifier">Registered Email or Phone Number <span class="req">*</span></label>
+              <input
+                id="accountIdentifier"
+                name="accountIdentifier"
+                type="text"
+                required
+                placeholder="e.g. +91 9876543210 or name@example.com"
+              />
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="reason">Reason for Deletion (Optional)</label>
+            <textarea
+              id="reason"
+              name="reason"
+              rows="3"
+              placeholder="Optional feedback or reason for leaving..."
+            ></textarea>
+          </div>
+
+          <div id="formFeedback" class="form-feedback" role="status" aria-live="polite" hidden></div>
+
+          <div class="form-actions">
+            <button type="submit" class="btn-danger">Submit Deletion Request</button>
+          </div>
+        </form>
+
+        <div class="highlight-box" style="margin-top: 20px;">
+          <p style="margin: 0;">
+            <strong>Direct Email Fallback:</strong> You can also send an email anytime to
+            <a href="mailto:support@jesfi.in?subject=Account%20Deletion%20Request"><strong>support@jesfi.in</strong></a>
+            or
+            <a href="mailto:shahmdinjamamulalam5@gmail.com?subject=Account%20Deletion%20Request"><strong>shahmdinjamamulalam5@gmail.com</strong></a>
+            with the subject line <strong>&ldquo;Account Deletion Request&rdquo;</strong>, including your registered phone number or email address and which app (<strong>JesFi</strong> or <strong>JesFi Rider</strong>) you want deleted.
+          </p>
+        </div>
+
+        <h2>3. Data Deletion vs. Legal Retention Breakdown</h2>
+        <div class="retention-grid">
+          <div class="retention-card retention-delete">
+            <h3>Data Permanently Deleted (Within 7&ndash;30 Days)</h3>
+            <ul>
+              <li>Account profile details (full name, email address, and phone number)</li>
+              <li>Saved delivery addresses and location coordinates</li>
+              <li>Shopping cart items, wishlist items, and preferences</li>
+              <li>Device push notification tokens (FCM / Expo tokens)</li>
+              <li>Active authentication sessions and login credentials</li>
+            </ul>
+          </div>
+
+          <div class="retention-card retention-keep">
+            <h3>Data Retained for Legal &amp; Tax Compliance</h3>
+            <ul>
+              <li>Completed order invoices, GST records, and payment/payout transaction references required under Indian tax and accounting laws</li>
+              <li>Retained strictly for statutory compliance periods and permanently decoupled/anonymized from active user profiles, login access, and marketing systems</li>
+            </ul>
+          </div>
+        </div>
+
+        <h2>4. Contact &amp; Grievance Support</h2>
+        <p>
+          <strong>JesFi</strong> (Sole Proprietorship of Shah Md Injamamul Alam)<br />
+          Dalgaon, Darrang, Assam, India<br />
+          Support Email: <a href="mailto:support@jesfi.in">support@jesfi.in</a> &middot;
+          <a href="mailto:shahmdinjamamulalam5@gmail.com">shahmdinjamamulalam5@gmail.com</a>
+        </p>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-bottom" style="padding-top: 0;">
+        <span>&copy; 2026 JesFi &middot; Dalgaon, Darrang, Assam, India</span>
+        <span>
+          <a href="index.html">Home</a> &middot;
+          <a href="privacy-policy.html">Privacy Policy</a> &middot;
+          <a href="terms.html">Terms of Service</a> &middot;
+          <a href="refund-policy.html">Refund Policy</a> &middot;
+          <a href="delete-account.html">Delete Account</a>
+        </span>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      var form = document.getElementById('deletionForm');
+      var feedback = document.getElementById('formFeedback');
+      if (!form || !feedback) return;
+
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var appName = document.getElementById('appName').value;
+        var identifier = (document.getElementById('accountIdentifier').value || '').trim();
+        var reason = (document.getElementById('reason').value || '').trim();
+
+        if (!identifier || identifier.length < 4) {
+          feedback.hidden = false;
+          feedback.className = 'form-feedback error';
+          feedback.textContent = 'Please enter your registered email address or 10-digit phone number.';
+          return;
+        }
+
+        var subject = encodeURIComponent('Account Deletion Request - ' + appName);
+        var bodyLines = [
+          'Hello JesFi Support Team,',
+          '',
+          'Please permanently delete my account and associated personal data.',
+          'App: ' + appName,
+          'Registered Email / Phone: ' + identifier,
+          'Reason (Optional): ' + (reason || 'Not specified'),
+          '',
+          'I understand that account deletion is permanent and processed within 7-30 days.'
+        ];
+        var mailtoUrl = 'mailto:support@jesfi.in?cc=shahmdinjamamulalam5@gmail.com&subject=' +
+          subject + '&body=' + encodeURIComponent(bodyLines.join('\n'));
+
+        feedback.hidden = false;
+        feedback.className = 'form-feedback success';
+        feedback.innerHTML =
+          '<strong>Request Prepared:</strong> Your deletion request for <strong>' +
+          appName.replace(/</g, '&lt;') + '</strong> (<code>' + identifier.replace(/</g, '&lt;') +
+          '</code>) is ready. Your email client will open to send it to <strong>support@jesfi.in</strong>. ' +
+          'If it does not open automatically, <a href="' + mailtoUrl + '">click here to send the email</a>.';
+
+        window.location.href = mailtoUrl;
+      });
+    })();
+  </script>
+</body>
+</html>

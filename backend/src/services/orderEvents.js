@@ -187,8 +187,12 @@ function emitOrderConfirmed(order) {
       event: 'order_confirmed',
       title: 'Order Confirmed by Store',
       message: `Great news! Store has confirmed your order #${orderId.slice(-6)}.`,
-      data: { orderId, type: 'order' },
-      eventId: `order_${orderId}_confirmed`
+      data: { orderId, type: 'order', meta: { screen: 'OrderDetails', orderId } },
+      eventId: `order_${orderId}_confirmed`,
+      pushOptions: {
+        priority: 'high',
+        data: { orderId, screen: 'OrderDetails' }
+      }
     }).catch(err => console.warn('[orderEvents] Failed to create order_confirmed notification:', err.message));
   }
 

@@ -123,30 +123,29 @@ router.post(
           });
         }
 
-        if (managerShopId) {
-          targetShopId = managerShopId;
-          // If manager is explicitly bound to a specific shop, verify that body.shopId matches
-          if (req.body.shopId && req.body.shopId.toString() !== targetShopId) {
-            return res.status(403).json({
-              message: 'Forbidden: Shop Managers can only upload media for their assigned shop.'
-            });
+        if (req.body.shopId) {
+          const requestedShopId = req.body.shopId.toString();
+          const matchesPrimaryShop = Boolean(managerShopId && requestedShopId === managerShopId);
+          let shopInTown = null;
+          if (!matchesPrimaryShop && managerTownId) {
+            shopInTown = await Shop.findOne({ _id: requestedShopId, town: managerTownId }).select('_id');
           }
-        } else if (managerTownId) {
-          // Town Location Manager managing multiple shops within their town
-          if (req.body.shopId) {
-            const requestedShopId = req.body.shopId.toString();
-            const shopDoc = await Shop.findOne({ _id: requestedShopId, town: managerTownId });
-            if (!shopDoc) {
+          if (!matchesPrimaryShop && !shopInTown) {
+            // Also allow if this user is explicitly assigned as shop.manager
+            const managedShop = await Shop.findOne({ _id: requestedShopId, manager: req.user._id }).select('_id');
+            if (!managedShop) {
               return res.status(403).json({
                 message: 'Forbidden: Shop Managers can only upload media for shops within their assigned town.'
               });
             }
-            targetShopId = shopDoc._id.toString();
-          } else {
-            const defaultShop = await Shop.findOne({ town: managerTownId, isActive: true }) ||
-                                await Shop.findOne({ town: managerTownId });
-            targetShopId = defaultShop ? defaultShop._id.toString() : null;
           }
+          targetShopId = requestedShopId;
+        } else if (managerShopId) {
+          targetShopId = managerShopId;
+        } else if (managerTownId) {
+          const defaultShop = await Shop.findOne({ town: managerTownId, isActive: true }) ||
+                              await Shop.findOne({ town: managerTownId });
+          targetShopId = defaultShop ? defaultShop._id.toString() : null;
         }
       } else if (req.user.role === 'super_admin') {
         // Super admin may optionally supply a target shop or leave unassigned

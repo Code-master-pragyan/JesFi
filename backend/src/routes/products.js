@@ -583,6 +583,8 @@ function formatMerchantProduct(product) {
     images: Array.isArray(p.images) && p.images.length > 0 ? p.images : (p.image ? [p.image] : []),
     variants: Array.isArray(p.variants) ? p.variants : [],
     isAvailable: p.isAvailable !== undefined ? p.isAvailable : true,
+    openBoxDelivery: Boolean(p.openBoxDelivery),
+    isReturnable: p.isReturnable !== false,
     shop: p.shop,
     town: p.town,
     createdAt: p.createdAt,
@@ -1069,6 +1071,13 @@ router.patch('/:id', auth, allow('super_admin', 'shop_manager'), async (req, res
               ? Number(v.stock)
               : undefined
         }));
+    }
+
+    if (req.body.openBoxDelivery !== undefined) {
+      req.body.openBoxDelivery = Boolean(req.body.openBoxDelivery);
+    }
+    if (req.body.isReturnable !== undefined) {
+      req.body.isReturnable = Boolean(req.body.isReturnable);
     }
 
     // Do not allow reassigning shop or town via PATCH

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import Modal from '../common/Modal';
 import Button from '../common/Button';
 import Badge from '../common/Badge';
@@ -58,8 +58,24 @@ export default function OrderDetailsModal({
   actionLoading = false
 }) {
   const { user } = useAuth();
-  const [estimatedMinutes, setEstimatedMinutes] = useState(25);
+  const [days, setDays] = useState(0);
+  const [hours, setHours] = useState(0);
+  const [minutes, setMinutes] = useState(25);
+  const [isTimeSaved, setIsTimeSaved] = useState(false);
+  const [timeError, setTimeError] = useState('');
   const [showReadyInput, setShowReadyInput] = useState(false);
+
+  const totalEstimatedMinutes =
+    (Number(days) || 0) * 1440 + (Number(hours) || 0) * 60 + (Number(minutes) || 0);
+
+  useEffect(() => {
+    setDays(0);
+    setHours(0);
+    setMinutes(25);
+    setIsTimeSaved(false);
+    setTimeError('');
+    setShowReadyInput(false);
+  }, [order?._id, order?.id, isOpen]);
 
   if (!order) return null;
 
@@ -88,9 +104,28 @@ export default function OrderDetailsModal({
     if (onPreparing) onPreparing(orderId);
   };
 
-  const handleReadyAction = () => {
+  const handleTimeFieldChange = (setter, rawValue, maxVal) => {
+    const parsed = parseInt(rawValue, 10);
+    const safe = Number.isNaN(parsed) ? 0 : Math.max(0, Math.min(maxVal, parsed));
+    setter(safe);
+    setIsTimeSaved(false);
+    setTimeError('');
+  };
+
+  const handleSaveTime = () => {
+    if (totalEstimatedMinutes < 1) {
+      setTimeError('Please enter at least 1 minute before saving.');
+      setIsTimeSaved(false);
+      return;
+    }
+    setTimeError('');
+    setIsTimeSaved(true);
+  };
+
+  const handleReadyAction = async () => {
+    if (!isTimeSaved || totalEstimatedMinutes < 1) return;
     if (onReady) {
-      onReady(orderId, estimatedMinutes);
+      await onReady(orderId, totalEstimatedMinutes);
       setShowReadyInput(false);
     }
   };
@@ -177,7 +212,6 @@ export default function OrderDetailsModal({
               <Button
                 variant="primary"
                 onClick={() => {
-                  onClose();
                   if (onOpenAssignRider) onOpenAssignRider(order);
                 }}
                 icon={Truck}
@@ -195,42 +229,94 @@ export default function OrderDetailsModal({
           </div>
         </div>
 
-        {/* Ready for Pickup Minutes Input Flyout */}
+        {/* Ready for Pickup Days / Hours / Minutes Input Flyout */}
         {showReadyInput && (
           <div className="p-4 rounded-xl bg-[#FFE500]/10 border border-[#FFE500] space-y-3 animate-in fade-in duration-200">
-            <h4 className="text-xs font-bold text-[#171717] uppercase tracking-wider">
-              Commit Estimated Delivery Time
-            </h4>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-xs font-bold text-[#171717] uppercase tracking-wider">
+                Commit Estimated Delivery Time
+              </h4>
+              <span className="text-xs font-semibold text-gray-700 bg-white px-2.5 py-1 rounded-md border border-gray-200">
+                Total: {days > 0 ? `${days}d ` : ''}{hours > 0 ? `${hours}h ` : ''}{minutes}m ({totalEstimatedMinutes} mins)
+              </span>
+            </div>
             <p className="text-xs text-gray-600">
-              Specify the committed delivery minutes from now to notify the customer accurately:
+              Set the exact time to reach (Days, Hours, Minutes) and click <strong>Save Time</strong> before marking ready:
             </p>
-            <div className="flex items-center gap-3">
-              <input
-                type="number"
-                min="5"
-                max="180"
-                value={estimatedMinutes}
-                onChange={(e) => setEstimatedMinutes(Math.max(1, parseInt(e.target.value) || 1))}
-                className="w-28 px-3 py-2 text-sm font-bold border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
-              />
-              <span className="text-xs font-medium text-gray-600">minutes</span>
-              <div className="flex-1 flex justify-end gap-2">
+            <div className="grid grid-cols-3 gap-3 max-w-md">
+              <div>
+                <label className="block text-[11px] font-bold text-gray-600 uppercase mb-1">Days</label>
+                <input
+                  type="number"
+                  min="0"
+                  max="30"
+                  value={days}
+                  onChange={(e) => handleTimeFieldChange(setDays, e.target.value, 30)}
+                  className="w-full px-3 py-2 text-sm font-bold bg-white border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-gray-600 uppercase mb-1">Hours</label>
+                <input
+                  type="number"
+                  min="0"
+                  max="23"
+                  value={hours}
+                  onChange={(e) => handleTimeFieldChange(setHours, e.target.value, 23)}
+                  className="w-full px-3 py-2 text-sm font-bold bg-white border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-gray-600 uppercase mb-1">Minutes</label>
+                <input
+                  type="number"
+                  min="0"
+                  max="59"
+                  value={minutes}
+                  onChange={(e) => handleTimeFieldChange(setMinutes, e.target.value, 59)}
+                  className="w-full px-3 py-2 text-sm font-bold bg-white border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
+                />
+              </div>
+            </div>
+            {timeError && (
+              <p className="text-xs font-semibold text-red-600">{timeError}</p>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <Button
+                variant={isTimeSaved ? 'success' : 'secondary'}
+                size="sm"
+                onClick={handleSaveTime}
+                disabled={actionLoading}
+              >
+                {isTimeSaved ? 'Time Saved ✓' : 'Save Time'}
+              </Button>
+              <div className="flex items-center gap-2">
                 <Button
                   variant="secondary"
                   size="sm"
-                  onClick={() => setShowReadyInput(false)}
+                  onClick={() => {
+                    setShowReadyInput(false);
+                    setIsTimeSaved(false);
+                    setTimeError('');
+                  }}
                   disabled={actionLoading}
                 >
                   Cancel
                 </Button>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={handleReadyAction}
-                  loading={actionLoading}
+                <span
+                  className="inline-flex"
+                  title={!isTimeSaved ? 'First save the exact time to reach' : ''}
                 >
-                  Confirm & Mark Ready
-                </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={handleReadyAction}
+                    loading={actionLoading}
+                    disabled={!isTimeSaved || totalEstimatedMinutes < 1 || actionLoading}
+                  >
+                    Confirm & Mark Ready
+                  </Button>
+                </span>
               </div>
             </div>
           </div>
@@ -330,7 +416,7 @@ export default function OrderDetailsModal({
           <div className="px-4 py-3 bg-gray-50 border-b border-gray-200 flex items-center justify-between">
             <span className="text-xs font-bold text-gray-700 uppercase tracking-wider flex items-center gap-2">
               <Package size={14} /> Itemized Order List (
-              {(order.items || []).reduce((sum, it) => sum + Math.max(1, Number(it.quantity) || 1), 0)} units · {order.items?.length || 0} {order.items?.length === 1 ? 'item' : 'items'})
+              {order.items?.length || 0} {order.items?.length === 1 ? 'product' : 'products'} · {(order.items || []).reduce((sum, it) => sum + Math.max(1, Number(it.quantity) || 1), 0)} total qty)
             </span>
             {Array.isArray(order.shops) && order.shops.length > 1 && (
               <span className="text-xs font-semibold text-amber-800 bg-amber-50 px-2.5 py-1 rounded-md border border-amber-200">
@@ -341,6 +427,7 @@ export default function OrderDetailsModal({
           <div className="divide-y divide-gray-100 max-h-60 overflow-y-auto">
             {(order.items || []).map((item, idx) => {
               const lineTotal = (item.price || 0) * (item.quantity || 1);
+              const unitText = item.variantLabel || item.unit || '';
               return (
                 <div key={idx} className="p-3 sm:px-4 flex items-center justify-between gap-3 text-sm hover:bg-gray-50/50">
                   <div className="flex items-center gap-3 min-w-0">
@@ -356,11 +443,16 @@ export default function OrderDetailsModal({
                       </div>
                     )}
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-md bg-[#FFE500] text-[#171717] font-black text-xs shrink-0">
                           {item.quantity || 1}×
                         </span>
                         <p className="font-bold text-[#171717] truncate">{item.name}</p>
+                        {unitText && (
+                          <span className="text-[11px] px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 font-bold border border-amber-200 shrink-0">
+                            {unitText}
+                          </span>
+                        )}
                         {item.shopName && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-gray-100 text-gray-700 font-semibold border border-gray-200 shrink-0">
                             🏬 {item.shopName}
@@ -368,7 +460,7 @@ export default function OrderDetailsModal({
                         )}
                       </div>
                       <p className="text-xs text-gray-500">
-                        ₹{(item.retailPrice !== undefined ? item.retailPrice : item.price)?.toFixed(2)} × {item.quantity}
+                        ₹{(item.retailPrice !== undefined ? item.retailPrice : item.price)?.toFixed(2)} × {item.quantity || 1}{unitText ? ` (${unitText})` : ''}
                         {user?.role === 'super_admin' && item.wholesalePrice !== undefined && (
                           <span className="text-[10px] text-gray-400 ml-1.5 font-normal">
                             (Wholesale: ₹{item.wholesalePrice.toFixed(2)}, Margin: ₹{(item.lineMargin ?? ((item.retailPrice || item.price) - item.wholesalePrice)).toFixed(2)})

@@ -59,6 +59,16 @@ const orderItemSchema = new mongoose.Schema({
     required: [true, 'Quantity is required'],
     min: [1, 'Quantity must be at least 1']
   },
+  unit: {
+    type: String,
+    default: '',
+    trim: true
+  },
+  variantLabel: {
+    type: String,
+    default: '',
+    trim: true
+  },
   image: {
     type: String,
     default: ''

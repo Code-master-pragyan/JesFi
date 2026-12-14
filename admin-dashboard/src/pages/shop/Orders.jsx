@@ -132,7 +132,7 @@ export default function ShopOrders() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isAssignModalOpen, setIsAssignModalOpen] = useState(false);
   const [orderToAssign, setOrderToAssign] = useState(null);
-  const [actionLoading, setActionLoading] = useState(false);
+  const [loadingAction, setLoadingAction] = useState(null);
 
   // Audio alerts & Real-time State
   const [audioEnabled, setAudioEnabled] = useState(true);
@@ -297,7 +297,7 @@ export default function ShopOrders() {
 
   // Order Lifecycle Actions
   const handleConfirmOrder = async (orderId) => {
-    setActionLoading(true);
+    setLoadingAction({ orderId, type: 'confirm' });
     try {
       const res = await confirmOrder(orderId);
       showToast('Order confirmed successfully. Stock deducted.', 'success');
@@ -306,12 +306,12 @@ export default function ShopOrders() {
     } catch (err) {
       showToast(err.message || 'Failed to confirm order.', 'danger');
     } finally {
-      setActionLoading(false);
+      setLoadingAction(null);
     }
   };
 
   const handleStartPreparing = async (orderId) => {
-    setActionLoading(true);
+    setLoadingAction({ orderId, type: 'prepare' });
     try {
       const res = await markOrderPreparing(orderId);
       showToast('Order marked as preparing in kitchen/fulfillment.', 'success');
@@ -320,12 +320,12 @@ export default function ShopOrders() {
     } catch (err) {
       showToast(err.message || 'Failed to update order status.', 'danger');
     } finally {
-      setActionLoading(false);
+      setLoadingAction(null);
     }
   };
 
   const handleMarkReady = async (orderId, minutes) => {
-    setActionLoading(true);
+    setLoadingAction({ orderId, type: 'ready' });
     try {
       const res = await markOrderReady(orderId, minutes);
       showToast(`Order marked ready! Committed delivery: ${minutes} mins.`, 'success');
@@ -334,7 +334,7 @@ export default function ShopOrders() {
     } catch (err) {
       showToast(err.message || 'Failed to mark order ready.', 'danger');
     } finally {
-      setActionLoading(false);
+      setLoadingAction(null);
     }
   };
 
@@ -662,11 +662,16 @@ export default function ShopOrders() {
                         <span className="text-[11px] font-normal text-gray-500 ml-1">COD</span>
                       </div>
                       <span className="text-[11px] text-gray-600 font-semibold block">
-                        {itemCount} {itemCount === 1 ? 'unit' : 'units'}
+                        {ord.items?.length || 0} {(ord.items?.length || 0) === 1 ? 'product' : 'products'} · {itemCount} qty
                       </span>
                       {Array.isArray(ord.items) && ord.items.length > 0 && (
-                        <span className="text-[10px] text-gray-500 block truncate max-w-[170px]">
-                          {ord.items.map((it) => `${it.quantity || 1}× ${it.name}`).join(', ')}
+                        <span className="text-[10px] text-gray-500 block truncate max-w-[190px]">
+                          {ord.items
+                            .map((it) => {
+                              const unitLabel = it.variantLabel || it.unit;
+                              return `${it.quantity || 1}× ${it.name}${unitLabel ? ` (${unitLabel})` : ''}`;
+                            })
+                            .join(', ')}
                         </span>
                       )}
                     </div>
@@ -677,7 +682,8 @@ export default function ShopOrders() {
                           variant="primary"
                           size="sm"
                           onClick={() => handleConfirmOrder(ordId)}
-                          loading={actionLoading}
+                          loading={loadingAction?.orderId === ordId && loadingAction?.type === 'confirm'}
+                          disabled={loadingAction?.orderId === ordId}
                         >
                           Confirm
                         </Button>
@@ -687,7 +693,8 @@ export default function ShopOrders() {
                           variant="primary"
                           size="sm"
                           onClick={() => handleStartPreparing(ordId)}
-                          loading={actionLoading}
+                          loading={loadingAction?.orderId === ordId && loadingAction?.type === 'prepare'}
+                          disabled={loadingAction?.orderId === ordId}
                         >
                           Prepare
                         </Button>
@@ -805,11 +812,24 @@ export default function ShopOrders() {
                       {/* Item Count & Quantities */}
                       <td className="px-6 py-4">
                         <div className="font-bold text-gray-800 whitespace-nowrap">
-                          {itemCount} {itemCount === 1 ? 'unit' : 'units'}
+                          {ord.items?.length || 0} {(ord.items?.length || 0) === 1 ? 'product' : 'products'} · {itemCount} qty
                         </div>
                         {Array.isArray(ord.items) && ord.items.length > 0 && (
-                          <div className="text-[11px] text-gray-500 truncate max-w-[180px]" title={ord.items.map((it) => `${it.quantity || 1}× ${it.name}`).join(', ')}>
-                            {ord.items.map((it) => `${it.quantity || 1}× ${it.name}`).join(', ')}
+                          <div
+                            className="text-[11px] text-gray-500 truncate max-w-[200px]"
+                            title={ord.items
+                              .map((it) => {
+                                const unitLabel = it.variantLabel || it.unit;
+                                return `${it.quantity || 1}× ${it.name}${unitLabel ? ` (${unitLabel})` : ''}`;
+                              })
+                              .join(', ')}
+                          >
+                            {ord.items
+                              .map((it) => {
+                                const unitLabel = it.variantLabel || it.unit;
+                                return `${it.quantity || 1}× ${it.name}${unitLabel ? ` (${unitLabel})` : ''}`;
+                              })
+                              .join(', ')}
                           </div>
                         )}
                       </td>
@@ -834,7 +854,8 @@ export default function ShopOrders() {
                             variant="primary"
                             size="sm"
                             onClick={() => handleConfirmOrder(ordId)}
-                            loading={actionLoading}
+                            loading={loadingAction?.orderId === ordId && loadingAction?.type === 'confirm'}
+                            disabled={loadingAction?.orderId === ordId}
                           >
                             Confirm
                           </Button>
@@ -844,7 +865,8 @@ export default function ShopOrders() {
                             variant="primary"
                             size="sm"
                             onClick={() => handleStartPreparing(ordId)}
-                            loading={actionLoading}
+                            loading={loadingAction?.orderId === ordId && loadingAction?.type === 'prepare'}
+                            disabled={loadingAction?.orderId === ordId}
                           >
                             Prepare
                           </Button>
@@ -911,7 +933,9 @@ export default function ShopOrders() {
         onPreparing={handleStartPreparing}
         onReady={handleMarkReady}
         onOpenAssignRider={handleOpenAssignRider}
-        actionLoading={actionLoading}
+        actionLoading={Boolean(
+          loadingAction && loadingAction.orderId === (selectedOrder?._id || selectedOrder?.id)
+        )}
       />
 
       {/* Assign Rider Modal */}

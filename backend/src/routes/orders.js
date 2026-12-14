@@ -496,6 +496,8 @@ router.post('/', auth, allow('customer'), checkoutLimiter, async (req, res) => {
         shop: p.shop._id,
         shopName: p.shop.name || '',
         name: lineName,
+        unit: matchedVariant ? matchedVariant.label : (p.unit || ''),
+        variantLabel: matchedVariant ? matchedVariant.label : (reqLine.variantLabel || ''),
         wholesalePrice: wholesaleUnitPrice,
         retailPrice: retailUnitPrice,
         wholesaleTotal,

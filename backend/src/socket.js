@@ -88,8 +88,8 @@ function init(httpServer, origin = '*') {
     // Automatically join the user's private personal room
     socket.join(`user:${userId}`);
 
-    // If Shop Manager with assigned shop, automatically join shop room
-    if (user.role === 'shop_manager' && user.shop) {
+    // If Shop Manager or Shopkeeper with assigned shop, automatically join shop room
+    if ((user.role === 'shop_manager' || user.role === 'shopkeeper') && user.shop) {
       const shopId = (user.shop._id || user.shop).toString();
       socket.join(`shop:${shopId}`);
     }

@@ -57,6 +57,7 @@ app.use('/api/users', (req, res, next) => {
 });
 app.use('/api/towns', require('./routes/towns'));
 app.use('/api/shops', require('./routes/shops'));
+app.use('/api/shopkeeper', require('./routes/shopkeeper'));
 app.use('/api/products', require('./routes/products'));
 app.use('/api/addresses', require('./routes/addresses'));
 app.use('/api/orders', require('./routes/orders'));

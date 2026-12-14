@@ -139,7 +139,7 @@ class NotificationService {
    * Sends push notifications to a list of Expo push tokens in chunks,
    * pruning any DeviceNotRegistered tokens automatically.
    */
-  async sendPushToTokens(tokens, { title, body, data = {}, sound = 'default', channelId = 'default', priority = 'high', imageUrl }) {
+  async sendPushToTokens(tokens, { title, body, data = {}, sound = 'default', channelId = 'default', priority = 'high', imageUrl, categoryId }) {
     const validTokens = Array.from(
       new Set((tokens || []).filter((t) => typeof t === 'string' && Expo.isExpoPushToken(t.trim())).map((t) => t.trim()))
     );
@@ -157,6 +157,7 @@ class NotificationService {
       data,
       channelId,
       priority,
+      ...(categoryId ? { categoryId } : {}),
       ...(cleanImageUrl ? { richContent: { image: cleanImageUrl } } : {})
     }));
 
@@ -267,7 +268,8 @@ class NotificationService {
       data: payloadData,
       sound: pushOptions.sound || 'default',
       channelId: pushOptions.channelId || 'default',
-      priority: pushOptions.priority || 'high'
+      priority: pushOptions.priority || 'high',
+      categoryId: pushOptions.categoryId
     });
   }
 

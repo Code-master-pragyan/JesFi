@@ -83,6 +83,9 @@ export default function AdminShops() {
     lng: '',
     lat: '',
     phone: '',
+    shopkeeperName: '',
+    shopkeeperEmail: '',
+    shopkeeperPhone: '',
     manager: '',
     commissionRate: '10',
     opensAt: '08:00',
@@ -178,6 +181,9 @@ export default function AdminShops() {
       lng: hasValidCoords ? String(coords[0]) : '',
       lat: hasValidCoords ? String(coords[1]) : '',
       phone: shop.phone || '',
+      shopkeeperName: shop.shopkeeperName || '',
+      shopkeeperEmail: shop.shopkeeperEmail || '',
+      shopkeeperPhone: shop.shopkeeperPhone || shop.phone || '',
       manager: shop.manager?._id || shop.manager || '',
       commissionRate: String(shop.commissionRate ?? 10),
       opensAt: shop.operatingHours?.opensAt || '08:00',
@@ -207,6 +213,9 @@ export default function AdminShops() {
       lng: hasTownCoords ? String(townCoords[0]) : '',
       lat: hasTownCoords ? String(townCoords[1]) : '',
       phone: '',
+      shopkeeperName: '',
+      shopkeeperEmail: '',
+      shopkeeperPhone: '',
       manager: managers[0]?._id || '',
       commissionRate: '10',
       opensAt: '08:00',
@@ -281,6 +290,9 @@ export default function AdminShops() {
           coordinates: [lng, lat]
         },
         phone: formData.phone.trim(),
+        shopkeeperName: formData.shopkeeperName.trim(),
+        shopkeeperEmail: formData.shopkeeperEmail.trim(),
+        shopkeeperPhone: (formData.shopkeeperPhone || formData.phone).trim(),
         commissionRate: isNaN(commRate) ? 10 : commRate,
         operatingHours: {
           opensAt: formData.opensAt,
@@ -322,6 +334,9 @@ export default function AdminShops() {
           coordinates: [lng, lat]
         },
         phone: formData.phone.trim(),
+        shopkeeperName: formData.shopkeeperName.trim(),
+        shopkeeperEmail: formData.shopkeeperEmail.trim(),
+        shopkeeperPhone: (formData.shopkeeperPhone || formData.phone).trim(),
         commissionRate: isNaN(commRate) ? 10 : commRate,
         operatingHours: {
           opensAt: formData.opensAt,
@@ -969,7 +984,7 @@ export default function AdminShops() {
           )}
 
           <div>
-            <label className="block font-bold text-gray-700 mb-1">Phone *</label>
+            <label className="block font-bold text-gray-700 mb-1">Shop Contact Phone *</label>
             <input
               type="text"
               required
@@ -977,6 +992,46 @@ export default function AdminShops() {
               onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
               className="w-full px-3.5 py-2 bg-gray-50 border border-gray-200 rounded-xl text-[#171717]"
             />
+          </div>
+
+          <div className="p-3 bg-amber-50/60 border border-amber-200 rounded-xl space-y-2.5">
+            <span className="block text-[11px] font-extrabold text-amber-900 uppercase tracking-wide">
+              Shopkeeper App Login Details
+            </span>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block font-bold text-gray-700 mb-1">Shopkeeper Name *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. Ramesh Das"
+                  value={formData.shopkeeperName}
+                  onChange={(e) => setFormData({ ...formData, shopkeeperName: e.target.value })}
+                  className="w-full px-3 py-2 bg-white border border-gray-200 rounded-xl text-[#171717]"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-gray-700 mb-1">Shopkeeper Phone *</label>
+                <input
+                  type="tel"
+                  required
+                  placeholder="10-digit login number"
+                  value={formData.shopkeeperPhone}
+                  onChange={(e) => setFormData({ ...formData, shopkeeperPhone: e.target.value })}
+                  className="w-full px-3 py-2 bg-white border border-gray-200 rounded-xl text-[#171717]"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block font-bold text-gray-700 mb-1">Shopkeeper Email (Optional)</label>
+              <input
+                type="email"
+                placeholder="shopkeeper@example.com"
+                value={formData.shopkeeperEmail}
+                onChange={(e) => setFormData({ ...formData, shopkeeperEmail: e.target.value })}
+                className="w-full px-3 py-2 bg-white border border-gray-200 rounded-xl text-[#171717]"
+              />
+            </div>
           </div>
 
           <div className="pt-2 flex justify-end gap-2">
@@ -1179,7 +1234,7 @@ export default function AdminShops() {
           )}
 
           <div>
-            <label className="block font-bold text-gray-700 mb-1">Phone *</label>
+            <label className="block font-bold text-gray-700 mb-1">Shop Contact Phone *</label>
             <input
               type="text"
               required
@@ -1187,6 +1242,46 @@ export default function AdminShops() {
               onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
               className="w-full px-3.5 py-2 bg-gray-50 border border-gray-200 rounded-xl text-[#171717]"
             />
+          </div>
+
+          <div className="p-3 bg-amber-50/60 border border-amber-200 rounded-xl space-y-2.5">
+            <span className="block text-[11px] font-extrabold text-amber-900 uppercase tracking-wide">
+              Shopkeeper App Login Details
+            </span>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block font-bold text-gray-700 mb-1">Shopkeeper Name *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. Ramesh Das"
+                  value={formData.shopkeeperName}
+                  onChange={(e) => setFormData({ ...formData, shopkeeperName: e.target.value })}
+                  className="w-full px-3 py-2 bg-white border border-gray-200 rounded-xl text-[#171717]"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-gray-700 mb-1">Shopkeeper Phone *</label>
+                <input
+                  type="tel"
+                  required
+                  placeholder="10-digit login number"
+                  value={formData.shopkeeperPhone}
+                  onChange={(e) => setFormData({ ...formData, shopkeeperPhone: e.target.value })}
+                  className="w-full px-3 py-2 bg-white border border-gray-200 rounded-xl text-[#171717]"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block font-bold text-gray-700 mb-1">Shopkeeper Email (Optional)</label>
+              <input
+                type="email"
+                placeholder="shopkeeper@example.com"
+                value={formData.shopkeeperEmail}
+                onChange={(e) => setFormData({ ...formData, shopkeeperEmail: e.target.value })}
+                className="w-full px-3 py-2 bg-white border border-gray-200 rounded-xl text-[#171717]"
+              />
+            </div>
           </div>
 
           <div className="pt-2 flex justify-end gap-2">

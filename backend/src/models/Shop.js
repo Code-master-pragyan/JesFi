@@ -72,6 +72,29 @@ const shopSchema = new mongoose.Schema({
     required: [true, 'Shop contact phone is required'], 
     trim: true 
   },
+  shopkeeperName: {
+    type: String,
+    default: '',
+    trim: true
+  },
+  shopkeeperEmail: {
+    type: String,
+    default: '',
+    lowercase: true,
+    trim: true
+  },
+  shopkeeperPhone: {
+    type: String,
+    default: '',
+    trim: true,
+    index: true
+  },
+  shopkeeperUser: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+    default: null,
+    index: true
+  },
   manager: { 
     type: mongoose.Schema.Types.ObjectId, 
     ref: 'User', 

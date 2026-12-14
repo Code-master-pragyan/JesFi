@@ -1,6 +1,8 @@
 const mongoose = require('mongoose');
 const { getIO } = require('../socket');
 const notificationService = require('./notificationService');
+const User = require('../models/User');
+const Shop = require('../models/Shop');
 
 /**
  * Safely executes a callback with the active Socket.IO server instance.
@@ -100,6 +102,73 @@ function emitOrderCreated(order) {
     // Broadcast to the town manager room
     io.to(townRoom).emit('order:created', payload);
   });
+
+  // Heavy push notification to each fulfilling shop's Shopkeeper with Accept/Decline action buttons
+  const rawShops = Array.isArray(order.shops) && order.shops.length > 0
+    ? order.shops
+    : (order.shop ? [order.shop] : []);
+  const targetShopIds = Array.from(
+    new Set(rawShops.map((s) => (s?._id || s || '').toString()).filter((id) => mongoose.Types.ObjectId.isValid(id)))
+  );
+
+  if (targetShopIds.length > 0) {
+    (async () => {
+      try {
+        const [shopsDocs, shopkeeperUsers] = await Promise.all([
+          Shop.find({ _id: { $in: targetShopIds } }).select('name shopkeeperUser').lean(),
+          User.find({ role: 'shopkeeper', shop: { $in: targetShopIds }, isActive: true }).select('_id shop').lean()
+        ]);
+
+        const recipientIds = new Set();
+        shopsDocs.forEach((s) => {
+          if (s.shopkeeperUser) recipientIds.add(s.shopkeeperUser.toString());
+        });
+        shopkeeperUsers.forEach((u) => {
+          if (u._id) recipientIds.add(u._id.toString());
+        });
+
+        const itemCount = Array.isArray(order.items)
+          ? order.items.reduce((acc, it) => acc + Math.max(1, Number(it.quantity) || 1), 0)
+          : 0;
+        const firstItemName = order.items?.[0]?.name || 'New Order';
+        const priceLabel = Math.round(Number(order.totalAmount || order.subtotal || 0));
+
+        for (const recipientId of recipientIds) {
+          await notificationService.createNotification({
+            recipient: recipientId,
+            type: 'order',
+            event: 'shopkeeper_new_order',
+            title: `🔔 New Order #${orderId.slice(-6).toUpperCase()} (₹${priceLabel})`,
+            message: `${itemCount} ${itemCount === 1 ? 'unit' : 'units'} · ${firstItemName}${order.items?.length > 1 ? ` +${order.items.length - 1} more` : ''}`,
+            data: {
+              orderId,
+              type: 'order',
+              meta: {
+                screen: 'OrderDetails',
+                orderId,
+                categoryId: 'ORDER_ACTION'
+              }
+            },
+            eventId: `shopkeeper_order_${orderId}_${recipientId}`,
+            pushOptions: {
+              sound: 'order_ring.wav',
+              channelId: 'new-orders',
+              priority: 'high',
+              categoryId: 'ORDER_ACTION',
+              data: {
+                orderId,
+                screen: 'OrderDetails',
+                type: 'shopkeeper_new_order',
+                categoryId: 'ORDER_ACTION'
+              }
+            }
+          });
+        }
+      } catch (err) {
+        console.warn('[orderEvents] Failed to notify shopkeeper on order_created:', err.message);
+      }
+    })();
+  }
 }
 
 /**

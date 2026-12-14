@@ -13,6 +13,7 @@ const { auth, allow } = require('../middleware');
 const { geocodeAddress } = require('../services/geocodingService');
 const notificationService = require('../services/notificationService');
 const deliveryPricingService = require('../services/deliveryPricingService');
+const { syncShopkeeperForShop } = require('../services/shopkeeperAccountService');
 const { singleImage } = require('../middleware/upload');
 const { uploadImageBuffer, isConfigured: isCloudinaryConfigured } = require('../services/cloudinary');
 const { cloudinary } = require('../config/cloudinary');
@@ -394,6 +395,9 @@ router.post('/shops', async (req, res) => {
       address,
       location,
       phone,
+      shopkeeperName,
+      shopkeeperEmail,
+      shopkeeperPhone,
       manager,
       commissionRate,
       isActive,
@@ -462,6 +466,9 @@ router.post('/shops', async (req, res) => {
         coordinates: [Number(location.coordinates[0]), Number(location.coordinates[1])]
       },
       phone: phone.trim(),
+      shopkeeperName: String(shopkeeperName || '').trim(),
+      shopkeeperEmail: String(shopkeeperEmail || '').trim().toLowerCase(),
+      shopkeeperPhone: String(shopkeeperPhone || phone || '').trim(),
       manager: managerDoc ? managerDoc._id : null,
       commissionRate: commRate,
       isActive: isActive !== undefined ? Boolean(isActive) : true,
@@ -469,6 +476,8 @@ router.post('/shops', async (req, res) => {
       image: resolvedImage,
       logo: resolvedImage
     });
+
+    await syncShopkeeperForShop(shop);
 
     // Link shop to town manager if one exists and does not already have a primary shop set
     if (managerDoc) {
@@ -626,6 +635,9 @@ router.patch('/shops/:shopId', async (req, res) => {
       address,
       location,
       phone,
+      shopkeeperName,
+      shopkeeperEmail,
+      shopkeeperPhone,
       commissionRate,
       operatingHours,
       manager,
@@ -637,6 +649,9 @@ router.patch('/shops/:shopId', async (req, res) => {
     if (name && name.trim()) shop.name = name.trim();
     if (address && address.trim()) shop.address = address.trim();
     if (phone && phone.trim()) shop.phone = phone.trim();
+    if (shopkeeperName !== undefined) shop.shopkeeperName = String(shopkeeperName || '').trim();
+    if (shopkeeperEmail !== undefined) shop.shopkeeperEmail = String(shopkeeperEmail || '').trim().toLowerCase();
+    if (shopkeeperPhone !== undefined) shop.shopkeeperPhone = String(shopkeeperPhone || '').trim();
     if (image !== undefined || logo !== undefined) {
       const resolvedImage = String(image !== undefined ? image : logo).trim();
       shop.image = resolvedImage;
@@ -721,6 +736,7 @@ router.patch('/shops/:shopId', async (req, res) => {
     }
 
     await shop.save();
+    await syncShopkeeperForShop(shop);
 
     const updatedShop = await Shop.findById(shop._id)
       .populate('town', 'name district')

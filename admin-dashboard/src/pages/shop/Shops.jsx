@@ -70,6 +70,9 @@ export default function ShopShops() {
     name: '',
     category: 'Grocery',
     phone: '',
+    shopkeeperName: '',
+    shopkeeperEmail: '',
+    shopkeeperPhone: '',
     address: '',
     description: '',
     opensAt: '08:00',
@@ -128,6 +131,9 @@ export default function ShopShops() {
       name: '',
       category: 'Grocery',
       phone: '',
+      shopkeeperName: '',
+      shopkeeperEmail: '',
+      shopkeeperPhone: '',
       address: '',
       description: '',
       opensAt: '08:00',
@@ -152,6 +158,9 @@ export default function ShopShops() {
       name: targetShop.name || '',
       category: targetShop.category || 'Grocery',
       phone: targetShop.phone || '',
+      shopkeeperName: targetShop.shopkeeperName || '',
+      shopkeeperEmail: targetShop.shopkeeperEmail || '',
+      shopkeeperPhone: targetShop.shopkeeperPhone || targetShop.phone || '',
       address: targetShop.address || '',
       description: targetShop.description || '',
       opensAt: targetShop.operatingHours?.opensAt || '08:00',
@@ -221,6 +230,9 @@ export default function ShopShops() {
         category: formData.category,
         address: formData.address.trim(),
         phone: formData.phone.trim(),
+        shopkeeperName: formData.shopkeeperName.trim(),
+        shopkeeperEmail: formData.shopkeeperEmail.trim(),
+        shopkeeperPhone: (formData.shopkeeperPhone || formData.phone).trim(),
         description: formData.description.trim(),
         operatingHours: {
           opensAt: formData.opensAt || '08:00',
@@ -952,6 +964,46 @@ export default function ShopShops() {
               onChange={(e) => setFormData({ ...formData, description: e.target.value })}
               className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
             />
+          </div>
+
+          <div className="p-3 bg-amber-50/60 border border-amber-200 rounded-xl space-y-2.5">
+            <span className="block text-[11px] font-extrabold text-amber-900 uppercase tracking-wide">
+              Shopkeeper App Login Details
+            </span>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">Shopkeeper Name *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. Ramesh Das"
+                  value={formData.shopkeeperName}
+                  onChange={(e) => setFormData({ ...formData, shopkeeperName: e.target.value })}
+                  className="w-full px-3 py-2 bg-white border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">Shopkeeper Phone *</label>
+                <input
+                  type="tel"
+                  required
+                  placeholder="10-digit login number"
+                  value={formData.shopkeeperPhone}
+                  onChange={(e) => setFormData({ ...formData, shopkeeperPhone: e.target.value })}
+                  className="w-full px-3 py-2 bg-white border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-gray-700 mb-1">Shopkeeper Email (Optional)</label>
+              <input
+                type="email"
+                placeholder="shopkeeper@example.com"
+                value={formData.shopkeeperEmail}
+                onChange={(e) => setFormData({ ...formData, shopkeeperEmail: e.target.value })}
+                className="w-full px-3 py-2 bg-white border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
+              />
+            </div>
           </div>
 
           <div className="pt-3 border-t border-gray-100 flex items-center justify-end gap-2">

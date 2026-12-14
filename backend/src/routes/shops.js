@@ -9,6 +9,7 @@ const { auth, allow } = require('../middleware');
 const { isValidCoordinate, calculateDistanceKm } = require('../utils/geo');
 const { geocodeAddress } = require('../services/geocodingService');
 const { isMapplsConfigured, getRoadDistanceKm } = require('../services/deliveryPricingService');
+const { syncShopkeeperForShop } = require('../services/shopkeeperAccountService');
 
 /**
  * Format a sanitized Shop payload for customer discovery.
@@ -217,7 +218,21 @@ router.post('/manage/shops', auth, allow('shop_manager'), async (req, res) => {
       return res.status(404).json({ success: false, message: 'Assigned location not found.' });
     }
 
-    const { name, category, address, phone, location, coordinates, operatingHours, description, logo, commissionRate } = req.body;
+    const {
+      name,
+      category,
+      address,
+      phone,
+      shopkeeperName,
+      shopkeeperEmail,
+      shopkeeperPhone,
+      location,
+      coordinates,
+      operatingHours,
+      description,
+      logo,
+      commissionRate
+    } = req.body;
 
     if (!name || !name.trim()) return res.status(400).json({ success: false, message: 'Shop name is required.' });
     if (!address || !address.trim()) return res.status(400).json({ success: false, message: 'Shop physical address is required.' });
@@ -259,6 +274,9 @@ router.post('/manage/shops', auth, allow('shop_manager'), async (req, res) => {
         coordinates: coords
       },
       phone: phone.trim(),
+      shopkeeperName: String(shopkeeperName || '').trim(),
+      shopkeeperEmail: String(shopkeeperEmail || '').trim().toLowerCase(),
+      shopkeeperPhone: String(shopkeeperPhone || phone || '').trim(),
       commissionRate: commissionRate !== undefined ? Number(commissionRate) : 10,
       isActive: true,
       isAcceptingOrders: true,
@@ -267,6 +285,8 @@ router.post('/manage/shops', auth, allow('shop_manager'), async (req, res) => {
       logo: String(req.body.image || logo || '').trim(),
       image: String(req.body.image || logo || '').trim()
     });
+
+    await syncShopkeeperForShop(shop);
 
     const populated = await Shop.findById(shop._id).populate('town', 'name district location');
 
@@ -298,12 +318,31 @@ router.patch('/manage/shops/:shopId', auth, allow('shop_manager'), async (req, r
       return res.status(404).json({ success: false, message: 'Shop not found in your assigned location.' });
     }
 
-    const { name, category, address, phone, location, coordinates, operatingHours, description, logo, image, isAcceptingOrders, isActive } = req.body;
+    const {
+      name,
+      category,
+      address,
+      phone,
+      shopkeeperName,
+      shopkeeperEmail,
+      shopkeeperPhone,
+      location,
+      coordinates,
+      operatingHours,
+      description,
+      logo,
+      image,
+      isAcceptingOrders,
+      isActive
+    } = req.body;
 
     if (name && name.trim()) shop.name = name.trim();
     if (category) shop.category = category;
     if (address && address.trim()) shop.address = address.trim();
     if (phone && phone.trim()) shop.phone = phone.trim();
+    if (shopkeeperName !== undefined) shop.shopkeeperName = String(shopkeeperName || '').trim();
+    if (shopkeeperEmail !== undefined) shop.shopkeeperEmail = String(shopkeeperEmail || '').trim().toLowerCase();
+    if (shopkeeperPhone !== undefined) shop.shopkeeperPhone = String(shopkeeperPhone || '').trim();
     if (description !== undefined) shop.description = String(description).trim();
     if (image !== undefined || logo !== undefined) {
       const resolvedImage = String(image !== undefined ? image : logo).trim();
@@ -337,6 +376,7 @@ router.patch('/manage/shops/:shopId', auth, allow('shop_manager'), async (req, r
     }
 
     await shop.save();
+    await syncShopkeeperForShop(shop);
     const populated = await Shop.findById(shop._id).populate('town', 'name district location');
 
     res.json({

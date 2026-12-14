@@ -58,20 +58,22 @@ export default function OrderDetailsModal({
   actionLoading = false
 }) {
   const { user } = useAuth();
-  const [days, setDays] = useState(0);
-  const [hours, setHours] = useState(0);
-  const [minutes, setMinutes] = useState(25);
+  const [days, setDays] = useState('');
+  const [hours, setHours] = useState('');
+  const [minutes, setMinutes] = useState('');
   const [isTimeSaved, setIsTimeSaved] = useState(false);
   const [timeError, setTimeError] = useState('');
   const [showReadyInput, setShowReadyInput] = useState(false);
 
-  const totalEstimatedMinutes =
-    (Number(days) || 0) * 1440 + (Number(hours) || 0) * 60 + (Number(minutes) || 0);
+  const numDays = Math.min(30, Math.max(0, parseInt(days, 10) || 0));
+  const numHours = Math.min(23, Math.max(0, parseInt(hours, 10) || 0));
+  const numMinutes = Math.min(59, Math.max(0, parseInt(minutes, 10) || 0));
+  const totalEstimatedMinutes = numDays * 1440 + numHours * 60 + numMinutes;
 
   useEffect(() => {
-    setDays(0);
-    setHours(0);
-    setMinutes(25);
+    setDays('');
+    setHours('');
+    setMinutes('');
     setIsTimeSaved(false);
     setTimeError('');
     setShowReadyInput(false);
@@ -105,9 +107,13 @@ export default function OrderDetailsModal({
   };
 
   const handleTimeFieldChange = (setter, rawValue, maxVal) => {
-    const parsed = parseInt(rawValue, 10);
-    const safe = Number.isNaN(parsed) ? 0 : Math.max(0, Math.min(maxVal, parsed));
-    setter(safe);
+    const digitsOnly = String(rawValue ?? '').replace(/\D/g, '');
+    if (digitsOnly === '') {
+      setter('');
+    } else {
+      const clamped = Math.min(maxVal, parseInt(digitsOnly, 10));
+      setter(String(clamped));
+    }
     setIsTimeSaved(false);
     setTimeError('');
   };
@@ -237,7 +243,7 @@ export default function OrderDetailsModal({
                 Commit Estimated Delivery Time
               </h4>
               <span className="text-xs font-semibold text-gray-700 bg-white px-2.5 py-1 rounded-md border border-gray-200">
-                Total: {days > 0 ? `${days}d ` : ''}{hours > 0 ? `${hours}h ` : ''}{minutes}m ({totalEstimatedMinutes} mins)
+                Total: {numDays > 0 ? `${numDays}d ` : ''}{numHours > 0 ? `${numHours}h ` : ''}{numMinutes}m ({totalEstimatedMinutes} mins)
               </span>
             </div>
             <p className="text-xs text-gray-600">
@@ -247,9 +253,10 @@ export default function OrderDetailsModal({
               <div>
                 <label className="block text-[11px] font-bold text-gray-600 uppercase mb-1">Days</label>
                 <input
-                  type="number"
-                  min="0"
-                  max="30"
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  placeholder="0"
                   value={days}
                   onChange={(e) => handleTimeFieldChange(setDays, e.target.value, 30)}
                   className="w-full px-3 py-2 text-sm font-bold bg-white border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
@@ -258,9 +265,10 @@ export default function OrderDetailsModal({
               <div>
                 <label className="block text-[11px] font-bold text-gray-600 uppercase mb-1">Hours</label>
                 <input
-                  type="number"
-                  min="0"
-                  max="23"
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  placeholder="0"
                   value={hours}
                   onChange={(e) => handleTimeFieldChange(setHours, e.target.value, 23)}
                   className="w-full px-3 py-2 text-sm font-bold bg-white border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
@@ -269,9 +277,10 @@ export default function OrderDetailsModal({
               <div>
                 <label className="block text-[11px] font-bold text-gray-600 uppercase mb-1">Minutes</label>
                 <input
-                  type="number"
-                  min="0"
-                  max="59"
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  placeholder="25"
                   value={minutes}
                   onChange={(e) => handleTimeFieldChange(setMinutes, e.target.value, 59)}
                   className="w-full px-3 py-2 text-sm font-bold bg-white border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#FFE500]"

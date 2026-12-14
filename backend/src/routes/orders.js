@@ -93,6 +93,8 @@ function sanitizeOrderForCustomer(order) {
       shop: item.shop,
       shopName: item.shopName || '',
       name: item.name,
+      unit: item.unit || '',
+      variantLabel: item.variantLabel || '',
       price: item.retailPrice !== undefined ? item.retailPrice : item.price,
       quantity: item.quantity,
       image: item.image || ''

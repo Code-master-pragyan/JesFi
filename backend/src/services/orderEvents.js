@@ -39,6 +39,8 @@ function sanitizeOrderEventPayload(order) {
     items: Array.isArray(o.items) ? o.items.map(it => ({
       product: (it.product?._id || it.product || '').toString(),
       name: it.name,
+      unit: it.unit || '',
+      variantLabel: it.variantLabel || '',
       price: it.price,
       quantity: it.quantity,
       shop: (it.shop?._id || it.shop || '').toString(),

@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>JesFi — Fast, Seamless Local Commerce &amp; Delivery</title>
   <meta name="description"
-    content="JesFi is a mobile e-commerce and local delivery platform based in Darrang, Assam, India. Order essentials, pay securely via UPI or Cash on Delivery, track deliveries in real time, and log in with instant OTP verification." />
+    content="JesFi is a hyperlocal commerce platform based in Darrang, Assam, India — powering JesFi (Customer App), JesFi Rider (Delivery Partner App), and JesFi Shopkeeper (Merchant Partner App)." />
   <link rel="stylesheet" href="styles.css" />
 </head>
 
@@ -24,11 +24,12 @@
         </button>
 
         <ul class="nav-links" id="primary-nav">
+          <li><a href="#apps">Apps</a></li>
           <li><a href="#features">Features</a></li>
-          <li><a href="#contact">Business &amp; Contact</a></li>
+          <li><a href="#partner">For Shopkeepers</a></li>
+          <li><a href="#contact">Contact</a></li>
           <li><a href="privacy-policy.html">Privacy Policy</a></li>
           <li><a href="terms.html">Terms of Service</a></li>
-          <li><a href="refund-policy.html">Refund Policy</a></li>
           <li><a href="delete-account.html">Delete Account</a></li>
         </ul>
       </nav>
@@ -114,8 +115,71 @@
       </div>
     </section>
 
+    <!-- JesFi Ecosystem Apps Section -->
+    <section class="section" id="apps">
+      <div class="container">
+        <div class="section-header">
+          <h2>The JesFi Three-App Ecosystem</h2>
+          <p>
+            One unified local commerce network connecting customers, delivery riders, and neighborhood stores across
+            Dalgaon and Darrang, Assam.
+          </p>
+        </div>
+
+        <div class="features-grid">
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                stroke-linecap="round" stroke-linejoin="round">
+                <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z" />
+                <line x1="3" y1="6" x2="21" y2="6" />
+                <path d="M16 10a4 4 0 0 1-8 0" />
+              </svg>
+            </div>
+            <h3>JesFi <span style="font-size: 0.78rem; color: var(--text-muted); font-weight: 600;">(Customer App)</span></h3>
+            <p>
+              Browse groceries and daily essentials from nearby shops, pay via UPI or Cash on Delivery, and track live
+              doorstep delivery. Package: <code>com.jesfi.grocery</code>.
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="18.5" cy="17.5" r="3.5" />
+                <circle cx="5.5" cy="17.5" r="3.5" />
+                <circle cx="15" cy="5" r="1" />
+                <path d="M12 17.5V14l-3-3 4-3 2 3h2" />
+              </svg>
+            </div>
+            <h3>JesFi Rider <span style="font-size: 0.78rem; color: var(--text-muted); font-weight: 600;">(Delivery Partner)</span></h3>
+            <p>
+              Dedicated delivery partner app for instant dispatch alerts, turn-by-turn route navigation, UPI QR / COD
+              collection, and order completion. Package: <code>com.jesfi.rider</code>.
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                <polyline points="9 22 9 12 15 12 15 22" />
+              </svg>
+            </div>
+            <h3>JesFi Shopkeeper <span style="font-size: 0.78rem; color: var(--text-muted); font-weight: 600;">(Merchant Partner)</span></h3>
+            <p>
+              B2B merchant partner app for local stores and vendors to receive live incoming order alerts, accept or
+              decline orders in one tap, and monitor daily order totals. Package: <code>com.jesfi.shopkeeper</code>.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
     <!-- Features Section -->
-    <section class="section" id="features">
+    <section class="section section-surface" id="features">
       <div class="container">
         <div class="section-header">
           <h2>Built for Reliable Everyday Local Shopping</h2>
@@ -169,6 +233,31 @@
               Real-time rider updates from checkout to doorstep delivery.
             </p>
           </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Partner With JesFi / For Local Shopkeepers Section -->
+    <section class="section" id="partner">
+      <div class="container">
+        <div class="info-card">
+          <div class="eyebrow" style="margin-bottom: 12px;">
+            <span class="eyebrow-dot" aria-hidden="true"></span>
+            <span>Partner With JesFi &middot; For Local Shopkeepers</span>
+          </div>
+          <h3>Grow Your Store with JesFi Shopkeeper</h3>
+          <p>
+            Local grocery stores, restaurants, pharmacies, and retail vendors in Dalgaon and nearby Darrang areas use
+            <strong>JesFi Shopkeeper</strong> (<code>com.jesfi.shopkeeper</code>) to receive instant bell-ring order
+            notifications, accept or decline orders in one tap, and track daily order totals and store performance in
+            real time.
+          </p>
+          <div class="hero-actions" style="margin-top: 18px;">
+            <a href="mailto:jesfiofficial@gmail.com?subject=Merchant%20Partner%20Onboarding%20-%20JesFi%20Shopkeeper"
+              class="btn btn-primary">
+              Partner With JesFi (jesfiofficial@gmail.com)
+            </a>
+          </div>
         </div>
       </div>
     </section>

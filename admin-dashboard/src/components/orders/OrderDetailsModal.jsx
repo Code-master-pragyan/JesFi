@@ -532,6 +532,12 @@ export default function OrderDetailsModal({
               <span>-₹{Math.round(order.coinDiscount || order.coinsApplied || 0)}</span>
             </div>
           )}
+          {order.couponDiscount > 0 && (
+            <div className="flex justify-between text-xs text-emerald-700 font-semibold">
+              <span>Coupon Applied ({order.couponCode || 'COUPON'})</span>
+              <span>-₹{Math.round(order.couponDiscount)}</span>
+            </div>
+          )}
           <div className="pt-2 border-t border-gray-200 flex justify-between text-sm font-extrabold text-[#171717]">
             <span>Total Payable {order.payment?.method === 'UPI' ? '(UPI)' : '(COD)'}</span>
             <span className="text-base text-green-700">₹{Math.round(order.totalAmount || 0)}</span>

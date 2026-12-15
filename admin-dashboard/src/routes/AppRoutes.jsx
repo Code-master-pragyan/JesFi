@@ -33,6 +33,7 @@ import AdminRiders from '../pages/admin/Riders';
 import AdminFinance from '../pages/admin/Finance';
 import AdminSettings from '../pages/admin/Settings';
 import AdminNotifications from '../pages/admin/Notifications';
+import AdminCoupons from '../pages/admin/Coupons';
 
 function ExternalRedirect({ to }) {
   useEffect(() => {
@@ -164,6 +165,7 @@ export default function AppRoutes() {
         <Route path="shops" element={<AdminShops />} />
         <Route path="orders" element={<AdminOrders />} />
         <Route path="riders" element={<AdminRiders />} />
+        <Route path="coupons" element={<AdminCoupons />} />
         <Route path="notifications" element={<AdminNotifications />} />
         <Route path="finance" element={<AdminFinance />} />
         <Route path="settings" element={<AdminSettings />} />

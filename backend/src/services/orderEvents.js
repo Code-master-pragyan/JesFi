@@ -32,6 +32,8 @@ function sanitizeOrderEventPayload(order) {
     customerName: o.customerName,
     subtotal: o.subtotal,
     deliveryFee: o.deliveryFee,
+    couponCode: o.couponCode || '',
+    couponDiscount: o.couponDiscount || 0,
     totalAmount: o.totalAmount,
     shopId: o.shop?._id ? o.shop._id.toString() : o.shop?.toString(),
     shopIds,

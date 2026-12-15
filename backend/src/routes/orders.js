@@ -6,6 +6,7 @@ const Product = require('../models/Product');
 const Shop = require('../models/Shop');
 const Town = require('../models/Town');
 const User = require('../models/User');
+const Coupon = require('../models/Coupon');
 const Review = require('../models/Review');
 const PaymentAttempt = require('../models/PaymentAttempt');
 const { auth, allow } = require('../middleware');
@@ -105,6 +106,8 @@ function sanitizeOrderForCustomer(order) {
     totalBeforeCoins: o.totalBeforeCoins !== undefined ? o.totalBeforeCoins : o.totalAmount,
     coinsApplied: o.coinsApplied || 0,
     coinDiscount: o.coinDiscount || 0,
+    couponCode: o.couponCode || '',
+    couponDiscount: o.couponDiscount || 0,
     coinsEarned: o.coinsEarned || 0,
     totalAmount: o.totalAmount,
     status: o.status,
@@ -198,6 +201,8 @@ function sanitizeOrderForRider(order) {
     totalBeforeCoins: o.totalBeforeCoins !== undefined ? o.totalBeforeCoins : o.totalAmount,
     coinsApplied: o.coinsApplied || 0,
     coinDiscount: o.coinDiscount || 0,
+    couponCode: o.couponCode || '',
+    couponDiscount: o.couponDiscount || 0,
     coinsEarned: o.coinsEarned || 0,
     totalAmount: o.totalAmount,
     status: o.status,
@@ -261,8 +266,17 @@ router.post('/', auth, allow('customer'), checkoutLimiter, async (req, res) => {
       instructions,
       applyCoins,
       coinsToRedeem,
+      couponCode,
       paymentMethod
     } = req.body;
+
+    const normalizedCouponCode = couponCode ? String(couponCode).trim().toUpperCase() : '';
+    if (normalizedCouponCode && !/^[A-Z0-9]{6}$/.test(normalizedCouponCode)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Coupon code must be exactly 6 uppercase letters or digits.'
+      });
+    }
 
     // Validate paymentMethod (default to COD for backward compatibility)
     const normalizedPaymentMethod =
@@ -481,12 +495,18 @@ router.post('/', auth, allow('customer'), checkoutLimiter, async (req, res) => {
         ? p.variants.find((v) => String(v.label).trim().toLowerCase() === reqLine.variantLabel.toLowerCase())
         : null;
 
-      const wholesaleUnitPrice = matchedVariant && matchedVariant.wholesalePrice !== undefined
-        ? matchedVariant.wholesalePrice
-        : (p.wholesalePrice !== undefined ? p.wholesalePrice : (p.costPrice || 0));
       const retailUnitPrice = matchedVariant
         ? Number(matchedVariant.price)
         : (p.retailPrice !== undefined ? p.retailPrice : p.price);
+      const rawWholesaleUnitPrice = matchedVariant && matchedVariant.wholesalePrice !== undefined
+        ? Number(matchedVariant.wholesalePrice)
+        : Number(p.wholesalePrice !== undefined ? p.wholesalePrice : (p.costPrice || 0));
+      const wholesaleUnitPrice = Math.max(
+        0,
+        matchedVariant && matchedVariant.wholesalePrice === undefined
+          ? Math.min(rawWholesaleUnitPrice, retailUnitPrice)
+          : rawWholesaleUnitPrice
+      );
       const lineName = matchedVariant ? `${p.name} (${matchedVariant.label})` : p.name;
 
       const wholesaleTotal = Math.round(wholesaleUnitPrice * requestedQty * 100) / 100;
@@ -640,7 +660,40 @@ router.post('/', auth, allow('customer'), checkoutLimiter, async (req, res) => {
             }
 
             const coinDiscount = localCoinsApplied;
-            const totalAmount = Math.max(0, totalBeforeCoins - coinDiscount);
+            const afterCoins = Math.max(0, totalBeforeCoins - coinDiscount);
+            let localCouponCode = '';
+            let localCouponDiscount = 0;
+
+            if (normalizedCouponCode) {
+              const claimedCoupon = await Coupon.findOneAndUpdate(
+                { code: normalizedCouponCode, isActive: true, usedBy: { $ne: req.user._id } },
+                { $addToSet: { usedBy: req.user._id }, $inc: { usageCount: 1 } },
+                { new: true, session }
+              );
+              if (!claimedCoupon) {
+                const exists = await Coupon.findOne({ code: normalizedCouponCode }).session(session).lean();
+                const couponErr = new Error(
+                  exists && exists.isActive !== false
+                    ? 'You have already used this coupon code on your account.'
+                    : 'Invalid or unavailable coupon code.'
+                );
+                couponErr.statusCode = 400;
+                couponErr.code = 'COUPON_UNAVAILABLE';
+                throw couponErr;
+              }
+              localCouponCode = claimedCoupon.code;
+              localCouponDiscount = Math.min(afterCoins, Math.round((Number(claimedCoupon.discountAmount) || 0) * 100) / 100);
+            }
+
+            const totalAmount = Math.max(0, Math.round((afterCoins - localCouponDiscount) * 100) / 100);
+            if (totalAmount < 1) {
+              const zeroUpiErr = new Error(
+                'Final payable amount after discounts is less than ₹1. Please place this order using Cash on Delivery (COD).'
+              );
+              zeroUpiErr.statusCode = 400;
+              zeroUpiErr.code = 'UPI_MIN_AMOUNT';
+              throw zeroUpiErr;
+            }
 
             const orderData = {
               customer: req.user._id,
@@ -661,6 +714,8 @@ router.post('/', auth, allow('customer'), checkoutLimiter, async (req, res) => {
               totalBeforeCoins,
               coinsApplied: localCoinsApplied,
               coinDiscount,
+              couponCode: localCouponCode,
+              couponDiscount: localCouponDiscount,
               coinsEarned,
               coinsCredited: false,
               coinsReversed: false,
@@ -677,8 +732,8 @@ router.post('/', auth, allow('customer'), checkoutLimiter, async (req, res) => {
                 totalWholesaleValue,
                 totalProductMargin,
                 platformCommissionRate: 0,
-                platformCommissionAmount: totalProductMargin,
-                shopPayoutAmount: totalWholesaleValue,
+                platformCommissionAmount: Math.max(0, totalProductMargin),
+                shopPayoutAmount: Math.max(0, totalWholesaleValue),
                 riderPayoutAmount: 0,
                 riderPayoutStatus: 'pending_policy',
                 platformNetProfit: totalProductMargin
@@ -756,7 +811,37 @@ router.post('/', auth, allow('customer'), checkoutLimiter, async (req, res) => {
       }
 
       const coinDiscount = coinsApplied;
-      const totalAmount = Math.max(0, totalBeforeCoins - coinDiscount);
+      const afterCoins = Math.max(0, totalBeforeCoins - coinDiscount);
+      let appliedCouponId = null;
+      let appliedCouponCode = '';
+      let appliedCouponDiscount = 0;
+
+      if (normalizedCouponCode) {
+        const claimedCoupon = await Coupon.findOneAndUpdate(
+          { code: normalizedCouponCode, isActive: true, usedBy: { $ne: req.user._id } },
+          { $addToSet: { usedBy: req.user._id }, $inc: { usageCount: 1 } },
+          { new: true }
+        );
+        if (!claimedCoupon) {
+          if (coinsApplied > 0) {
+            await User.findByIdAndUpdate(req.user._id, { $inc: { coins: coinsApplied } }).catch(() => { });
+          }
+          const exists = await Coupon.findOne({ code: normalizedCouponCode }).lean();
+          return res.status(400).json({
+            success: false,
+            code: 'COUPON_UNAVAILABLE',
+            message:
+              exists && exists.isActive !== false
+                ? 'You have already used this coupon code on your account.'
+                : 'Invalid or unavailable coupon code.'
+          });
+        }
+        appliedCouponId = claimedCoupon._id;
+        appliedCouponCode = claimedCoupon.code;
+        appliedCouponDiscount = Math.min(afterCoins, Math.round((Number(claimedCoupon.discountAmount) || 0) * 100) / 100);
+      }
+
+      const totalAmount = Math.max(0, Math.round((afterCoins - appliedCouponDiscount) * 100) / 100);
 
       const orderData = {
         customer: req.user._id,
@@ -777,6 +862,8 @@ router.post('/', auth, allow('customer'), checkoutLimiter, async (req, res) => {
         totalBeforeCoins,
         coinsApplied,
         coinDiscount,
+        couponCode: appliedCouponCode,
+        couponDiscount: appliedCouponDiscount,
         coinsEarned,
         coinsCredited: shouldCreditCoinsNow,
         coinsReversed: false,
@@ -793,8 +880,8 @@ router.post('/', auth, allow('customer'), checkoutLimiter, async (req, res) => {
           totalWholesaleValue,
           totalProductMargin,
           platformCommissionRate: 0,
-          platformCommissionAmount: totalProductMargin,
-          shopPayoutAmount: totalWholesaleValue,
+          platformCommissionAmount: Math.max(0, totalProductMargin),
+          shopPayoutAmount: Math.max(0, totalWholesaleValue),
           riderPayoutAmount: 0,
           riderPayoutStatus: 'pending_policy',
           platformNetProfit: totalProductMargin
@@ -818,6 +905,12 @@ router.post('/', auth, allow('customer'), checkoutLimiter, async (req, res) => {
       } catch (createErr) {
         if (coinsApplied > 0) {
           await User.findByIdAndUpdate(req.user._id, { $inc: { coins: coinsApplied } }).catch(() => { });
+        }
+        if (appliedCouponId) {
+          await Coupon.findByIdAndUpdate(appliedCouponId, {
+            $pull: { usedBy: req.user._id },
+            $inc: { usageCount: -1 }
+          }).catch(() => { });
         }
         throw createErr;
       }

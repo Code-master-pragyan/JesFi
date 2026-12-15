@@ -574,6 +574,17 @@ const orderSchema = new mongoose.Schema({
     default: 0,
     min: [0, 'Coin discount cannot be negative']
   },
+  couponCode: {
+    type: String,
+    trim: true,
+    uppercase: true,
+    default: ''
+  },
+  couponDiscount: {
+    type: Number,
+    default: 0,
+    min: [0, 'Coupon discount cannot be negative']
+  },
   coinsEarned: {
     type: Number,
     default: 0,

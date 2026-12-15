@@ -8,6 +8,7 @@ const Shop = require('../models/Shop');
 const User = require('../models/User');
 const Product = require('../models/Product');
 const Order = require('../models/Order');
+const Coupon = require('../models/Coupon');
 
 const { auth, allow } = require('../middleware');
 const { geocodeAddress } = require('../services/geocodingService');
@@ -2562,6 +2563,105 @@ router.put('/settings/delivery-rate', async (req, res) => {
     res.status(statusCode).json({
       success: false,
       message: err.message || 'Failed to update delivery rate.'
+    });
+  }
+});
+
+// ============================================================================
+// 13. COUPON CODE MANAGEMENT (SUPER ADMIN)
+// ============================================================================
+
+router.get('/coupons', async (_req, res) => {
+  try {
+    const coupons = await Coupon.find({}).sort({ createdAt: -1 }).lean();
+    res.json({
+      success: true,
+      data: coupons.map((c) => ({
+        id: c._id.toString(),
+        code: c.code,
+        discountAmount: c.discountAmount,
+        isActive: c.isActive !== false,
+        usageCount: Number(c.usageCount) || (Array.isArray(c.usedBy) ? c.usedBy.length : 0),
+        createdAt: c.createdAt
+      }))
+    });
+  } catch (err) {
+    res.status(500).json({
+      success: false,
+      message: err.message || 'Failed to load coupon codes.'
+    });
+  }
+});
+
+router.post('/coupons', async (req, res) => {
+  try {
+    const code = String(req.body?.code || '').trim().toUpperCase();
+    const discountAmount = Number(req.body?.discountAmount);
+
+    if (!/^[A-Z0-9]{6}$/.test(code)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Coupon code must be exactly 6 uppercase letters or digits.'
+      });
+    }
+    if (!Number.isFinite(discountAmount) || discountAmount < 1) {
+      return res.status(400).json({
+        success: false,
+        message: 'Discount amount must be at least ₹1.'
+      });
+    }
+
+    const coupon = await Coupon.create({
+      code,
+      discountAmount: Math.round(discountAmount * 100) / 100,
+      isActive: true,
+      createdBy: req.user._id
+    });
+
+    res.status(201).json({
+      success: true,
+      message: `Coupon ${coupon.code} (₹${coupon.discountAmount} off) created.`,
+      data: {
+        id: coupon._id.toString(),
+        code: coupon.code,
+        discountAmount: coupon.discountAmount,
+        isActive: coupon.isActive,
+        usageCount: 0,
+        createdAt: coupon.createdAt
+      }
+    });
+  } catch (err) {
+    if (err?.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: 'This 6-character coupon code already exists.'
+      });
+    }
+    res.status(500).json({
+      success: false,
+      message: err.message || 'Failed to create coupon code.'
+    });
+  }
+});
+
+router.delete('/coupons/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, message: 'Invalid coupon ID.' });
+    }
+    const deleted = await Coupon.findByIdAndDelete(id);
+    if (!deleted) {
+      return res.status(404).json({ success: false, message: 'Coupon not found.' });
+    }
+    res.json({
+      success: true,
+      message: `Coupon ${deleted.code} has been removed and is no longer available.`
+    });
+  } catch (err) {
+    res.status(500).json({
+      success: false,
+      message: err.message || 'Failed to delete coupon code.'
     });
   }
 });

@@ -61,6 +61,7 @@ app.use('/api/shopkeeper', require('./routes/shopkeeper'));
 app.use('/api/products', require('./routes/products'));
 app.use('/api/addresses', require('./routes/addresses'));
 app.use('/api/orders', require('./routes/orders'));
+app.use('/api/coupons', require('./routes/coupons'));
 app.use('/api/notifications', require('./routes/notifications'));
 app.use('/api/wishlist', require('./routes/wishlist'));
 app.use('/api/slips', require('./routes/slips'));

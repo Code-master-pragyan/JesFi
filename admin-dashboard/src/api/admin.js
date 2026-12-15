@@ -363,6 +363,27 @@ export async function getAdminDeliveryRate() {
   return apiClient('/admin/settings/delivery-rate');
 }
 
+// ============================================================================
+// 13. COUPON CODES (SUPER ADMIN)
+// ============================================================================
+
+export async function getAdminCoupons() {
+  return apiClient('/admin/coupons');
+}
+
+export async function createAdminCoupon(payload) {
+  return apiClient('/admin/coupons', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function deleteAdminCoupon(couponId) {
+  return apiClient(`/admin/coupons/${couponId}`, {
+    method: 'DELETE'
+  });
+}
+
 export async function updateAdminDeliveryRate(ratePerKm) {
   return apiClient('/admin/settings/delivery-rate', {
     method: 'PUT',

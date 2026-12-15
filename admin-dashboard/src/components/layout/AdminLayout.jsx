@@ -18,7 +18,8 @@ import {
   Radio,
   ChevronRight,
   Settings,
-  Bell
+  Bell,
+  Ticket
 } from 'lucide-react';
 
 const ADMIN_NAV = [
@@ -28,6 +29,7 @@ const ADMIN_NAV = [
   { path: '/admin/shops', label: 'Merchant Shops', icon: Store },
   { path: '/admin/orders', label: 'District Orders', icon: ShoppingBag },
   { path: '/admin/riders', label: 'Fleet & Users', icon: Users },
+  { path: '/admin/coupons', label: 'Coupon Codes', icon: Ticket },
   { path: '/admin/notifications', label: 'Push Notifications', icon: Bell },
   { path: '/admin/finance', label: 'Platform Financials', icon: CreditCard },
   { path: '/admin/settings', label: 'Security & Settings', icon: Settings }

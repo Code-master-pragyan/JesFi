@@ -154,7 +154,7 @@ function emitOrderCreated(order) {
             eventId: `shopkeeper_order_${orderId}_${recipientId}`,
             pushOptions: {
               sound: 'order_ring.wav',
-              channelId: 'new-orders',
+              channelId: 'new-orders-bell',
               priority: 'high',
               categoryId: 'ORDER_ACTION',
               data: {

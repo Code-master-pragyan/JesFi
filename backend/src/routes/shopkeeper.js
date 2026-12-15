@@ -60,6 +60,8 @@ function formatOrderForShopkeeper(order, shopIdStr) {
     return {
       product: (it.product?._id || it.product || '').toString(),
       name: it.name,
+      unit: it.unit || '',
+      variantLabel: it.variantLabel || '',
       quantity: qty,
       price: retailUnit,
       retailPrice: retailUnit,
@@ -265,9 +267,10 @@ router.get('/orders', auth, allow('shopkeeper', 'shop_manager', 'super_admin'), 
       listFilter.status = status;
     }
 
-    const [orders, total, todayOrders, pendingCount, previousCount] = await Promise.all([
+    const [orders, total, matchingForSummary, todayOrders, pendingCount, previousCount] = await Promise.all([
       Order.find(listFilter).sort({ createdAt: -1 }).skip(skip).limit(limit),
       Order.countDocuments(listFilter),
+      Order.find(listFilter).select('status items shop shops totalAmount'),
       Order.find({ ...baseFilter, createdAt: { $gte: todayBounds.start, $lte: todayBounds.end } }),
       Order.countDocuments({ ...baseFilter, status: 'pending' }),
       Order.countDocuments({ ...baseFilter, createdAt: { $lt: todayBounds.start } })
@@ -279,12 +282,20 @@ router.get('/orders', auth, allow('shopkeeper', 'shop_manager', 'super_admin'), 
         .reduce((acc, o) => acc + formatOrderForShopkeeper(o, shopIdStr).shopSubtotal, 0) * 100
     ) / 100;
 
+    const selectedRevenue = Math.round(
+      matchingForSummary
+        .filter((o) => o.status !== 'cancelled')
+        .reduce((acc, o) => acc + formatOrderForShopkeeper(o, shopIdStr).shopSubtotal, 0) * 100
+    ) / 100;
+
     res.json({
       success: true,
       data: orders.map((o) => formatOrderForShopkeeper(o, shopIdStr)),
       summary: {
         todayCount: todayOrders.length,
         todayRevenue,
+        selectedCount: total,
+        selectedRevenue,
         pendingCount,
         previousCount
       },

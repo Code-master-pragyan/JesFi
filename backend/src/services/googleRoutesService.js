@@ -14,6 +14,7 @@ const REQUEST_TIMEOUT_MS = 8000;
 const DEFAULT_DAILY_CAP = 1500;
 
 const routeCache = new Map();
+const inFlightRoutes = new Map();
 let dailyQuotaState = {
   date: new Date().toISOString().slice(0, 10),
   count: 0,
@@ -93,86 +94,97 @@ async function getGoogleTrackingRoute(origin, destination) {
     return cached.value;
   }
 
+  const existingPromise = inFlightRoutes.get(cacheKey);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
   checkAndIncrementDailyQuota();
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const requestPromise = (async () => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
-  try {
-    const response = await fetch(GOOGLE_ROUTES_ENDPOINT, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Goog-Api-Key': apiKey,
-        'X-Goog-FieldMask': 'routes.polyline.encodedPolyline,routes.distanceMeters,routes.duration',
-      },
-      body: JSON.stringify({
-        origin: {
-          location: {
-            latLng: {
-              latitude: originCoords.lat,
-              longitude: originCoords.lng,
+    try {
+      const response = await fetch(GOOGLE_ROUTES_ENDPOINT, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Goog-Api-Key': apiKey,
+          'X-Goog-FieldMask': 'routes.polyline.encodedPolyline,routes.distanceMeters,routes.duration',
+        },
+        body: JSON.stringify({
+          origin: {
+            location: {
+              latLng: {
+                latitude: originCoords.lat,
+                longitude: originCoords.lng,
+              },
             },
           },
-        },
-        destination: {
-          location: {
-            latLng: {
-              latitude: destCoords.lat,
-              longitude: destCoords.lng,
+          destination: {
+            location: {
+              latLng: {
+                latitude: destCoords.lat,
+                longitude: destCoords.lng,
+              },
             },
           },
-        },
-        travelMode: 'DRIVE',
-        routingPreference: 'TRAFFIC_UNAWARE',
-      }),
-      signal: controller.signal,
-    });
+          travelMode: 'DRIVE',
+          routingPreference: 'TRAFFIC_UNAWARE',
+        }),
+        signal: controller.signal,
+      });
 
-    if (!response.ok) {
-      const errorText = await response.text().catch(() => '');
-      throw new Error(`Google Routes API HTTP ${response.status}: ${errorText || response.statusText}`);
-    }
-
-    const payload = await response.json();
-    const route = Array.isArray(payload?.routes) ? payload.routes[0] : null;
-    const encodedPolyline = route?.polyline?.encodedPolyline || null;
-
-    if (!route || !encodedPolyline) {
-      throw new Error('Google Routes API returned no route polyline');
-    }
-
-    const distanceMeters = Number(route.distanceMeters || 0);
-    const durationSeconds = parseDurationSeconds(route.duration);
-    const distanceKm = Math.round((distanceMeters / 1000) * 100) / 100;
-    const durationMinutes = durationSeconds > 0 ? Math.max(1, Math.round(durationSeconds / 60)) : 0;
-
-    const result = {
-      encodedPolyline,
-      geometry: encodedPolyline,
-      distanceMeters,
-      durationSeconds,
-      distanceKm,
-      durationMinutes,
-      steps: [],
-      provider: 'google_routes',
-    };
-
-    if (routeCache.size >= MAX_ROUTE_CACHE_ENTRIES) {
-      const oldestKey = routeCache.keys().next().value;
-      if (oldestKey !== undefined) {
-        routeCache.delete(oldestKey);
+      if (!response.ok) {
+        const errorText = await response.text().catch(() => '');
+        throw new Error(`Google Routes API HTTP ${response.status}: ${errorText || response.statusText}`);
       }
-    }
-    routeCache.set(cacheKey, {
-      value: result,
-      expiresAt: Date.now() + ROUTE_CACHE_TTL_MS,
-    });
 
-    return result;
-  } finally {
-    clearTimeout(timeoutId);
-  }
+      const payload = await response.json();
+      const route = Array.isArray(payload?.routes) ? payload.routes[0] : null;
+      const encodedPolyline = route?.polyline?.encodedPolyline || null;
+
+      if (!route || !encodedPolyline) {
+        throw new Error('Google Routes API returned no route polyline');
+      }
+
+      const distanceMeters = Number(route.distanceMeters || 0);
+      const durationSeconds = parseDurationSeconds(route.duration);
+      const distanceKm = Math.round((distanceMeters / 1000) * 100) / 100;
+      const durationMinutes = durationSeconds > 0 ? Math.max(1, Math.round(durationSeconds / 60)) : 0;
+
+      const result = {
+        encodedPolyline,
+        geometry: encodedPolyline,
+        distanceMeters,
+        durationSeconds,
+        distanceKm,
+        durationMinutes,
+        steps: [],
+        provider: 'google_routes',
+      };
+
+      if (routeCache.size >= MAX_ROUTE_CACHE_ENTRIES) {
+        const oldestKey = routeCache.keys().next().value;
+        if (oldestKey !== undefined) {
+          routeCache.delete(oldestKey);
+        }
+      }
+      routeCache.set(cacheKey, {
+        value: result,
+        expiresAt: Date.now() + ROUTE_CACHE_TTL_MS,
+      });
+
+      return result;
+    } finally {
+      clearTimeout(timeoutId);
+      inFlightRoutes.delete(cacheKey);
+    }
+  })();
+
+  inFlightRoutes.set(cacheKey, requestPromise);
+  return requestPromise;
 }
 
 module.exports = {

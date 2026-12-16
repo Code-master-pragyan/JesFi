@@ -21,19 +21,13 @@ const { runWithTransactionRetry } = require('../utils/transactionRetry');
 const { isValidCoordinate, calculateDistanceKm } = require('../utils/geo');
 
 /**
- * Calculates JesFi Coins earned for an order based on item subtotal:
- * - Below ₹50 -> 2 coins
- * - ₹50 to ₹99.99 -> 3 coins
- * - ₹100 to ₹199.99 -> 4 coins
- * - ₹200 and above -> 5 coins
+ * Calculates JesFi Coins earned for an order:
+ * 1 JesFi Coin per ₹100 (e.g., ₹100 -> 1 coin, ₹200 -> 2 coins, ₹300 -> 3 coins).
  */
 function calculateEarnedCoins(orderSubtotal) {
   const amount = Number(orderSubtotal) || 0;
-  if (amount <= 0) return 0;
-  if (amount < 50) return 2;
-  if (amount < 100) return 3;
-  if (amount < 200) return 4;
-  return 5;
+  if (amount < 100) return 0;
+  return Math.floor(amount / 100);
 }
 
 /**

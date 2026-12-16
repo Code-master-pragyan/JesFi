@@ -46,7 +46,9 @@ async function updateRiderLocation(orderId, riderUserId, { lat, lng, timestamp, 
     throw err;
   }
 
-  const order = await Order.findById(orderId);
+  const order = await Order.findById(orderId)
+    .select('rider status riderLocation customer')
+    .lean();
   if (!order) {
     const err = new Error('Order not found.');
     err.status = 404;
@@ -54,7 +56,7 @@ async function updateRiderLocation(orderId, riderUserId, { lat, lng, timestamp, 
   }
 
   // 1. Verify that the order is assigned to this specific rider
-  if (!order.rider || !order.rider.equals(riderUserId)) {
+  if (!order.rider || String(order.rider) !== String(riderUserId)) {
     const err = new Error('Access denied. You are not the assigned delivery partner for this order.');
     err.status = 403;
     throw err;
@@ -93,7 +95,7 @@ async function updateRiderLocation(orderId, riderUserId, { lat, lng, timestamp, 
   const numHeading = Number.isFinite(Number(heading)) ? Number(heading) : null;
   const numSpeed = Number.isFinite(Number(speed)) ? Number(speed) : null;
 
-  order.riderLocation = {
+  const riderLocation = {
     lat: numLat,
     lng: numLng,
     heading: numHeading,
@@ -101,15 +103,15 @@ async function updateRiderLocation(orderId, riderUserId, { lat, lng, timestamp, 
     updatedAt: updateTime
   };
 
-  await order.save();
+  await Order.updateOne({ _id: orderId }, { $set: { riderLocation } });
 
   // Broadcast real-time event to authorized participants in order:{orderId}
-  emitRiderLocationUpdated(order._id, order.riderLocation, order.customer);
+  emitRiderLocationUpdated(order._id, riderLocation, order.customer);
 
   return {
     success: true,
     orderId: order._id.toString(),
-    location: order.riderLocation
+    location: riderLocation
   };
 }
 

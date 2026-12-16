@@ -518,9 +518,15 @@ a:hover {
   border-bottom: 1px solid var(--border);
 }
 
+.footer-brand {
+  max-width: 540px;
+}
+
 .footer-brand p {
   margin: 10px 0 0;
   font-size: 0.88rem;
+  line-height: 1.65;
+  overflow-wrap: break-word;
 }
 
 .footer-links {

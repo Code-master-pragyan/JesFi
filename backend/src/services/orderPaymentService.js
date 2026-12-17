@@ -15,6 +15,7 @@ const { runWithTransactionRetry } = require('../utils/transactionRetry');
 
 const LOCK_TTL_MS = 30 * 1000;
 const QR_DEFAULT_EXPIRY_SECONDS = 600; // 10 minutes
+const inFlightStatusReconcile = new Map();
 
 class OrderPaymentError extends Error {
   constructor(message, { statusCode = 400, code = 'ORDER_PAYMENT_ERROR', data = null, detail = null } = {}) {
@@ -850,20 +851,30 @@ async function getOrderPaymentStatus({ orderId, requester }, deps = {}) {
     });
   }
 
-  if (
+  const needsCheckoutReconcile =
     order.payment?.method === 'UPI' &&
     order.payment?.razorpay?.razorpayOrderId &&
-    ['pending', 'failed'].includes(order.payment?.status)
-  ) {
-    const rec = await reconcileCheckoutOrderWithRazorpay(order, deps);
-    if (rec.order) order = rec.order;
-  } else if (
+    ['pending', 'failed'].includes(order.payment?.status);
+  const needsQrReconcile =
     order.payment?.method === 'COD' &&
     order.payment?.razorpay?.qrCodeId &&
-    ['qr_created', 'expired'].includes(order.payment?.status)
-  ) {
-    const rec = await reconcileQrWithRazorpay(order, deps);
-    if (rec.order) order = rec.order;
+    ['qr_created', 'expired'].includes(order.payment?.status);
+
+  if (needsCheckoutReconcile || needsQrReconcile) {
+    const reconcileKey = `${order._id.toString()}:${needsCheckoutReconcile ? 'upi' : 'qr'}`;
+    let reconcilePromise = inFlightStatusReconcile.get(reconcileKey);
+    if (!reconcilePromise) {
+      reconcilePromise = (async () => {
+        const rec = needsCheckoutReconcile
+          ? await reconcileCheckoutOrderWithRazorpay(order, deps)
+          : await reconcileQrWithRazorpay(order, deps);
+        return rec.order || order;
+      })().finally(() => {
+        inFlightStatusReconcile.delete(reconcileKey);
+      });
+      inFlightStatusReconcile.set(reconcileKey, reconcilePromise);
+    }
+    order = await reconcilePromise;
   }
 
   let latestAttempt = null;

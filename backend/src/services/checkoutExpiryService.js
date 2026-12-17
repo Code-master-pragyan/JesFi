@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const Order = require('../models/Order');
 const Product = require('../models/Product');
 const User = require('../models/User');
+const Coupon = require('../models/Coupon');
 const PaymentAttempt = require('../models/PaymentAttempt');
 const { isTransactionUnsupportedError } = require('./razorpayWebhookProcessor');
 
@@ -105,6 +106,16 @@ async function expireSingleAwaitingPaymentOrder(orderId, deps = {}) {
 
     // Restore applied coins exactly once
     await reverseOrderCoinsOnCancel(txOrder, session, UserModel);
+
+    // Release one-time coupon reservation if order expired unpaid
+    if (txOrder.couponCode) {
+      const CouponModel = deps.CouponModel || Coupon;
+      await CouponModel.updateOne(
+        { code: txOrder.couponCode, usedBy: txOrder.customer },
+        { $pull: { usedBy: txOrder.customer }, $inc: { usageCount: -1 } },
+        { session }
+      );
+    }
 
     txOrder.status = 'cancelled';
     txOrder.cancellationReason = 'UPI checkout payment expired after 15 minutes';

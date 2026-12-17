@@ -102,6 +102,9 @@ function sanitizeUser(user) {
     shop: user.shop || null,
     town: user.town || null,
     coins: user.coins !== undefined ? user.coins : 0,
+    riderPoints: user.riderPoints !== undefined ? user.riderPoints : 0,
+    totalDeliveries: user.totalDeliveries !== undefined ? user.totalDeliveries : 0,
+    isActive: user.isActive !== undefined ? user.isActive : true,
     addresses: user.addresses || [],
     passwordChangedAt: user.passwordChangedAt || null
   };

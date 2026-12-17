@@ -201,6 +201,16 @@ function sanitizeOrderForRider(order) {
     totalAmount: o.totalAmount,
     status: o.status,
     statusHistory: o.statusHistory,
+    createdAt: o.createdAt || null,
+    updatedAt: o.updatedAt || null,
+    deliveredAt: (() => {
+      if (o.status !== 'delivered') return null;
+      const entry = Array.isArray(o.statusHistory)
+        ? [...o.statusHistory].reverse().find(h => h && h.status === 'delivered')
+        : null;
+      return entry?.at || o.updatedAt || null;
+    })(),
+    pointsEarned: o.status === 'delivered' ? 5 : 0,
     estimatedDeliveryAt: o.estimatedDeliveryAt || null,
     deliveryDistanceKm: o.deliveryDistanceKm !== undefined ? o.deliveryDistanceKm : 0,
     riderLocation: o.riderLocation || null,
@@ -241,6 +251,16 @@ const checkoutLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { success: false, message: 'Too many order requests. Please wait a moment and try again.' }
+});
+
+// Payment action rate limiter: 60 payment/QR/status requests per minute per user or IP
+const paymentActionLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  keyGenerator: (req) => (req.user?._id ? String(req.user._id) : req.ip),
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: 'Too many payment requests. Please wait a moment and try again.' }
 });
 
 /**
@@ -297,6 +317,13 @@ router.post('/', auth, allow('customer'), checkoutLimiter, async (req, res) => {
         .populate('shops', 'name category address phone location')
         .populate('town', 'name district');
       if (existingOrder) {
+        if (existingOrder.payment?.method && existingOrder.payment.method !== normalizedPaymentMethod) {
+          return res.status(409).json({
+            success: false,
+            code: 'IDEMPOTENCY_METHOD_MISMATCH',
+            message: 'This checkout attempt was already started with a different payment method. Please retry.'
+          });
+        }
         return res.status(200).json({
           success: true,
           idempotentReplay: true,
@@ -1965,21 +1992,27 @@ router.get('/rider/tasks', auth, allow('rider'), async (req, res) => {
 
     const parsedPage = Math.max(1, parseInt(page) || 1);
     const parsedLimit = Math.min(50, Math.max(1, parseInt(limit) || 20));
+    const sortOrder = filter.status === 'delivered' ? { updatedAt: -1 } : { createdAt: -1 };
 
-    const [total, orders] = await Promise.all([
+    const [total, orders, riderDoc] = await Promise.all([
       Order.countDocuments(filter),
       Order.find(filter)
         .populate('shop', 'name address phone category location')
         .populate('shops', 'name address phone category location')
         .populate('town', 'name district')
-        .sort({ createdAt: -1 })
+        .sort(sortOrder)
         .skip((parsedPage - 1) * parsedLimit)
-        .limit(parsedLimit)
+        .limit(parsedLimit),
+      User.findById(req.user._id).select('riderPoints totalDeliveries').lean()
     ]);
 
     res.json({
       success: true,
       data: orders.map(sanitizeOrderForRider),
+      riderStats: {
+        points: riderDoc?.riderPoints || 0,
+        totalDeliveries: riderDoc?.totalDeliveries || 0
+      },
       pagination: {
         page: parsedPage,
         limit: parsedLimit,
@@ -2167,7 +2200,7 @@ router.patch('/:orderId/collect-cod', auth, allow('rider'), async (req, res) => 
  * POST /api/orders/:orderId/razorpay-order
  * Customer creates (or idempotently fetches) a Razorpay Order for Standard Checkout.
  */
-router.post('/:orderId/razorpay-order', auth, allow('customer'), async (req, res) => {
+router.post('/:orderId/razorpay-order', auth, allow('customer'), paymentActionLimiter, async (req, res) => {
   try {
     const result = await orderPaymentService.createCheckoutRazorpayOrder({
       orderId: req.params.orderId,
@@ -2200,7 +2233,7 @@ router.post('/:orderId/razorpay-order', auth, allow('customer'), async (req, res
  * POST /api/orders/:orderId/verify-payment
  * Customer submits Razorpay Standard Checkout callback for independent backend verification.
  */
-router.post('/:orderId/verify-payment', auth, allow('customer'), async (req, res) => {
+router.post('/:orderId/verify-payment', auth, allow('customer'), paymentActionLimiter, async (req, res) => {
   try {
     const razorpayOrderId = req.body?.razorpay_order_id || req.body?.razorpayOrderId;
     const razorpayPaymentId = req.body?.razorpay_payment_id || req.body?.razorpayPaymentId;
@@ -2232,7 +2265,7 @@ router.post('/:orderId/verify-payment', auth, allow('customer'), async (req, res
  * POST /api/orders/:orderId/upi-qr
  * Assigned rider generates (or idempotently fetches) a single-use fixed-amount Razorpay UPI QR fallback for a COD order.
  */
-router.post('/:orderId/upi-qr', auth, allow('rider'), async (req, res) => {
+router.post('/:orderId/upi-qr', auth, allow('rider'), paymentActionLimiter, async (req, res) => {
   try {
     const result = await orderPaymentService.generateCodQrFallback({
       orderId: req.params.orderId,
@@ -2257,7 +2290,7 @@ router.post('/:orderId/upi-qr', auth, allow('rider'), async (req, res) => {
  * GET /api/orders/:orderId/payment-status
  * Fetches & reconciles order payment status for owning customer, assigned rider, or super_admin.
  */
-router.get('/:orderId/payment-status', auth, async (req, res) => {
+router.get('/:orderId/payment-status', auth, paymentActionLimiter, async (req, res) => {
   try {
     const data = await orderPaymentService.getOrderPaymentStatus({
       orderId: req.params.orderId,
@@ -2338,6 +2371,24 @@ router.patch('/:orderId/delivered', auth, allow('rider'), async (req, res) => {
 
     await order.save();
 
+    // Award +5 JesFi Rider Points & increment totalDeliveries for completed delivery
+    let updatedRiderStats = null;
+    try {
+      const updatedRider = await User.findByIdAndUpdate(
+        req.user._id,
+        { $inc: { riderPoints: 5, totalDeliveries: 1 } },
+        { new: true, select: 'riderPoints totalDeliveries' }
+      ).lean();
+      if (updatedRider) {
+        updatedRiderStats = {
+          points: updatedRider.riderPoints || 0,
+          totalDeliveries: updatedRider.totalDeliveries || 0
+        };
+      }
+    } catch (ptsErr) {
+      console.warn('[Orders] Failed to award rider points on delivery:', ptsErr.message);
+    }
+
     // Increment real delivered soldCount per product based on ordered quantity
     const soldOps = (order.items || [])
       .filter((item) => item.product && mongoose.Types.ObjectId.isValid(item.product))
@@ -2358,6 +2409,8 @@ router.patch('/:orderId/delivered', auth, allow('rider'), async (req, res) => {
     res.json({
       success: true,
       message: 'Order marked as delivered successfully.',
+      riderPointsEarned: 5,
+      riderStats: updatedRiderStats,
       data: sanitizeOrderForRider(order)
     });
   } catch (err) {

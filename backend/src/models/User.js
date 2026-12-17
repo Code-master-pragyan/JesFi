@@ -98,6 +98,16 @@ const userSchema = new mongoose.Schema({
     default: 0,
     min: 0
   },
+  riderPoints: {
+    type: Number,
+    default: 0,
+    min: 0
+  },
+  totalDeliveries: {
+    type: Number,
+    default: 0,
+    min: 0
+  },
   addresses: { 
     type: [addressSchema], 
     default: [] 

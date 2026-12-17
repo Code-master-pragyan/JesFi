@@ -409,7 +409,7 @@ router.patch('/:id/quote', auth, allow('super_admin', 'shop_manager'), async (re
 
     subtotal = Math.round(subtotal * 100) / 100;
 
-    // Authoritative Mappls road-distance delivery fee calculation
+    // Authoritative road-distance delivery fee calculation (Google Routes Essentials / Haversine fallback)
     let feeResult;
     try {
       const populatedShop = await Shop.findById(slip.shop).select('location');
@@ -418,7 +418,7 @@ router.patch('/:id/quote', auth, allow('super_admin', 'shop_manager'), async (re
     } catch (feeErr) {
       return res.status(feeErr.status || 503).json({
         code: feeErr.code || 'ROUTING_SERVICE_UNAVAILABLE',
-        message: feeErr.message || 'Mappls road routing service unavailable. Cannot calculate quotation delivery fee.'
+        message: feeErr.message || 'Road routing service unavailable. Cannot calculate quotation delivery fee.'
       });
     }
     const deliveryFee = Math.round(feeResult.deliveryFee);

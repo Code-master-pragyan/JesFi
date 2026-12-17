@@ -6,7 +6,7 @@ const Town = require('../models/Town');
 const Review = require('../models/Review');
 const { auth, allow } = require('../middleware');
 const { isValidCoordinate, calculateDistanceKm } = require('../utils/geo');
-const { isMapplsConfigured, getRoadDistanceKm } = require('../services/deliveryPricingService');
+const { getRoadDistanceAndDuration } = require('../services/googleRoutesService');
 
 /**
  * Format a sanitized Product payload for public/customer discovery.
@@ -90,7 +90,7 @@ function sanitizeProduct(product, distanceKm = null) {
     variants: resolvedVariants,
     isAvailable: product.isAvailable,
     openBoxDelivery: Boolean(product.openBoxDelivery),
-    isReturnable: product.isReturnable !== false,
+    isReturnable: Boolean(product.isReturnable),
     rating: product.rating !== undefined && product.rating !== null ? Number(product.rating) : defaultRating,
     ratingCount: Number(product.ratingCount || 0),
     reviewCount: Number(product.reviewCount || product.ratingCount || 0),
@@ -584,7 +584,7 @@ function formatMerchantProduct(product) {
     variants: Array.isArray(p.variants) ? p.variants : [],
     isAvailable: p.isAvailable !== undefined ? p.isAvailable : true,
     openBoxDelivery: Boolean(p.openBoxDelivery),
-    isReturnable: p.isReturnable !== false,
+    isReturnable: Boolean(p.isReturnable),
     shop: p.shop,
     town: p.town,
     createdAt: p.createdAt,
@@ -803,9 +803,9 @@ router.get('/:id', async (req, res) => {
 
     let distanceKm = null;
     if (lat !== undefined && lng !== undefined && isValidCoordinate(lat, lng)) {
-      if (isMapplsConfigured() && product.shop?.location) {
+      if (product.shop?.location) {
         try {
-          const road = await getRoadDistanceKm(product.shop.location, { lat: Number(lat), lng: Number(lng) });
+          const road = await getRoadDistanceAndDuration(product.shop.location, { lat: Number(lat), lng: Number(lng) });
           if (road && typeof road.distanceKm === 'number') {
             distanceKm = road.distanceKm;
           }

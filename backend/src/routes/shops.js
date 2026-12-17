@@ -8,7 +8,7 @@ const ShoppingSlip = require('../models/ShoppingSlip');
 const { auth, allow } = require('../middleware');
 const { isValidCoordinate, calculateDistanceKm } = require('../utils/geo');
 const { geocodeAddress } = require('../services/geocodingService');
-const { isMapplsConfigured, getRoadDistanceKm } = require('../services/deliveryPricingService');
+const { getRoadDistanceAndDuration } = require('../services/googleRoutesService');
 const { syncShopkeeperForShop } = require('../services/shopkeeperAccountService');
 
 /**
@@ -992,21 +992,6 @@ router.get('/', async (req, res) => {
         .lean();
     }
 
-    // Unify distance calculation with Mappls road route distance for the nearest shops
-    if (hasCoords && isMapplsConfigured() && Array.isArray(shops) && shops.length > 0) {
-      await Promise.all(shops.slice(0, 8).map(async (s) => {
-        try {
-          if (s.location) {
-            const road = await getRoadDistanceKm(s.location, { lat: customerLat, lng: customerLng });
-            if (road && typeof road.distanceKm === 'number') {
-              s.distanceKm = road.distanceKm;
-            }
-          }
-        } catch (_) {}
-      }));
-      shops.sort((a, b) => (a.distanceKm ?? 0) - (b.distanceKm ?? 0));
-    }
-
     res.json({
       success: true,
       data: shops.map(s => sanitizeShop(s, s.distanceKm !== undefined ? s.distanceKm : null))
@@ -1050,9 +1035,9 @@ router.get('/:shopId', async (req, res) => {
 
     let distanceKm = null;
     if (lat !== undefined && lng !== undefined && isValidCoordinate(lat, lng)) {
-      if (isMapplsConfigured() && shop.location) {
+      if (shop.location) {
         try {
-          const road = await getRoadDistanceKm(shop.location, { lat: Number(lat), lng: Number(lng) });
+          const road = await getRoadDistanceAndDuration(shop.location, { lat: Number(lat), lng: Number(lng) });
           if (road && typeof road.distanceKm === 'number') {
             distanceKm = road.distanceKm;
           }

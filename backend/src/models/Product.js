@@ -103,7 +103,7 @@ const productSchema = new mongoose.Schema({
   },
   isReturnable: {
     type: Boolean,
-    default: true
+    default: false
   },
   rating: {
     type: Number,

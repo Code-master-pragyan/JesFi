@@ -2,7 +2,7 @@ const router = require('express').Router();
 const mongoose = require('mongoose');
 const Town = require('../models/Town');
 const { calculateDistanceKm, isValidCoordinate } = require('../utils/geo');
-const { isMapplsConfigured, getRoadDistanceKm } = require('../services/deliveryPricingService');
+const { getRoadDistanceAndDuration } = require('../services/googleRoutesService');
 
 /**
  * Format a sanitized Town payload for public consumption.
@@ -94,17 +94,17 @@ router.get('/nearest', async (req, res) => {
     let transitMinutes = Math.round(distanceKm * 3.0);
     let provider = 'geometric_direct';
 
-    // Query Mappls for authoritative road route distance and driving duration
-    if (isMapplsConfigured() && nearestTown.location) {
+    // Query Google Routes Essentials (with 24h grid cache & Haversine fallback) for road distance and driving duration
+    if (nearestTown.location) {
       try {
-        const roadRoute = await getRoadDistanceKm(nearestTown.location, { lat, lng });
+        const roadRoute = await getRoadDistanceAndDuration(nearestTown.location, { lat, lng });
         if (roadRoute && typeof roadRoute.distanceKm === 'number') {
           distanceKm = roadRoute.distanceKm;
           transitMinutes = roadRoute.durationMinutes;
-          provider = roadRoute.provider || 'mappls_road_route';
+          provider = roadRoute.source || 'google_routes';
         }
       } catch (routingErr) {
-        console.warn('[Towns] Mappls road routing fallback to geometric calculation:', routingErr.message);
+        console.warn('[Towns] Road routing fallback to geometric calculation:', routingErr.message);
       }
     }
 
@@ -117,7 +117,7 @@ router.get('/nearest', async (req, res) => {
     } else {
       // Hyperlocal two-wheeler / bike delivery model:
       // 1. Order packing & merchant prep: 10 mins
-      // 2. Authoritative road transit minutes from Mappls
+      // 2. Authoritative road transit minutes from Google Routes Essentials (or Haversine fallback)
       // 3. Minimum delivery window: 10 mins
       const totalMinutes = Math.max(10, 10 + transitMinutes);
       deliveryTimeEstimate = `${totalMinutes} mins`;

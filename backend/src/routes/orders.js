@@ -581,7 +581,7 @@ router.post('/', auth, allow('customer'), checkoutLimiter, async (req, res) => {
       }
     }
 
-    // Calculate authoritative road delivery fee via Mappls
+    // Calculate authoritative road delivery fee via Google Routes Essentials (with Haversine fallback)
     let feeResult;
     try {
       feeResult = await deliveryPricingService.calculateDeliveryFee(primaryShop.location, finalLocation);
@@ -2546,7 +2546,7 @@ router.patch('/:orderId/location', auth, allow('rider'), async (req, res) => {
 
 /**
  * GET /api/orders/:orderId/route
- * Returns Mappls shortest road route between the assigned rider's position (or shop)
+ * Returns shortest road route between the assigned rider's position (or shop)
  * and the customer delivery destination for in-app navigation and live tracking polylines.
  */
 router.get('/:orderId/route', auth, async (req, res) => {
@@ -2622,11 +2622,11 @@ router.get('/:orderId/route', auth, async (req, res) => {
       try {
         routeData = await getGoogleTrackingRoute(originCoords, destCoords);
       } catch (googleErr) {
-        console.warn(`[orders/:orderId/route] Google Routes API failed, falling back to Mappls: ${googleErr.message}`);
+        console.warn(`[orders/:orderId/route] Google Routes polyline failed, falling back to distance estimate: ${googleErr.message}`);
       }
     }
     if (!routeData) {
-      routeData = await deliveryPricingService.getShortestRoute(originCoords, destCoords);
+      routeData = await deliveryPricingService.getRoadDistanceKm(originCoords, destCoords);
     }
     res.json({
       success: true,
@@ -2637,7 +2637,7 @@ router.get('/:orderId/route', auth, async (req, res) => {
           geometry: routeData.geometry,
           steps: Array.isArray(routeData.steps) ? routeData.steps : [],
           provider: routeData.provider,
-          source: routeData.provider || 'mappls_shortest_route',
+          source: routeData.provider || 'google_routes',
           mode: 'driving'
         },
         origin: originCoords,

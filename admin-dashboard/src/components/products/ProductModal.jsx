@@ -23,6 +23,13 @@ import {
 
 const COMMON_CATEGORIES = JESFI_CATEGORIES;
 
+const sanitizeDecimalInput = (val) =>
+  String(val ?? '')
+    .replace(/[^0-9.]/g, '')
+    .replace(/(\..*)\./g, '$1');
+
+const sanitizeIntegerInput = (val) => String(val ?? '').replace(/[^0-9]/g, '');
+
 const COMMON_UNITS = [
   '1 unit',
   '1 kg',
@@ -59,7 +66,7 @@ export default function ProductModal({
   const [stock, setStock] = useState('10');
   const [isAvailable, setIsAvailable] = useState(true);
   const [openBoxDelivery, setOpenBoxDelivery] = useState(false);
-  const [isReturnable, setIsReturnable] = useState(true);
+  const [isReturnable, setIsReturnable] = useState(false);
   const [image, setImage] = useState('');
   const [images, setImages] = useState([]);
   const [variants, setVariants] = useState([]);
@@ -99,7 +106,7 @@ export default function ProductModal({
       setStock(product.stock !== undefined ? String(product.stock) : '10');
       setIsAvailable(product.isAvailable !== undefined ? Boolean(product.isAvailable) : true);
       setOpenBoxDelivery(Boolean(product.openBoxDelivery));
-      setIsReturnable(product.isReturnable !== false);
+      setIsReturnable(Boolean(product.isReturnable));
       const initImages = Array.isArray(product.images) && product.images.length > 0
         ? product.images.filter(Boolean)
         : (product.image ? [product.image] : []);
@@ -128,9 +135,11 @@ export default function ProductModal({
           : []
       );
     } else {
+      const initialShopId = defaultShopId || shops[0]?._id || '';
+      const initialShop = (shops || []).find((s) => (s._id || s.id) === initialShopId);
       setName('');
-      setCategory('Grocery');
-      setShopId(defaultShopId || shops[0]?._id || '');
+      setShopId(initialShopId);
+      setCategory(initialShop?.category || 'Grocery');
       setDescription('');
       setUnit('1 unit');
       setPrice('');
@@ -140,7 +149,7 @@ export default function ProductModal({
       setStock('10');
       setIsAvailable(true);
       setOpenBoxDelivery(false);
-      setIsReturnable(true);
+      setIsReturnable(false);
       setImage('');
       setImages([]);
       setVariants([]);
@@ -151,7 +160,7 @@ export default function ProductModal({
     setUploadProgress('');
     setIsDragging(false);
     setShowUrlInput(false);
-  }, [product, isOpen, shops]);
+  }, [product, isOpen, shops, defaultShopId]);
 
   // Process and upload one or multiple selected images directly to Cloudinary
   const processImageFiles = async (fileList) => {
@@ -335,15 +344,32 @@ export default function ProductModal({
     }
   };
 
+  const selectedShopObj = (shops || []).find((s) => (s._id || s.id) === shopId);
   const categoryOptions = Array.from(
     new Set([
       ...COMMON_CATEGORIES,
       ...(Array.isArray(categories) ? categories.filter(Boolean) : []),
-      ...(product?.category ? [product.category] : [])
+      ...(product?.category ? [product.category] : []),
+      ...(selectedShopObj?.category ? [selectedShopObj.category] : [])
     ])
   );
 
-  const handlePriceChange = (val) => {
+  const handleShopChange = (nextShopId) => {
+    setShopId(nextShopId);
+    if (!isEditing) {
+      const matchedShop = (shops || []).find((s) => (s._id || s.id) === nextShopId);
+      if (matchedShop?.category) {
+        const matchedCat =
+          categoryOptions.find(
+            (c) => c.toLowerCase() === String(matchedShop.category).trim().toLowerCase()
+          ) || matchedShop.category;
+        setCategory(matchedCat);
+      }
+    }
+  };
+
+  const handlePriceChange = (rawVal) => {
+    const val = sanitizeDecimalInput(rawVal);
     setPrice(val);
     const numPrice = Number(val);
     const numOriginal = Number(originalPrice);
@@ -354,7 +380,8 @@ export default function ProductModal({
     }
   };
 
-  const handleOriginalPriceChange = (val) => {
+  const handleOriginalPriceChange = (rawVal) => {
+    const val = sanitizeDecimalInput(rawVal);
     setOriginalPrice(val);
     const numOriginal = Number(val);
     const numPrice = Number(price);
@@ -371,7 +398,8 @@ export default function ProductModal({
     }
   };
 
-  const handleDiscountChange = (val) => {
+  const handleDiscountChange = (rawVal) => {
+    const val = sanitizeDecimalInput(rawVal);
     setDiscountPercent(val);
     if (val === '') return;
     const pct = Number(val);
@@ -416,7 +444,7 @@ export default function ProductModal({
                 </label>
                 <CustomSelect
                   value={shopId}
-                  onChange={setShopId}
+                  onChange={handleShopChange}
                   placeholder="Select shop"
                   options={shops.map((s) => ({
                     value: s._id,
@@ -517,9 +545,8 @@ export default function ProductModal({
               <div className="relative">
                 <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 text-xs font-bold select-none">₹</span>
                 <input
-                  type="number"
-                  step="0.01"
-                  min="0"
+                  type="text"
+                  inputMode="decimal"
                   value={originalPrice}
                   onChange={(e) => handleOriginalPriceChange(e.target.value)}
                   placeholder="Optional MRP"
@@ -568,10 +595,8 @@ export default function ProductModal({
               <p className="text-[10px] text-gray-400 mb-1.5">Auto-calculates discounted selling price</p>
               <div className="relative">
                 <input
-                  type="number"
-                  step="1"
-                  min="0"
-                  max="99"
+                  type="text"
+                  inputMode="decimal"
                   value={discountPercent}
                   onChange={(e) => handleDiscountChange(e.target.value)}
                   placeholder="0"
@@ -589,9 +614,8 @@ export default function ProductModal({
               <div className="relative">
                 <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 text-xs font-bold select-none">₹</span>
                 <input
-                  type="number"
-                  step="0.01"
-                  min="0"
+                  type="text"
+                  inputMode="decimal"
                   value={price}
                   onChange={(e) => handlePriceChange(e.target.value)}
                   placeholder="0.00"
@@ -612,11 +636,10 @@ export default function ProductModal({
               <div className="relative">
                 <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 text-xs font-bold select-none">₹</span>
                 <input
-                  type="number"
-                  step="0.01"
-                  min="0"
+                  type="text"
+                  inputMode="decimal"
                   value={costPrice}
-                  onChange={(e) => setCostPrice(e.target.value)}
+                  onChange={(e) => setCostPrice(sanitizeDecimalInput(e.target.value))}
                   placeholder="0.00"
                   className={`w-full text-xs pl-7 pr-3 py-2.5 border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500] font-bold ${
                     errors.costPrice ? 'border-[#E52222]' : 'border-gray-200'
@@ -741,13 +764,12 @@ export default function ProductModal({
                       <div>
                         <label className="block text-[10px] font-bold text-gray-600 mb-1">MRP (₹)</label>
                         <input
-                          type="number"
-                          step="0.01"
-                          min="0"
+                          type="text"
+                          inputMode="decimal"
                           placeholder="MRP ₹"
                           value={v.originalPrice}
                           onChange={(e) => {
-                            const val = e.target.value;
+                            const val = sanitizeDecimalInput(e.target.value);
                             const next = [...variants];
                             const cur = { ...next[idx], originalPrice: val };
                             const mrp = Number(val);
@@ -770,14 +792,12 @@ export default function ProductModal({
                       <div>
                         <label className="block text-[10px] font-bold text-gray-600 mb-1">Discount (%)</label>
                         <input
-                          type="number"
-                          step="1"
-                          min="0"
-                          max="99"
+                          type="text"
+                          inputMode="decimal"
                           placeholder="0%"
                           value={v.discountPercent || ''}
                           onChange={(e) => {
-                            const val = e.target.value;
+                            const val = sanitizeDecimalInput(e.target.value);
                             const next = [...variants];
                             const cur = { ...next[idx], discountPercent: val };
                             const pct = Number(val);
@@ -795,13 +815,12 @@ export default function ProductModal({
                       <div>
                         <label className="block text-[10px] font-bold text-gray-600 mb-1">Final Price (₹) *</label>
                         <input
-                          type="number"
-                          step="0.01"
-                          min="0"
+                          type="text"
+                          inputMode="decimal"
                           placeholder="Price ₹"
                           value={v.price}
                           onChange={(e) => {
-                            const val = e.target.value;
+                            const val = sanitizeDecimalInput(e.target.value);
                             const next = [...variants];
                             const cur = { ...next[idx], price: val };
                             const p = Number(val);
@@ -821,14 +840,13 @@ export default function ProductModal({
                       <div>
                         <label className="block text-[10px] font-bold text-gray-600 mb-1">Wholesale (₹)</label>
                         <input
-                          type="number"
-                          step="0.01"
-                          min="0"
+                          type="text"
+                          inputMode="decimal"
                           placeholder="Cost ₹"
                           value={v.wholesalePrice ?? ''}
                           onChange={(e) => {
                             const next = [...variants];
-                            next[idx] = { ...next[idx], wholesalePrice: e.target.value };
+                            next[idx] = { ...next[idx], wholesalePrice: sanitizeDecimalInput(e.target.value) };
                             setVariants(next);
                           }}
                           className="w-full text-xs px-2.5 py-2 border border-gray-200 rounded-lg font-semibold bg-gray-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
@@ -855,11 +873,10 @@ export default function ProductModal({
                 Stock Quantity (Units) <span className="text-[#E52222]">*</span>
               </label>
               <input
-                type="number"
-                step="1"
-                min="0"
+                type="text"
+                inputMode="numeric"
                 value={stock}
-                onChange={(e) => setStock(e.target.value)}
+                onChange={(e) => setStock(sanitizeIntegerInput(e.target.value))}
                 placeholder="0"
                 className={`w-full text-xs p-2.5 border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500] font-bold ${
                   errors.stock ? 'border-[#E52222]' : 'border-gray-200'

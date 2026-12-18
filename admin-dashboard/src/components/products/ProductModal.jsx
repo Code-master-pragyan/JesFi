@@ -18,7 +18,9 @@ import {
   Sparkles,
   ArrowRight,
   Plus,
-  X
+  X,
+  Palette,
+  Copy
 } from 'lucide-react';
 
 const COMMON_CATEGORIES = JESFI_CATEGORIES;
@@ -29,6 +31,28 @@ const sanitizeDecimalInput = (val) =>
     .replace(/(\..*)\./g, '$1');
 
 const sanitizeIntegerInput = (val) => String(val ?? '').replace(/[^0-9]/g, '');
+
+const mapVariantsForForm = (rawList, fallbackWholesale = '0') =>
+  Array.isArray(rawList)
+    ? rawList.map((v) => {
+        const vPrice = v.price !== undefined && v.price !== null ? Number(v.price) : NaN;
+        const vMrp = v.originalPrice !== undefined && v.originalPrice !== null ? Number(v.originalPrice) : NaN;
+        const vDisc = !isNaN(vMrp) && vMrp > 0 && !isNaN(vPrice) && vMrp > vPrice
+          ? String(Math.round(((vMrp - vPrice) / vMrp) * 100))
+          : '';
+        return {
+          label: v.label || '',
+          price: !isNaN(vPrice) ? String(vPrice) : '',
+          originalPrice: !isNaN(vMrp) ? String(vMrp) : '',
+          discountPercent: vDisc,
+          wholesalePrice:
+            v.wholesalePrice !== undefined && v.wholesalePrice !== null
+              ? String(v.wholesalePrice)
+              : fallbackWholesale,
+          stock: v.stock !== undefined && v.stock !== null ? String(v.stock) : ''
+        };
+      })
+    : [];
 
 const COMMON_UNITS = [
   '1 unit',
@@ -70,6 +94,9 @@ export default function ProductModal({
   const [image, setImage] = useState('');
   const [images, setImages] = useState([]);
   const [variants, setVariants] = useState([]);
+  const [defaultColorName, setDefaultColorName] = useState('');
+  const [colorVariants, setColorVariants] = useState([]);
+  const [uploadingColorIdx, setUploadingColorIdx] = useState(null);
 
   // Upload State
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -112,24 +139,33 @@ export default function ProductModal({
         : (product.image ? [product.image] : []);
       setImages(initImages);
       setImage(initImages[0] || '');
-      setVariants(
-        Array.isArray(product.variants)
-          ? product.variants.map((v) => {
-              const vPrice = v.price !== undefined && v.price !== null ? Number(v.price) : NaN;
-              const vMrp = v.originalPrice !== undefined && v.originalPrice !== null ? Number(v.originalPrice) : NaN;
-              const vDisc = !isNaN(vMrp) && vMrp > 0 && !isNaN(vPrice) && vMrp > vPrice
-                ? String(Math.round(((vMrp - vPrice) / vMrp) * 100))
+      const fallbackWholesale =
+        product.wholesalePrice !== undefined
+          ? String(product.wholesalePrice)
+          : (product.costPrice !== undefined ? String(product.costPrice) : '0');
+      setVariants(mapVariantsForForm(product.variants, fallbackWholesale));
+      setDefaultColorName(product.defaultColorName || '');
+      setColorVariants(
+        Array.isArray(product.colorVariants)
+          ? product.colorVariants.map((cv) => {
+              const cvPrice = cv.price !== undefined && cv.price !== null ? Number(cv.price) : NaN;
+              const cvMrp = cv.originalPrice !== undefined && cv.originalPrice !== null ? Number(cv.originalPrice) : NaN;
+              const cvDisc = !isNaN(cvMrp) && cvMrp > 0 && !isNaN(cvPrice) && cvMrp > cvPrice
+                ? String(Math.round(((cvMrp - cvPrice) / cvMrp) * 100))
                 : '';
+              const cvWholesale =
+                cv.wholesalePrice !== undefined && cv.wholesalePrice !== null
+                  ? String(cv.wholesalePrice)
+                  : fallbackWholesale;
               return {
-                label: v.label || '',
-                price: !isNaN(vPrice) ? String(vPrice) : '',
-                originalPrice: !isNaN(vMrp) ? String(vMrp) : '',
-                discountPercent: vDisc,
-                wholesalePrice:
-                  v.wholesalePrice !== undefined && v.wholesalePrice !== null
-                    ? String(v.wholesalePrice)
-                    : (product.wholesalePrice !== undefined ? String(product.wholesalePrice) : '0'),
-                stock: v.stock !== undefined && v.stock !== null ? String(v.stock) : ''
+                colorName: cv.colorName || '',
+                images: Array.isArray(cv.images) ? cv.images.filter(Boolean) : [],
+                price: !isNaN(cvPrice) ? String(cvPrice) : '',
+                originalPrice: !isNaN(cvMrp) ? String(cvMrp) : '',
+                discountPercent: cvDisc,
+                wholesalePrice: cvWholesale,
+                stock: cv.stock !== undefined && cv.stock !== null ? String(cv.stock) : '10',
+                variants: mapVariantsForForm(cv.variants, cvWholesale)
               };
             })
           : []
@@ -153,7 +189,10 @@ export default function ProductModal({
       setImage('');
       setImages([]);
       setVariants([]);
+      setDefaultColorName('');
+      setColorVariants([]);
     }
+    setUploadingColorIdx(null);
     setErrors({});
     setSubmitError('');
     setUploadError('');
@@ -245,6 +284,48 @@ export default function ProductModal({
     }
   };
 
+  // Upload images specifically for a Color Variant card
+  const processColorImageFiles = async (colorIdx, fileList) => {
+    const files = Array.from(fileList || []).filter(Boolean);
+    if (files.length === 0) return;
+
+    for (const file of files) {
+      if (!file.type.startsWith('image/')) {
+        setUploadError('Please select valid image files (PNG, JPG, JPEG, WEBP).');
+        return;
+      }
+      if (file.size > 5 * 1024 * 1024) {
+        setUploadError('Each image file size must be less than 5MB.');
+        return;
+      }
+    }
+
+    setUploadingColorIdx(colorIdx);
+    setUploadError('');
+    try {
+      const uploadedUrls = [];
+      for (const file of files) {
+        const res = await uploadProductImage(file, shopId);
+        if (res && res.secure_url) {
+          uploadedUrls.push(res.secure_url);
+        }
+      }
+      if (uploadedUrls.length > 0) {
+        setColorVariants((prev) =>
+          prev.map((cv, i) =>
+            i === colorIdx ? { ...cv, images: [...(cv.images || []), ...uploadedUrls] } : cv
+          )
+        );
+      } else {
+        throw new Error('Upload succeeded but no secure URL was returned.');
+      }
+    } catch (err) {
+      setUploadError(err.message || 'Color image upload failed. Please try again.');
+    } finally {
+      setUploadingColorIdx(null);
+    }
+  };
+
   // Form Validation
   const validateForm = () => {
     const newErrors = {};
@@ -281,6 +362,21 @@ export default function ProductModal({
       newErrors.stock = 'Stock must be a valid whole number (0 or greater).';
     }
 
+    if (colorVariants.length > 0) {
+      colorVariants.forEach((cv, idx) => {
+        if (!String(cv.colorName || '').trim()) {
+          newErrors[`color_${idx}_name`] = 'Color name is required.';
+        }
+        const cvP = Number(cv.price);
+        const cvW = Number(cv.wholesalePrice || 0);
+        if (cv.price === '' || isNaN(cvP) || cvP < 0) {
+          newErrors[`color_${idx}_price`] = 'Valid price is required for this color.';
+        } else if (!isNaN(cvW) && cvP < cvW) {
+          newErrors[`color_${idx}_price`] = 'Selling price cannot be less than wholesale price.';
+        }
+      });
+    }
+
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
@@ -293,17 +389,34 @@ export default function ProductModal({
     setSubmitError('');
 
     const finalImages = images.length > 0 ? images : (image.trim() ? [image.trim()] : []);
-    const cleanVariants = variants
-      .filter((v) => String(v.label || '').trim() && v.price !== '' && !isNaN(Number(v.price)) && Number(v.price) >= 0)
-      .map((v) => ({
-        label: String(v.label).trim(),
-        price: Number(v.price),
-        originalPrice: v.originalPrice !== '' && Number(v.originalPrice) > 0 ? Number(v.originalPrice) : undefined,
+    const mapVariantsForSubmit = (rawVars, fallbackCost) =>
+      (rawVars || [])
+        .filter((v) => String(v.label || '').trim() && v.price !== '' && !isNaN(Number(v.price)) && Number(v.price) >= 0)
+        .map((v) => ({
+          label: String(v.label).trim(),
+          price: Number(v.price),
+          originalPrice: v.originalPrice !== '' && Number(v.originalPrice) > 0 ? Number(v.originalPrice) : undefined,
+          wholesalePrice:
+            v.wholesalePrice !== '' && !isNaN(Number(v.wholesalePrice)) && Number(v.wholesalePrice) >= 0
+              ? Number(v.wholesalePrice)
+              : Number(fallbackCost || 0),
+          stock: v.stock !== '' && Number(v.stock) >= 0 ? Number(v.stock) : undefined
+        }));
+
+    const cleanVariants = mapVariantsForSubmit(variants, costPrice);
+    const cleanColorVariants = colorVariants
+      .filter((cv) => String(cv.colorName || '').trim() && cv.price !== '' && !isNaN(Number(cv.price)) && Number(cv.price) >= 0)
+      .map((cv) => ({
+        colorName: String(cv.colorName).trim(),
+        images: Array.isArray(cv.images) ? cv.images.map((u) => String(u || '').trim()).filter(Boolean) : [],
+        price: Number(cv.price),
+        originalPrice: cv.originalPrice !== '' && Number(cv.originalPrice) > 0 ? Number(cv.originalPrice) : undefined,
         wholesalePrice:
-          v.wholesalePrice !== '' && !isNaN(Number(v.wholesalePrice)) && Number(v.wholesalePrice) >= 0
-            ? Number(v.wholesalePrice)
+          cv.wholesalePrice !== '' && !isNaN(Number(cv.wholesalePrice)) && Number(cv.wholesalePrice) >= 0
+            ? Number(cv.wholesalePrice)
             : Number(costPrice || 0),
-        stock: v.stock !== '' && Number(v.stock) >= 0 ? Number(v.stock) : undefined
+        stock: cv.stock !== '' && Number(cv.stock) >= 0 ? Number(cv.stock) : undefined,
+        variants: mapVariantsForSubmit(cv.variants, cv.wholesalePrice || costPrice)
       }));
 
     const payload = {
@@ -321,7 +434,9 @@ export default function ProductModal({
       isReturnable: Boolean(isReturnable),
       image: finalImages[0] || '',
       images: finalImages,
-      variants: cleanVariants
+      variants: cleanVariants,
+      defaultColorName: defaultColorName.trim(),
+      colorVariants: cleanColorVariants
     };
 
     if (originalPrice !== '' && Number(originalPrice) > 0) {
@@ -852,6 +967,491 @@ export default function ProductModal({
                           className="w-full text-xs px-2.5 py-2 border border-gray-200 rounded-lg font-semibold bg-gray-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
                         />
                       </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Flipkart-style Color Variants & Per-Color Sizes / Storage */}
+          <div className="mt-4 p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-start gap-2">
+                <Palette size={15} className="text-[#171717] mt-0.5 shrink-0" />
+                <div>
+                  <h5 className="text-xs font-extrabold text-[#171717]">
+                    Color Variants (Optional · Flipkart Style)
+                  </h5>
+                  <p className="text-[10px] text-gray-500">
+                    The main form above is your default color. Add other colors with their own photos, prices &amp; sizes/storage (e.g. 8GB, 16GB).
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setColorVariants((prev) => [
+                    ...prev,
+                    {
+                      colorName: '',
+                      images: [],
+                      price: price || '',
+                      originalPrice: originalPrice || '',
+                      discountPercent: discountPercent || '',
+                      wholesalePrice: costPrice || '0',
+                      stock: stock || '10',
+                      variants: variants.map((v) => ({ ...v }))
+                    }
+                  ])
+                }
+                className="px-2.5 py-1.5 bg-[#171717] text-[#FFE500] rounded-lg text-[11px] font-bold flex items-center gap-1 hover:bg-black transition cursor-pointer"
+              >
+                <Plus size={13} />
+                <span>Add Another Color</span>
+              </button>
+            </div>
+
+            {colorVariants.length > 0 && (
+              <div className="bg-white p-3 rounded-xl border border-amber-200/80">
+                <label className="block text-[11px] font-bold text-gray-700 mb-1">
+                  Default / Main Product Color Name
+                </label>
+                <input
+                  type="text"
+                  value={defaultColorName}
+                  onChange={(e) => setDefaultColorName(e.target.value)}
+                  placeholder="e.g. Silver/Black, Midnight Blue (shown as 1st color thumbnail)"
+                  className="w-full text-xs px-3 py-2 border border-gray-200 rounded-lg font-semibold bg-gray-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
+                />
+              </div>
+            )}
+
+            {colorVariants.length > 0 && (
+              <div className="space-y-3 pt-1">
+                {colorVariants.map((cv, cIdx) => (
+                  <div key={cIdx} className="bg-white p-3.5 rounded-xl border border-gray-200 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-extrabold text-[#171717] uppercase tracking-wider">
+                        Color Variant #{cIdx + 2}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setColorVariants((prev) => prev.filter((_, i) => i !== cIdx))}
+                        className="px-2 py-1 text-red-600 bg-red-50 hover:bg-red-100 rounded-lg text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
+                      >
+                        <Trash2 size={12} />
+                        <span>Remove Color</span>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[10px] font-bold text-gray-600 mb-1">
+                          Color Name <span className="text-[#E52222]">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={cv.colorName}
+                          onChange={(e) => {
+                            const next = [...colorVariants];
+                            next[cIdx] = { ...next[cIdx], colorName: e.target.value };
+                            setColorVariants(next);
+                          }}
+                          placeholder="e.g. Neon Green, Crimson Red"
+                          className={`w-full text-xs px-2.5 py-2 border rounded-lg font-semibold bg-gray-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500] ${
+                            errors[`color_${cIdx}_name`] ? 'border-[#E52222]' : 'border-gray-200'
+                          }`}
+                        />
+                        {errors[`color_${cIdx}_name`] && (
+                          <p className="text-[10px] text-[#E52222] mt-1">{errors[`color_${cIdx}_name`]}</p>
+                        )}
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] font-bold text-gray-600 mb-1">
+                          Stock (This Color)
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={cv.stock ?? ''}
+                          onChange={(e) => {
+                            const next = [...colorVariants];
+                            next[cIdx] = { ...next[cIdx], stock: sanitizeIntegerInput(e.target.value) };
+                            setColorVariants(next);
+                          }}
+                          placeholder="10"
+                          className="w-full text-xs px-2.5 py-2 border border-gray-200 rounded-lg font-semibold bg-gray-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Color-Specific Photos */}
+                    <div className="p-2.5 rounded-lg bg-slate-50 border border-dashed border-gray-300 space-y-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="text-[10px] font-bold text-gray-700">
+                          Photos for {cv.colorName || `Color #${cIdx + 2}`} ({(cv.images || []).length})
+                        </span>
+                        <label className="px-2.5 py-1 bg-white border border-gray-300 hover:border-[#171717] rounded-lg text-[10px] font-bold text-[#171717] flex items-center gap-1 cursor-pointer">
+                          {uploadingColorIdx === cIdx ? (
+                            <Loader2 size={12} className="animate-spin" />
+                          ) : (
+                            <Upload size={12} />
+                          )}
+                          <span>{uploadingColorIdx === cIdx ? 'Uploading...' : 'Upload Color Photo(s)'}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            multiple
+                            className="hidden"
+                            onChange={(e) => {
+                              if (e.target.files && e.target.files.length > 0) {
+                                processColorImageFiles(cIdx, e.target.files);
+                              }
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+                      </div>
+
+                      {Array.isArray(cv.images) && cv.images.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                          {cv.images.map((imgUrl, imgIdx) => (
+                            <div key={imgIdx} className="relative w-14 h-14 rounded-lg overflow-hidden border border-gray-200 bg-white">
+                              <img src={imgUrl} alt={`Color ${cIdx + 2} #${imgIdx + 1}`} className="w-full h-full object-cover" />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = [...colorVariants];
+                                  next[cIdx] = {
+                                    ...next[cIdx],
+                                    images: next[cIdx].images.filter((_, i) => i !== imgIdx)
+                                  };
+                                  setColorVariants(next);
+                                }}
+                                className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/70 text-white flex items-center justify-center"
+                                title="Remove photo"
+                              >
+                                <X size={10} />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Color Pricing */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <div>
+                        <label className="block text-[10px] font-bold text-gray-600 mb-1">MRP (₹)</label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          placeholder="MRP ₹"
+                          value={cv.originalPrice}
+                          onChange={(e) => {
+                            const val = sanitizeDecimalInput(e.target.value);
+                            const next = [...colorVariants];
+                            const cur = { ...next[cIdx], originalPrice: val };
+                            const mrp = Number(val);
+                            const disc = Number(cur.discountPercent);
+                            const p = Number(cur.price);
+                            if (val !== '' && !isNaN(mrp) && mrp > 0 && cur.discountPercent !== '' && !isNaN(disc) && disc > 0 && disc < 100) {
+                              cur.price = String(Math.round(mrp * (1 - disc / 100) * 100) / 100);
+                            } else if (val !== '' && !isNaN(mrp) && mrp > 0 && cur.price !== '' && !isNaN(p) && mrp > p) {
+                              cur.discountPercent = String(Math.round(((mrp - p) / mrp) * 100));
+                            } else if (val === '' || isNaN(mrp) || mrp <= p) {
+                              cur.discountPercent = '';
+                            }
+                            next[cIdx] = cur;
+                            setColorVariants(next);
+                          }}
+                          className="w-full text-xs px-2.5 py-2 border border-gray-200 rounded-lg bg-gray-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] font-bold text-gray-600 mb-1">Discount (%)</label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          placeholder="0%"
+                          value={cv.discountPercent || ''}
+                          onChange={(e) => {
+                            const val = sanitizeDecimalInput(e.target.value);
+                            const next = [...colorVariants];
+                            const cur = { ...next[cIdx], discountPercent: val };
+                            const pct = Number(val);
+                            const mrp = Number(cur.originalPrice);
+                            if (val !== '' && !isNaN(pct) && pct >= 0 && pct < 100 && cur.originalPrice !== '' && !isNaN(mrp) && mrp > 0) {
+                              cur.price = String(Math.round(mrp * (1 - pct / 100) * 100) / 100);
+                            }
+                            next[cIdx] = cur;
+                            setColorVariants(next);
+                          }}
+                          className="w-full text-xs px-2.5 py-2 border border-gray-200 rounded-lg font-bold bg-gray-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] font-bold text-gray-600 mb-1">
+                          Final Price (₹) <span className="text-[#E52222]">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          placeholder="Price ₹"
+                          value={cv.price}
+                          onChange={(e) => {
+                            const val = sanitizeDecimalInput(e.target.value);
+                            const next = [...colorVariants];
+                            const cur = { ...next[cIdx], price: val };
+                            const p = Number(val);
+                            const mrp = Number(cur.originalPrice);
+                            if (val !== '' && !isNaN(p) && cur.originalPrice !== '' && !isNaN(mrp) && mrp > p && mrp > 0) {
+                              cur.discountPercent = String(Math.round(((mrp - p) / mrp) * 100));
+                            } else {
+                              cur.discountPercent = '';
+                            }
+                            next[cIdx] = cur;
+                            setColorVariants(next);
+                          }}
+                          className={`w-full text-xs px-2.5 py-2 border rounded-lg font-bold bg-gray-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500] ${
+                            errors[`color_${cIdx}_price`] ? 'border-[#E52222]' : 'border-gray-200'
+                          }`}
+                        />
+                        {errors[`color_${cIdx}_price`] && (
+                          <p className="text-[10px] text-[#E52222] mt-1">{errors[`color_${cIdx}_price`]}</p>
+                        )}
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] font-bold text-gray-600 mb-1">Wholesale (₹)</label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          placeholder="Cost ₹"
+                          value={cv.wholesalePrice ?? ''}
+                          onChange={(e) => {
+                            const next = [...colorVariants];
+                            next[cIdx] = { ...next[cIdx], wholesalePrice: sanitizeDecimalInput(e.target.value) };
+                            setColorVariants(next);
+                          }}
+                          className="w-full text-xs px-2.5 py-2 border border-gray-200 rounded-lg font-semibold bg-gray-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Sizes / Storage / Weights specific to this color */}
+                    <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="text-[10px] font-extrabold text-gray-700">
+                          Sizes / Storage / Weights for {cv.colorName || `Color #${cIdx + 2}`} ({(cv.variants || []).length})
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {variants.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = [...colorVariants];
+                                next[cIdx] = {
+                                  ...next[cIdx],
+                                  variants: variants.map((v) => ({ ...v }))
+                                };
+                                setColorVariants(next);
+                              }}
+                              className="px-2 py-1 bg-white border border-gray-300 rounded-md text-[10px] font-bold text-gray-700 flex items-center gap-1 hover:border-[#171717] cursor-pointer"
+                            >
+                              <Copy size={11} />
+                              <span>Copy Default Sizes</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = [...colorVariants];
+                              const curVars = Array.isArray(next[cIdx].variants) ? next[cIdx].variants : [];
+                              next[cIdx] = {
+                                ...next[cIdx],
+                                variants: [
+                                  ...curVars,
+                                  {
+                                    label: '',
+                                    price: cv.price || price || '',
+                                    originalPrice: cv.originalPrice || '',
+                                    discountPercent: cv.discountPercent || '',
+                                    wholesalePrice: cv.wholesalePrice || costPrice || '0',
+                                    stock: ''
+                                  }
+                                ]
+                              };
+                              setColorVariants(next);
+                            }}
+                            className="px-2 py-1 bg-[#171717] text-[#FFE500] rounded-md text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                          >
+                            <Plus size={11} />
+                            <span>Add Size / Storage</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1">
+                        {['8GB / 128GB', '16GB / 256GB', '250g', '500g', '1kg', 'S', 'M', 'L', 'XL'].map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => {
+                              const next = [...colorVariants];
+                              const curVars = Array.isArray(next[cIdx].variants) ? next[cIdx].variants : [];
+                              if (curVars.some((x) => x.label.toLowerCase() === preset.toLowerCase())) return;
+                              next[cIdx] = {
+                                ...next[cIdx],
+                                variants: [
+                                  ...curVars,
+                                  {
+                                    label: preset,
+                                    price: cv.price || price || '',
+                                    originalPrice: cv.originalPrice || '',
+                                    discountPercent: cv.discountPercent || '',
+                                    wholesalePrice: cv.wholesalePrice || costPrice || '0',
+                                    stock: ''
+                                  }
+                                ]
+                              };
+                              setColorVariants(next);
+                            }}
+                            className="px-1.5 py-0.5 text-[10px] font-bold bg-white border border-gray-200 hover:border-[#FFE500] rounded text-gray-700 cursor-pointer"
+                          >
+                            + {preset}
+                          </button>
+                        ))}
+                      </div>
+
+                      {Array.isArray(cv.variants) && cv.variants.length > 0 && (
+                        <div className="space-y-2 pt-1">
+                          {cv.variants.map((sv, sIdx) => (
+                            <div key={sIdx} className="bg-white p-2.5 rounded-lg border border-gray-200 space-y-2">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[10px] font-bold text-gray-500">Option #{sIdx + 1}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const next = [...colorVariants];
+                                    next[cIdx] = {
+                                      ...next[cIdx],
+                                      variants: next[cIdx].variants.filter((_, i) => i !== sIdx)
+                                    };
+                                    setColorVariants(next);
+                                  }}
+                                  className="text-[10px] font-bold text-red-600 hover:underline cursor-pointer"
+                                >
+                                  Remove
+                                </button>
+                              </div>
+                              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                                <input
+                                  type="text"
+                                  placeholder="e.g. 8GB / 128GB, M"
+                                  value={sv.label}
+                                  onChange={(e) => {
+                                    const next = [...colorVariants];
+                                    const curVars = [...next[cIdx].variants];
+                                    curVars[sIdx] = { ...curVars[sIdx], label: e.target.value };
+                                    next[cIdx] = { ...next[cIdx], variants: curVars };
+                                    setColorVariants(next);
+                                  }}
+                                  className="w-full text-xs px-2 py-1.5 border border-gray-200 rounded bg-gray-50 font-semibold"
+                                />
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  placeholder="MRP ₹"
+                                  value={sv.originalPrice}
+                                  onChange={(e) => {
+                                    const val = sanitizeDecimalInput(e.target.value);
+                                    const next = [...colorVariants];
+                                    const curVars = [...next[cIdx].variants];
+                                    const cur = { ...curVars[sIdx], originalPrice: val };
+                                    const mrp = Number(val);
+                                    const disc = Number(cur.discountPercent);
+                                    const p = Number(cur.price);
+                                    if (val !== '' && !isNaN(mrp) && mrp > 0 && cur.discountPercent !== '' && !isNaN(disc) && disc > 0 && disc < 100) {
+                                      cur.price = String(Math.round(mrp * (1 - disc / 100) * 100) / 100);
+                                    } else if (val !== '' && !isNaN(mrp) && mrp > 0 && cur.price !== '' && !isNaN(p) && mrp > p) {
+                                      cur.discountPercent = String(Math.round(((mrp - p) / mrp) * 100));
+                                    } else if (val === '' || isNaN(mrp) || mrp <= p) {
+                                      cur.discountPercent = '';
+                                    }
+                                    curVars[sIdx] = cur;
+                                    next[cIdx] = { ...next[cIdx], variants: curVars };
+                                    setColorVariants(next);
+                                  }}
+                                  className="w-full text-xs px-2 py-1.5 border border-gray-200 rounded bg-gray-50"
+                                />
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  placeholder="Disc %"
+                                  value={sv.discountPercent || ''}
+                                  onChange={(e) => {
+                                    const val = sanitizeDecimalInput(e.target.value);
+                                    const next = [...colorVariants];
+                                    const curVars = [...next[cIdx].variants];
+                                    const cur = { ...curVars[sIdx], discountPercent: val };
+                                    const pct = Number(val);
+                                    const mrp = Number(cur.originalPrice);
+                                    if (val !== '' && !isNaN(pct) && pct >= 0 && pct < 100 && cur.originalPrice !== '' && !isNaN(mrp) && mrp > 0) {
+                                      cur.price = String(Math.round(mrp * (1 - pct / 100) * 100) / 100);
+                                    }
+                                    curVars[sIdx] = cur;
+                                    next[cIdx] = { ...next[cIdx], variants: curVars };
+                                    setColorVariants(next);
+                                  }}
+                                  className="w-full text-xs px-2 py-1.5 border border-gray-200 rounded bg-gray-50 font-bold"
+                                />
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  placeholder="Price ₹ *"
+                                  value={sv.price}
+                                  onChange={(e) => {
+                                    const val = sanitizeDecimalInput(e.target.value);
+                                    const next = [...colorVariants];
+                                    const curVars = [...next[cIdx].variants];
+                                    const cur = { ...curVars[sIdx], price: val };
+                                    const p = Number(val);
+                                    const mrp = Number(cur.originalPrice);
+                                    if (val !== '' && !isNaN(p) && cur.originalPrice !== '' && !isNaN(mrp) && mrp > p && mrp > 0) {
+                                      cur.discountPercent = String(Math.round(((mrp - p) / mrp) * 100));
+                                    } else {
+                                      cur.discountPercent = '';
+                                    }
+                                    curVars[sIdx] = cur;
+                                    next[cIdx] = { ...next[cIdx], variants: curVars };
+                                    setColorVariants(next);
+                                  }}
+                                  className="w-full text-xs px-2 py-1.5 border border-gray-200 rounded bg-gray-50 font-bold"
+                                />
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  placeholder="Wholesale ₹"
+                                  value={sv.wholesalePrice ?? ''}
+                                  onChange={(e) => {
+                                    const next = [...colorVariants];
+                                    const curVars = [...next[cIdx].variants];
+                                    curVars[sIdx] = { ...curVars[sIdx], wholesalePrice: sanitizeDecimalInput(e.target.value) };
+                                    next[cIdx] = { ...next[cIdx], variants: curVars };
+                                    setColorVariants(next);
+                                  }}
+                                  className="w-full text-xs px-2 py-1.5 border border-gray-200 rounded bg-gray-50 font-semibold"
+                                />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
                 ))}

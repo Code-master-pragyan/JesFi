@@ -147,16 +147,16 @@ async function getGoogleTrackingRoute(origin, destination) {
 
       const payload = await response.json();
       const route = Array.isArray(payload?.routes) ? payload.routes[0] : null;
-      const encodedPolyline = route?.polyline?.encodedPolyline || null;
+      const encodedPolyline = route?.polyline?.encodedPolyline || '';
+      const distanceMeters = Number(route?.distanceMeters || 0);
 
-      if (!route || !encodedPolyline) {
+      if (!route || (!encodedPolyline && distanceMeters > 50)) {
         throw new Error('Google Routes API returned no route polyline');
       }
 
-      const distanceMeters = Number(route.distanceMeters || 0);
       const durationSeconds = parseDurationSeconds(route.duration);
-      const distanceKm = Math.round((distanceMeters / 1000) * 100) / 100;
-      const durationMinutes = durationSeconds > 0 ? Math.max(1, Math.round(durationSeconds / 60)) : 0;
+      const distanceKm = Math.max(0.1, Math.round((distanceMeters / 1000) * 100) / 100);
+      const durationMinutes = durationSeconds > 0 ? Math.max(1, Math.round(durationSeconds / 60)) : 1;
 
       const result = {
         encodedPolyline,

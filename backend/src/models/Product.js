@@ -92,6 +92,26 @@ const productSchema = new mongoose.Schema({
     wholesalePrice: { type: Number, default: 0, min: 0 },
     stock: { type: Number, min: 0 }
   }],
+  defaultColorName: {
+    type: String,
+    default: '',
+    trim: true
+  },
+  colorVariants: [{
+    colorName: { type: String, required: true, trim: true },
+    images: [{ type: String, trim: true }],
+    price: { type: Number, required: true, min: 0 },
+    originalPrice: { type: Number, min: 0 },
+    wholesalePrice: { type: Number, default: 0, min: 0 },
+    stock: { type: Number, min: 0 },
+    variants: [{
+      label: { type: String, required: true, trim: true },
+      price: { type: Number, required: true, min: 0 },
+      originalPrice: { type: Number, min: 0 },
+      wholesalePrice: { type: Number, default: 0, min: 0 },
+      stock: { type: Number, min: 0 }
+    }]
+  }],
   isAvailable: { 
     type: Boolean, 
     default: true, 

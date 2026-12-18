@@ -966,7 +966,7 @@ router.get('/', async (req, res) => {
               operatingHours: 1,
               location: 1,
               town: { _id: '$town._id', name: '$town.name', district: '$town.district' },
-              distanceKm: { $round: [{ $divide: ['$distanceMeters', 1000] }, 2] }
+              distanceKm: { $round: [{ $divide: ['$distanceMeters', 1000] }, 1] }
             }
           }
         ]);
@@ -980,7 +980,7 @@ router.get('/', async (req, res) => {
         shops = standardShops.map(s => {
           const sLng = s.location && s.location.coordinates ? s.location.coordinates[0] : 0;
           const sLat = s.location && s.location.coordinates ? s.location.coordinates[1] : 0;
-          const dist = calculateDistanceKm(customerLat, customerLng, sLat, sLng);
+          const dist = Math.round(calculateDistanceKm(customerLat, customerLng, sLat, sLng) * 10) / 10;
           return { ...s, distanceKm: dist };
         }).sort((a, b) => a.distanceKm - b.distanceKm);
       }

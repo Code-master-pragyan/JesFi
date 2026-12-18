@@ -8,6 +8,58 @@ const { auth, allow } = require('../middleware');
 const { isValidCoordinate, calculateDistanceKm } = require('../utils/geo');
 const { getRoadDistanceAndDuration } = require('../services/googleRoutesService');
 
+function sanitizeVariantList(rawVariants, fallbackWholesale = 0) {
+  if (!Array.isArray(rawVariants)) return [];
+  return rawVariants
+    .filter((v) => v && String(v.label || '').trim() && Number.isFinite(Number(v.price)) && Number(v.price) >= 0)
+    .map((v) => ({
+      label: String(v.label).trim(),
+      price: Number(v.price),
+      originalPrice:
+        v.originalPrice !== undefined && v.originalPrice !== null && v.originalPrice !== '' && Number(v.originalPrice) >= 0
+          ? Number(v.originalPrice)
+          : undefined,
+      wholesalePrice:
+        v.wholesalePrice !== undefined && v.wholesalePrice !== null && v.wholesalePrice !== '' && Number(v.wholesalePrice) >= 0
+          ? Number(v.wholesalePrice)
+          : fallbackWholesale,
+      stock:
+        v.stock !== undefined && v.stock !== null && v.stock !== '' && Number(v.stock) >= 0
+          ? Number(v.stock)
+          : undefined
+    }));
+}
+
+function sanitizeColorVariantList(rawColorVariants, fallbackWholesale = 0) {
+  if (!Array.isArray(rawColorVariants)) return [];
+  return rawColorVariants
+    .filter((cv) => cv && String(cv.colorName || '').trim() && Number.isFinite(Number(cv.price)) && Number(cv.price) >= 0)
+    .map((cv) => {
+      const cvWholesale =
+        cv.wholesalePrice !== undefined && cv.wholesalePrice !== null && cv.wholesalePrice !== '' && Number(cv.wholesalePrice) >= 0
+          ? Number(cv.wholesalePrice)
+          : fallbackWholesale;
+      const cvImages = Array.isArray(cv.images)
+        ? cv.images.map((u) => String(u || '').trim()).filter(Boolean)
+        : [];
+      return {
+        colorName: String(cv.colorName).trim(),
+        images: cvImages,
+        price: Number(cv.price),
+        originalPrice:
+          cv.originalPrice !== undefined && cv.originalPrice !== null && cv.originalPrice !== '' && Number(cv.originalPrice) >= 0
+            ? Number(cv.originalPrice)
+            : undefined,
+        wholesalePrice: cvWholesale,
+        stock:
+          cv.stock !== undefined && cv.stock !== null && cv.stock !== '' && Number(cv.stock) >= 0
+            ? Number(cv.stock)
+            : undefined,
+        variants: sanitizeVariantList(cv.variants, cvWholesale)
+      };
+    });
+}
+
 /**
  * Format a sanitized Product payload for public/customer discovery.
  * Strips sensitive internal costPrice and financial metadata.
@@ -73,6 +125,23 @@ function sanitizeProduct(product, distanceKm = null) {
         stock: v.stock !== undefined && v.stock !== null ? Number(v.stock) : null
       }))
     : [];
+  const resolvedColorVariants = Array.isArray(product.colorVariants)
+    ? product.colorVariants.map((cv) => ({
+        colorName: cv.colorName,
+        images: Array.isArray(cv.images) ? cv.images.filter(Boolean) : [],
+        price: Number(cv.price),
+        originalPrice: cv.originalPrice !== undefined && cv.originalPrice !== null ? Number(cv.originalPrice) : null,
+        stock: cv.stock !== undefined && cv.stock !== null ? Number(cv.stock) : null,
+        variants: Array.isArray(cv.variants)
+          ? cv.variants.map((v) => ({
+              label: v.label,
+              price: Number(v.price),
+              originalPrice: v.originalPrice !== undefined && v.originalPrice !== null ? Number(v.originalPrice) : null,
+              stock: v.stock !== undefined && v.stock !== null ? Number(v.stock) : null
+            }))
+          : []
+      }))
+    : [];
 
   const formatted = {
     id: product._id || product.id,
@@ -88,6 +157,8 @@ function sanitizeProduct(product, distanceKm = null) {
     image: product.image || resolvedImages[0] || '',
     images: resolvedImages,
     variants: resolvedVariants,
+    defaultColorName: product.defaultColorName || '',
+    colorVariants: resolvedColorVariants,
     isAvailable: product.isAvailable,
     openBoxDelivery: Boolean(product.openBoxDelivery),
     isReturnable: Boolean(product.isReturnable),
@@ -582,6 +653,8 @@ function formatMerchantProduct(product) {
     image: p.image || (Array.isArray(p.images) && p.images[0]) || '',
     images: Array.isArray(p.images) && p.images.length > 0 ? p.images : (p.image ? [p.image] : []),
     variants: Array.isArray(p.variants) ? p.variants : [],
+    defaultColorName: p.defaultColorName || '',
+    colorVariants: Array.isArray(p.colorVariants) ? p.colorVariants : [],
     isAvailable: p.isAvailable !== undefined ? p.isAvailable : true,
     openBoxDelivery: Boolean(p.openBoxDelivery),
     isReturnable: Boolean(p.isReturnable),
@@ -924,32 +997,16 @@ router.post('/', auth, allow('super_admin', 'shop_manager'), async (req, res) =>
       : (req.body.image ? [String(req.body.image).trim()] : []);
     const primaryImage = sanitizedImages[0] || (req.body.image ? String(req.body.image).trim() : '');
 
-    const sanitizedVariants = Array.isArray(req.body.variants)
-      ? req.body.variants
-          .filter((v) => v && String(v.label || '').trim() && Number.isFinite(Number(v.price)) && Number(v.price) >= 0)
-          .map((v) => ({
-            label: String(v.label).trim(),
-            price: Number(v.price),
-            originalPrice:
-              v.originalPrice !== undefined && v.originalPrice !== null && v.originalPrice !== '' && Number(v.originalPrice) >= 0
-                ? Number(v.originalPrice)
-                : undefined,
-            wholesalePrice:
-              v.wholesalePrice !== undefined && v.wholesalePrice !== null && v.wholesalePrice !== '' && Number(v.wholesalePrice) >= 0
-                ? Number(v.wholesalePrice)
-                : numWholesale,
-            stock:
-              v.stock !== undefined && v.stock !== null && v.stock !== '' && Number(v.stock) >= 0
-                ? Number(v.stock)
-                : undefined
-          }))
-      : [];
+    const sanitizedVariants = sanitizeVariantList(req.body.variants, numWholesale);
+    const sanitizedColorVariants = sanitizeColorVariantList(req.body.colorVariants, numWholesale);
 
     const productData = {
       ...req.body,
       image: primaryImage,
       images: sanitizedImages,
       variants: sanitizedVariants,
+      defaultColorName: req.body.defaultColorName ? String(req.body.defaultColorName).trim() : '',
+      colorVariants: sanitizedColorVariants,
       retailPrice: numRetail,
       wholesalePrice: numWholesale,
       price: numRetail,
@@ -1053,24 +1110,18 @@ router.patch('/:id', auth, allow('super_admin', 'shop_manager'), async (req, res
       const baseWholesale = req.body.wholesalePrice !== undefined
         ? req.body.wholesalePrice
         : (product.wholesalePrice !== undefined ? product.wholesalePrice : (product.costPrice || 0));
-      req.body.variants = req.body.variants
-        .filter((v) => v && String(v.label || '').trim() && Number.isFinite(Number(v.price)) && Number(v.price) >= 0)
-        .map((v) => ({
-          label: String(v.label).trim(),
-          price: Number(v.price),
-          originalPrice:
-            v.originalPrice !== undefined && v.originalPrice !== null && v.originalPrice !== '' && Number(v.originalPrice) >= 0
-              ? Number(v.originalPrice)
-              : undefined,
-          wholesalePrice:
-            v.wholesalePrice !== undefined && v.wholesalePrice !== null && v.wholesalePrice !== '' && Number(v.wholesalePrice) >= 0
-              ? Number(v.wholesalePrice)
-              : baseWholesale,
-          stock:
-            v.stock !== undefined && v.stock !== null && v.stock !== '' && Number(v.stock) >= 0
-              ? Number(v.stock)
-              : undefined
-        }));
+      req.body.variants = sanitizeVariantList(req.body.variants, baseWholesale);
+    }
+
+    if (req.body.defaultColorName !== undefined) {
+      req.body.defaultColorName = String(req.body.defaultColorName || '').trim();
+    }
+
+    if (Array.isArray(req.body.colorVariants)) {
+      const baseWholesale = req.body.wholesalePrice !== undefined
+        ? req.body.wholesalePrice
+        : (product.wholesalePrice !== undefined ? product.wholesalePrice : (product.costPrice || 0));
+      req.body.colorVariants = sanitizeColorVariantList(req.body.colorVariants, baseWholesale);
     }
 
     if (req.body.openBoxDelivery !== undefined) {

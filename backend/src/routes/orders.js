@@ -90,6 +90,7 @@ function sanitizeOrderForCustomer(order) {
       name: item.name,
       unit: item.unit || '',
       variantLabel: item.variantLabel || '',
+      colorName: item.colorName || '',
       price: item.retailPrice !== undefined ? item.retailPrice : item.price,
       quantity: item.quantity,
       image: item.image || ''
@@ -187,6 +188,9 @@ function sanitizeOrderForRider(order) {
       shop: item.shop,
       shopName: item.shopName || '',
       name: item.name,
+      unit: item.unit || '',
+      variantLabel: item.variantLabel || '',
+      colorName: item.colorName || '',
       quantity: item.quantity,
       price: item.price
     })),
@@ -353,9 +357,10 @@ router.post('/', auth, allow('customer'), checkoutLimiter, async (req, res) => {
       }
       const pidStr = String(item.productId);
       const variantLabel = item.variantLabel ? String(item.variantLabel).trim() : '';
+      const colorName = item.colorName ? String(item.colorName).trim() : '';
       productIdSet.add(pidStr);
       quantityMap[pidStr] = (quantityMap[pidStr] || 0) + qty;
-      requestedLines.push({ productId: pidStr, quantity: qty, variantLabel });
+      requestedLines.push({ productId: pidStr, quantity: qty, variantLabel, colorName });
     }
     const productIds = Array.from(productIdSet);
 
@@ -512,23 +517,52 @@ router.post('/', auth, allow('customer'), checkoutLimiter, async (req, res) => {
     for (const reqLine of requestedLines) {
       const p = productById.get(reqLine.productId);
       const requestedQty = reqLine.quantity;
-      const matchedVariant = reqLine.variantLabel && Array.isArray(p.variants)
-        ? p.variants.find((v) => String(v.label).trim().toLowerCase() === reqLine.variantLabel.toLowerCase())
+      const defaultColorLower = String(p.defaultColorName || '').trim().toLowerCase();
+      const reqColorLower = String(reqLine.colorName || '').trim().toLowerCase();
+      const matchedColor =
+        reqColorLower &&
+        reqColorLower !== defaultColorLower &&
+        Array.isArray(p.colorVariants)
+          ? p.colorVariants.find((cv) => String(cv.colorName || '').trim().toLowerCase() === reqColorLower)
+          : null;
+
+      const variantPool = matchedColor
+        ? (Array.isArray(matchedColor.variants) ? matchedColor.variants : [])
+        : (Array.isArray(p.variants) ? p.variants : []);
+
+      const matchedVariant = reqLine.variantLabel
+        ? variantPool.find((v) => String(v.label).trim().toLowerCase() === reqLine.variantLabel.toLowerCase())
         : null;
 
       const retailUnitPrice = matchedVariant
         ? Number(matchedVariant.price)
-        : (p.retailPrice !== undefined ? p.retailPrice : p.price);
+        : matchedColor
+          ? Number(matchedColor.price)
+          : (p.retailPrice !== undefined ? p.retailPrice : p.price);
+
       const rawWholesaleUnitPrice = matchedVariant && matchedVariant.wholesalePrice !== undefined
         ? Number(matchedVariant.wholesalePrice)
-        : Number(p.wholesalePrice !== undefined ? p.wholesalePrice : (p.costPrice || 0));
+        : matchedColor && matchedColor.wholesalePrice !== undefined
+          ? Number(matchedColor.wholesalePrice)
+          : Number(p.wholesalePrice !== undefined ? p.wholesalePrice : (p.costPrice || 0));
+
       const wholesaleUnitPrice = Math.max(
         0,
-        matchedVariant && matchedVariant.wholesalePrice === undefined
+        (matchedVariant && matchedVariant.wholesalePrice === undefined) || (matchedColor && matchedColor.wholesalePrice === undefined)
           ? Math.min(rawWholesaleUnitPrice, retailUnitPrice)
           : rawWholesaleUnitPrice
       );
-      const lineName = matchedVariant ? `${p.name} (${matchedVariant.label})` : p.name;
+
+      const resolvedColorName = matchedColor
+        ? matchedColor.colorName
+        : (reqLine.colorName || (p.defaultColorName || ''));
+      const resolvedVariantLabel = matchedVariant ? matchedVariant.label : (reqLine.variantLabel || '');
+      const suffixParts = [resolvedColorName, resolvedVariantLabel].filter(Boolean);
+      const lineName = suffixParts.length > 0 ? `${p.name} (${suffixParts.join(', ')})` : p.name;
+      const lineImage =
+        (matchedColor && Array.isArray(matchedColor.images) && matchedColor.images[0])
+          ? matchedColor.images[0]
+          : (p.image || (Array.isArray(p.images) && p.images[0]) || '');
 
       const wholesaleTotal = Math.round(wholesaleUnitPrice * requestedQty * 100) / 100;
       const retailTotal = Math.round(retailUnitPrice * requestedQty * 100) / 100;
@@ -540,7 +574,8 @@ router.post('/', auth, allow('customer'), checkoutLimiter, async (req, res) => {
         shopName: p.shop.name || '',
         name: lineName,
         unit: matchedVariant ? matchedVariant.label : (p.unit || ''),
-        variantLabel: matchedVariant ? matchedVariant.label : (reqLine.variantLabel || ''),
+        variantLabel: resolvedVariantLabel,
+        colorName: resolvedColorName,
         wholesalePrice: wholesaleUnitPrice,
         retailPrice: retailUnitPrice,
         wholesaleTotal,
@@ -549,7 +584,7 @@ router.post('/', auth, allow('customer'), checkoutLimiter, async (req, res) => {
         price: retailUnitPrice,
         costPrice: wholesaleUnitPrice,
         quantity: requestedQty,
-        image: p.image || (Array.isArray(p.images) && p.images[0]) || ''
+        image: lineImage
       });
     }
 

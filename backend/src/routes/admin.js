@@ -168,7 +168,8 @@ router.post('/towns', async (req, res) => {
       geocoding: geocodedInfo
     });
   } catch (err) {
-    res.status(500).json({ success: false, message: 'Failed to create town.', error: err.message });
+    const status = err.name === 'ValidationError' ? 400 : 500;
+    res.status(status).json({ success: false, message: err.message || 'Failed to create town.', error: err.message });
   }
 });
 
@@ -322,7 +323,8 @@ router.patch('/towns/:townId', async (req, res) => {
       data: town
     });
   } catch (err) {
-    res.status(500).json({ success: false, message: 'Failed to update town.', error: err.message });
+    const status = err.name === 'ValidationError' ? 400 : 500;
+    res.status(status).json({ success: false, message: err.message || 'Failed to update town.', error: err.message });
   }
 });
 

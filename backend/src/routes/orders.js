@@ -628,7 +628,7 @@ router.post('/', auth, allow('customer'), checkoutLimiter, async (req, res) => {
           success: false,
           code: 'OUT_OF_DELIVERY_RANGE',
           isAvailable: false,
-          message: feeErr.message || 'Delivery address is outside our 20 km bike delivery zone.'
+          message: feeErr.message || 'Delivery address is outside our delivery zone.'
         });
       }
       return res.status(feeErr.status || 503).json({
@@ -1117,6 +1117,7 @@ router.get('/delivery-fee', async (req, res) => {
       data: {
         isAvailable: true,
         distanceKm: feeResult.distanceKm,
+        maxRadiusKm: maxDeliveryRadiusKm,
         durationMinutes: feeResult.durationMinutes,
         ratePerKm: feeResult.ratePerKm,
         deliveryFee: Math.round(feeResult.deliveryFee),

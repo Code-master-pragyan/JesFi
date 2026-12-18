@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import socketService from '../../api/socket';
+import { useAuth } from '../../context/AuthContext';
 import {
   ShoppingBag,
   Search,
@@ -44,6 +45,7 @@ const ORDER_STATUSES = [
 ];
 
 export default function AdminOrders() {
+  const { token, isAuthenticated } = useAuth();
   const [orders, setOrders] = useState([]);
   const [towns, setTowns] = useState([]);
   const [shops, setShops] = useState([]);
@@ -81,8 +83,8 @@ export default function AdminOrders() {
     }
   };
 
-  const fetchOrders = async () => {
-    setLoading(true);
+  const fetchOrders = async (isSilent = false) => {
+    if (!isSilent) setLoading(true);
     setError('');
     try {
       const res = await getAdminOrders({
@@ -110,15 +112,41 @@ export default function AdminOrders() {
     loadReferenceData();
   }, []);
 
-  useEffect(() => {
-    fetchOrders();
+  const fetchOrdersRef = useRef(null);
+  fetchOrdersRef.current = fetchOrders;
 
-    // Authenticated socket event subscription
-    const unsub = socketService.on('orders:changed', fetchOrders);
+  useEffect(() => {
+    fetchOrders(false);
+  }, [page, selectedTown, selectedShop, selectedStatus, selectedDepositStatus, searchQuery]);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    socketService.connect(token, isAuthenticated);
+
+    const refreshSilent = () => {
+      if (fetchOrdersRef.current) fetchOrdersRef.current(true);
+    };
+
+    const unsub = socketService.on('orders:changed', refreshSilent);
+    const unsubStatus = socketService.subscribeStatus((st) => {
+      if (st === 'connected') refreshSilent();
+    });
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        socketService.connect(token, isAuthenticated);
+        refreshSilent();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    const pollId = setInterval(refreshSilent, 20000);
+
     return () => {
       unsub();
+      unsubStatus();
+      document.removeEventListener('visibilitychange', onVisibility);
+      clearInterval(pollId);
     };
-  }, [page, selectedTown, selectedShop, selectedStatus, selectedDepositStatus, searchQuery]);
+  }, [token, isAuthenticated]);
 
   // Open Details Modal
   const handleOpenDetails = async (order) => {

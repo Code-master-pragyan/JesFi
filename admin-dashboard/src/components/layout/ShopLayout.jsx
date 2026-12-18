@@ -3,13 +3,16 @@ import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { isProductionPortalHost } from '../../utils/portalDomain';
 import socketService from '../../api/socket';
+import { getShopOrders } from '../../api/orders';
 import {
   bindGlobalAudioUnlock,
   isSoundEnabled,
   setSoundEnabled,
+  subscribeSoundEnabled,
   playManagerOrderBell,
   shouldAlertOrder,
   subscribeAudioUnlock,
+  triggerOsNotificationFallback,
   unlockManagerAudio
 } from '../../utils/managerNotificationSound';
 import {
@@ -48,24 +51,27 @@ const NAV_ITEMS = [
 ];
 
 export default function ShopLayout() {
-  const { user, shop, town, token, logout } = useAuth();
+  const { user, shop, town, token, isAuthenticated, logout } = useAuth();
   const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [soundOn, setSoundOn] = useState(() => isSoundEnabled());
   const [audioReady, setAudioReady] = useState(false);
+  const [socketConnected, setSocketConnected] = useState(false);
   const [pushStatus, setPushStatus] = useState({ supported: false, permission: 'default', subscribed: false });
   const [enablingAlerts, setEnablingAlerts] = useState(false);
   const [liveAlert, setLiveAlert] = useState(null);
+  const knownPendingIdsRef = React.useRef(null);
 
   useEffect(() => {
     bindGlobalAudioUnlock();
     const unsubAudio = subscribeAudioUnlock((unlocked) => setAudioReady(unlocked));
+    const unsubPref = subscribeSoundEnabled((enabled) => setSoundOn(enabled));
 
     let active = true;
     getWebPushStatus().then(async (status) => {
       if (!active) return;
       setPushStatus(status);
-      if (status.supported && status.permission === 'granted' && token) {
+      if (status.supported && status.permission === 'granted' && isAuthenticated) {
         const res = await enableManagerWebPush({ requestPermission: false }).catch(() => null);
         if (active && res?.ok) {
           setPushStatus({ supported: true, permission: 'granted', subscribed: true });
@@ -76,14 +82,13 @@ export default function ShopLayout() {
     return () => {
       active = false;
       unsubAudio();
+      unsubPref();
     };
-  }, [token]);
+  }, [isAuthenticated]);
 
-  const handleIncomingOrderAlert = useCallback((payload) => {
-    const orderId = payload?.orderId || '';
+  const handleIncomingOrderAlert = useCallback(async (payload) => {
+    const orderId = payload?.orderId || payload?._id || payload?.id || '';
     if (!shouldAlertOrder(orderId)) return;
-
-    playManagerOrderBell();
 
     const itemCount = Array.isArray(payload?.items)
       ? payload.items.reduce((acc, it) => acc + Math.max(1, Number(it.quantity) || 1), 0)
@@ -92,6 +97,16 @@ export default function ShopLayout() {
     const shopNames = Array.from(
       new Set((payload?.items || []).map((it) => it.shopName).filter(Boolean))
     ).join(', ');
+
+    const played = await playManagerOrderBell();
+    // If browser suspended autoplay after a page refresh OR tab is hidden, fire OS notification sound fallback
+    if (!played || (typeof document !== 'undefined' && document.hidden)) {
+      triggerOsNotificationFallback({
+        orderId,
+        title: `🔔 New Order #${String(orderId).slice(-6).toUpperCase()} • ₹${priceLabel}`,
+        body: `${payload?.customerName || 'Customer'}${shopNames ? ` (${shopNames})` : ''} · ${itemCount} items`
+      });
+    }
 
     setLiveAlert({
       orderId,
@@ -109,9 +124,12 @@ export default function ShopLayout() {
   }, [liveAlert]);
 
   useEffect(() => {
-    if (!token) return;
-    socketService.connect(token);
+    if (!isAuthenticated) return;
+    socketService.connect(token, isAuthenticated);
 
+    const unsubStatus = socketService.subscribeStatus((st) => {
+      setSocketConnected(st === 'connected');
+    });
     const unsubCreated = socketService.on('order:created', handleIncomingOrderAlert);
     const unsubShopOrder = socketService.on('shop:new_order', handleIncomingOrderAlert);
 
@@ -120,20 +138,74 @@ export default function ShopLayout() {
         if (shouldAlertOrder(event.data.orderId)) {
           playManagerOrderBell();
         }
+        window.dispatchEvent(new CustomEvent('jesfi:orders_refresh'));
       }
     };
     if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
       navigator.serviceWorker.addEventListener('message', onSwMessage);
     }
 
+    // 12-second pending-order backup sync so mobile browsers or dropped sockets never miss live orders
+    let cancelled = false;
+    const checkPendingOrders = async (seedOnly = false) => {
+      try {
+        const res = await getShopOrders({ status: 'pending', limit: 20 });
+        if (cancelled || !res?.data) return;
+        const list = Array.isArray(res.data) ? res.data : [];
+        const currentIds = new Set(list.map((o) => String(o._id || o.id)));
+
+        if (knownPendingIdsRef.current === null || seedOnly) {
+          knownPendingIdsRef.current = currentIds;
+          return;
+        }
+
+        let foundNew = false;
+        for (const o of list) {
+          const id = String(o._id || o.id);
+          if (!knownPendingIdsRef.current.has(id)) {
+            foundNew = true;
+            knownPendingIdsRef.current.add(id);
+            handleIncomingOrderAlert({
+              orderId: id,
+              customerName: o.customerName,
+              totalAmount: o.totalAmount,
+              subtotal: o.subtotal,
+              items: o.items
+            });
+          }
+        }
+        knownPendingIdsRef.current = currentIds;
+        if (foundNew) {
+          window.dispatchEvent(new CustomEvent('jesfi:orders_refresh'));
+        }
+      } catch {
+        // Silent background poll
+      }
+    };
+
+    checkPendingOrders(true);
+    const pollId = setInterval(() => checkPendingOrders(false), 12000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        socketService.connect(token, isAuthenticated);
+        checkPendingOrders(false);
+        window.dispatchEvent(new CustomEvent('jesfi:orders_refresh'));
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
     return () => {
+      cancelled = true;
+      clearInterval(pollId);
+      document.removeEventListener('visibilitychange', onVisibility);
+      unsubStatus();
       unsubCreated();
       unsubShopOrder();
       if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
         navigator.serviceWorker.removeEventListener('message', onSwMessage);
       }
     };
-  }, [token, handleIncomingOrderAlert]);
+  }, [token, isAuthenticated, handleIncomingOrderAlert]);
 
   const handleEnableAlerts = async () => {
     setEnablingAlerts(true);
@@ -405,6 +477,21 @@ export default function ShopLayout() {
             </div>
           </div>
         </header>
+
+        {/* Post-Refresh Browser Audio Unlock Prompt (browsers pause Web Audio until 1st tap after reload) */}
+        {soundOn && !audioReady && (
+          <button
+            type="button"
+            onClick={() => unlockManagerAudio().then(() => playManagerOrderBell(true))}
+            className="w-full bg-amber-50 border-b border-amber-200 px-4 py-2 text-xs font-extrabold text-amber-900 flex items-center justify-center gap-2 hover:bg-amber-100 transition"
+          >
+            <Volume2 size={14} className="text-amber-700 shrink-0" />
+            <span>Tap here once after refresh to activate live in-browser order bell sound</span>
+            <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-200 text-amber-950 font-black">
+              {socketConnected ? 'LIVE' : 'SYNCING'}
+            </span>
+          </button>
+        )}
 
         {/* Live Floating New Order Banner */}
         {liveAlert && (

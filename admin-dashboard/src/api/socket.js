@@ -1,11 +1,12 @@
 /**
- * Centralized Socket.IO Client Service for Admin Dashboard
- * Manages authenticated WebSocket connection for shop managers and super admins.
- * Auto-joins role rooms on server (shop:shopId, user:userId).
+ * Centralized Socket.IO Client Service for Admin & Manager Dashboard
+ * Supports both Bearer token auth (localhost) and HttpOnly cookie auth (*.jesfi.in),
+ * preserves event listeners across reconnects, and avoids destroying connecting sockets.
  */
 
 import { io } from 'socket.io-client';
 import { getToken } from './client';
+import { isProductionPortalHost } from '../utils/portalDomain';
 
 const resolveSocketUrl = () => {
   if (import.meta.env.VITE_SOCKET_URL) {
@@ -14,7 +15,7 @@ const resolveSocketUrl = () => {
   if (import.meta.env.VITE_API_URL) {
     return import.meta.env.VITE_API_URL.replace(/\/api\/?$/, '');
   }
-  // In browser environments, dynamically target the serving host so phones & laptops on LAN connect seamlessly
+  // Dynamically target serving host on LAN/production fallback
   if (typeof window !== 'undefined' && window.location && window.location.hostname) {
     const proto = window.location.protocol;
     const host = window.location.hostname;
@@ -28,9 +29,10 @@ const SOCKET_URL = resolveSocketUrl();
 class DashboardSocketService {
   constructor() {
     this.socket = null;
-    this.currentToken = null;
+    this.currentAuthKey = null;
     this.status = 'disconnected';
     this.statusListeners = new Set();
+    this.eventListeners = new Map();
   }
 
   getStatus() {
@@ -62,46 +64,66 @@ class DashboardSocketService {
     };
   }
 
-  connect(token) {
+  bindAllRegisteredListeners(targetSocket) {
+    for (const [event, handlers] of this.eventListeners.entries()) {
+      for (const handler of handlers) {
+        targetSocket.off(event, handler);
+        targetSocket.on(event, handler);
+      }
+    }
+  }
+
+  connect(token, allowCookieAuth = false) {
     const activeToken = token || getToken();
-    if (!activeToken) {
+    const canUseCookieAuth = Boolean(allowCookieAuth) || isProductionPortalHost();
+
+    if (!activeToken && !canUseCookieAuth) {
       this.disconnect();
       return null;
     }
 
-    if (this.socket && this.currentToken === activeToken && this.socket.connected) {
-      return this.socket;
+    const desiredAuthKey = activeToken || '__cookie__';
+
+    // Reuse existing connected OR currently-connecting socket so child pages never kill parent listeners
+    if (this.socket && this.currentAuthKey === desiredAuthKey) {
+      if (this.socket.connected || this.socket.active) {
+        return this.socket;
+      }
     }
 
     if (this.socket) {
+      this.socket.removeAllListeners();
       this.socket.disconnect();
       this.socket = null;
     }
 
-    this.currentToken = activeToken;
+    this.currentAuthKey = desiredAuthKey;
     this.setStatus('connecting');
 
     this.socket = io(SOCKET_URL, {
-      auth: { token: activeToken },
+      auth: activeToken ? { token: activeToken } : {},
+      withCredentials: true,
       transports: ['websocket', 'polling'],
       reconnection: true,
-      reconnectionAttempts: 10,
+      reconnectionAttempts: Infinity,
       reconnectionDelay: 1000,
       reconnectionDelayMax: 5000,
-      timeout: 10000
+      timeout: 15000
     });
 
     this.socket.on('connect', () => {
       this.setStatus('connected');
     });
 
-    this.socket.on('disconnect', (reason) => {
+    this.socket.on('disconnect', () => {
       this.setStatus('disconnected');
     });
 
-    this.socket.on('connect_error', (error) => {
+    this.socket.on('connect_error', () => {
       this.setStatus('error');
     });
+
+    this.bindAllRegisteredListeners(this.socket);
 
     return this.socket;
   }
@@ -112,26 +134,41 @@ class DashboardSocketService {
       this.socket.disconnect();
       this.socket = null;
     }
-    this.currentToken = null;
+    this.currentAuthKey = null;
     this.setStatus('disconnected');
   }
 
   /**
-   * Listen to an event safely with cleanup function returned
+   * Listen to an event safely with persistence across reconnects and cleanup returned.
    */
   on(event, handler) {
+    if (!event || typeof handler !== 'function') return () => {};
+
+    if (!this.eventListeners.has(event)) {
+      this.eventListeners.set(event, new Set());
+    }
+    this.eventListeners.get(event).add(handler);
+
     if (!this.socket) {
-      this.connect();
+      this.connect(null, isProductionPortalHost());
     }
     if (this.socket) {
+      this.socket.off(event, handler);
       this.socket.on(event, handler);
-      return () => {
-        if (this.socket) {
-          this.socket.off(event, handler);
-        }
-      };
     }
-    return () => {};
+
+    return () => {
+      const set = this.eventListeners.get(event);
+      if (set) {
+        set.delete(handler);
+        if (set.size === 0) {
+          this.eventListeners.delete(event);
+        }
+      }
+      if (this.socket) {
+        this.socket.off(event, handler);
+      }
+    };
   }
 }
 

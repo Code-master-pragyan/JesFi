@@ -106,6 +106,10 @@ function emitOrderCreated(order) {
 
     // Broadcast to the town manager room
     io.to(townRoom).emit('order:created', payload);
+    io.to(townRoom).emit('shop:new_order', payload);
+
+    // Broadcast to Super Admin live order board
+    io.to('admin:global').emit('orders:changed', payload);
   });
 
   // Heavy push notification to each fulfilling shop's Shopkeeper with Accept/Decline action buttons
@@ -257,6 +261,7 @@ function emitOrderConfirmed(order) {
     io.to(orderRoom).emit('order:confirmed', payload);
     io.to(userRoom).emit('order:confirmed', payload);
     io.to(townRoom).emit('order:confirmed', payload);
+    io.to('admin:global').emit('orders:changed', payload);
   });
 }
 
@@ -288,6 +293,7 @@ function emitOrderPreparing(order) {
 
     io.to(orderRoom).emit('order:preparing', payload);
     io.to(townRoom).emit('order:preparing', payload);
+    io.to('admin:global').emit('orders:changed', payload);
   });
 }
 
@@ -339,6 +345,7 @@ function emitOrderReady(order) {
       const riderRoom = `user:${riderId.toString()}`;
       io.to(riderRoom).emit('order:ready_for_pickup', payload);
     }
+    io.to('admin:global').emit('orders:changed', payload);
   });
 }
 
@@ -405,6 +412,7 @@ function emitOrderRiderAssigned(order, rider) {
     io.to(riderRoom).emit('order:rider_assigned', payload);
     io.to(riderRoom).emit('orders:assigned', payload);
     io.to(townRoom).emit('order:rider_assigned', payload);
+    io.to('admin:global').emit('orders:changed', payload);
   });
 }
 
@@ -446,6 +454,7 @@ function emitOrderPickedUp(order) {
     if (customerId) {
       io.to(`user:${customerId.toString()}`).emit('order:out_for_delivery', payload);
     }
+    io.to('admin:global').emit('orders:changed', payload);
   });
 }
 
@@ -487,6 +496,7 @@ function emitOrderDelivered(order) {
     if (customerId) {
       io.to(`user:${customerId.toString()}`).emit('order:delivered', payload);
     }
+    io.to('admin:global').emit('orders:changed', payload);
   });
 }
 
@@ -543,6 +553,7 @@ function emitOrderCancelled(order) {
     if (riderId) {
       io.to(`user:${riderId.toString()}`).emit('order:cancelled', payload);
     }
+    io.to('admin:global').emit('orders:changed', payload);
   });
 }
 

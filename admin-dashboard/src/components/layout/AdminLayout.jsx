@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import socketService from '../../api/socket';
 import { isProductionPortalHost } from '../../utils/portalDomain';
 import {
   Shield,
@@ -36,9 +37,14 @@ const ADMIN_NAV = [
 ];
 
 export default function AdminLayout() {
-  const { user, logout } = useAuth();
+  const { user, token, isAuthenticated, logout } = useAuth();
   const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    socketService.connect(token, isAuthenticated);
+  }, [token, isAuthenticated]);
 
   const handleLogout = async () => {
     await logout();

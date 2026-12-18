@@ -1,4 +1,10 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import {
+  isSoundEnabled,
+  setSoundEnabled,
+  subscribeSoundEnabled,
+  unlockManagerAudio
+} from '../../utils/managerNotificationSound';
 import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import {
@@ -79,7 +85,7 @@ function formatRelativeTime(dateString) {
 }
 
 export default function ShopOrders() {
-  const { user, shop, town, token } = useAuth();
+  const { user, shop, town, token, isAuthenticated } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const paramShopId = searchParams.get('shopId') || '';
 
@@ -135,11 +141,16 @@ export default function ShopOrders() {
   const [loadingAction, setLoadingAction] = useState(null);
 
   // Audio alerts & Real-time State
-  const [audioEnabled, setAudioEnabled] = useState(true);
+  const [audioEnabled, setAudioEnabled] = useState(() => isSoundEnabled());
   const [socketConnected, setSocketConnected] = useState(false);
   const [toastMessage, setToastMessage] = useState(null);
 
   const toastTimerRef = useRef(null);
+  const fetchOrdersRef = useRef(null);
+
+  useEffect(() => {
+    return subscribeSoundEnabled((enabled) => setAudioEnabled(enabled));
+  }, []);
 
   const showToast = (message, type = 'success') => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -174,62 +185,75 @@ export default function ShopOrders() {
     }
   }, [selectedTab, searchTerm, selectedShopId]);
 
+  // Keep latest fetchOrders in ref so socket & polling listeners never tear down on filter switches
+  useEffect(() => {
+    fetchOrdersRef.current = fetchOrders;
+  }, [fetchOrders]);
+
   // Initial fetch and on filter change
   useEffect(() => {
     fetchOrders();
   }, [fetchOrders]);
 
-  // Socket.IO real-time connection and event listeners
+  // Socket.IO real-time connection, event listeners, and 15s polling safety net
   useEffect(() => {
-    if (!token) return;
+    if (!isAuthenticated) return;
 
-    socketService.connect(token);
+    socketService.connect(token, isAuthenticated);
     setSocketConnected(socketService.isConnected());
+
+    const refreshSilent = () => {
+      if (fetchOrdersRef.current) {
+        fetchOrdersRef.current(true);
+      }
+    };
 
     const unsubStatus = socketService.subscribeStatus((status) => {
       setSocketConnected(status === 'connected');
+      if (status === 'connected') {
+        refreshSilent();
+      }
     });
 
     // Listen to new orders incoming to this shop or town (sound & banner handled globally in ShopLayout)
     const unsubNewOrder = socketService.on('shop:new_order', (payload) => {
-      showToast(`New Order #${payload.orderId.slice(-6).toUpperCase()} received from ${payload.customerName}!`, 'info');
-      fetchOrders(true);
+      showToast(`New Order #${String(payload?.orderId || '').slice(-6).toUpperCase()} received from ${payload?.customerName || 'Customer'}!`, 'info');
+      refreshSilent();
     });
 
     const unsubOrderCreated = socketService.on('order:created', (payload) => {
-      showToast(`New Order #${payload.orderId.slice(-6).toUpperCase()} received from ${payload.customerName}!`, 'info');
-      fetchOrders(true);
+      showToast(`New Order #${String(payload?.orderId || '').slice(-6).toUpperCase()} received from ${payload?.customerName || 'Customer'}!`, 'info');
+      refreshSilent();
     });
 
-    const unsubConfirmed = socketService.on('order:confirmed', () => {
-      fetchOrders(true);
-    });
-
-    const unsubPreparing = socketService.on('order:preparing', () => {
-      fetchOrders(true);
-    });
-
-    const unsubReady = socketService.on('order:ready_for_pickup', () => {
-      fetchOrders(true);
-    });
+    const unsubConfirmed = socketService.on('order:confirmed', refreshSilent);
+    const unsubPreparing = socketService.on('order:preparing', refreshSilent);
+    const unsubReady = socketService.on('order:ready_for_pickup', refreshSilent);
 
     const unsubRiderAssigned = socketService.on('order:rider_assigned', (payload) => {
-      showToast(`Rider assigned to order #${payload.orderId.slice(-6).toUpperCase()}!`, 'info');
-      fetchOrders(true);
+      showToast(`Rider assigned to order #${String(payload?.orderId || '').slice(-6).toUpperCase()}!`, 'info');
+      refreshSilent();
     });
 
-    const unsubOutForDelivery = socketService.on('order:out_for_delivery', () => {
-      fetchOrders(true);
-    });
-
-    const unsubDelivered = socketService.on('order:delivered', () => {
-      fetchOrders(true);
-    });
+    const unsubOutForDelivery = socketService.on('order:out_for_delivery', refreshSilent);
+    const unsubDelivered = socketService.on('order:delivered', refreshSilent);
 
     const unsubCancelled = socketService.on('order:cancelled', (payload) => {
-      showToast(`Order #${payload.orderId.slice(-6).toUpperCase()} was cancelled.`, 'warning');
-      fetchOrders(true);
+      showToast(`Order #${String(payload?.orderId || '').slice(-6).toUpperCase()} was cancelled.`, 'warning');
+      refreshSilent();
     });
+
+    const onExternalRefresh = () => refreshSilent();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        socketService.connect(token, isAuthenticated);
+        refreshSilent();
+      }
+    };
+
+    window.addEventListener('jesfi:orders_refresh', onExternalRefresh);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    const pollInterval = setInterval(refreshSilent, 15000);
 
     return () => {
       unsubStatus();
@@ -242,8 +266,11 @@ export default function ShopOrders() {
       unsubOutForDelivery();
       unsubDelivered();
       unsubCancelled();
+      window.removeEventListener('jesfi:orders_refresh', onExternalRefresh);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      clearInterval(pollInterval);
     };
-  }, [token, fetchOrders]);
+  }, [token, isAuthenticated]);
 
   // Handle Order Inspection
   const handleOpenOrder = async (order) => {
@@ -356,7 +383,12 @@ export default function ShopOrders() {
         action={
           <div className="flex items-center gap-2">
             <button
-              onClick={() => setAudioEnabled(!audioEnabled)}
+              onClick={() => {
+                const next = !audioEnabled;
+                setSoundEnabled(next);
+                setAudioEnabled(next);
+                if (next) unlockManagerAudio();
+              }}
               title={audioEnabled ? 'Mute new order chime' : 'Enable new order chime'}
               className="p-2.5 rounded-xl border border-gray-200 bg-white hover:bg-gray-50 text-gray-700 transition"
             >

@@ -3,8 +3,22 @@ const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
 const User = require('./models/User');
 const Order = require('./models/Order');
+const Shop = require('./models/Shop');
 
 const { createCorsOriginValidator } = require('./utils/corsConfig');
+
+function getCookieValue(cookieHeader, name) {
+  if (!cookieHeader || typeof cookieHeader !== 'string') return null;
+  const prefix = `${name}=`;
+  const parts = cookieHeader.split(';');
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(prefix)) {
+      return decodeURIComponent(trimmed.slice(prefix.length));
+    }
+  }
+  return null;
+}
 
 let ioInstance = null;
 
@@ -32,11 +46,14 @@ function init(httpServer, origin = '*') {
   // ===========================================================================
   ioInstance.use(async (socket, next) => {
     try {
-      // Extract token from handshake auth or authorization header
+      // Extract token from handshake auth, Authorization header, or HttpOnly jesfi_token cookie (*.jesfi.in portals)
       let token = socket.handshake.auth?.token;
       if (!token && socket.handshake.headers?.authorization) {
         const header = socket.handshake.headers.authorization;
         token = header.startsWith('Bearer ') ? header.slice(7).trim() : header;
+      }
+      if (!token && socket.handshake.headers?.cookie) {
+        token = getCookieValue(socket.handshake.headers.cookie, 'jesfi_token');
       }
 
       if (!token) {
@@ -81,12 +98,17 @@ function init(httpServer, origin = '*') {
   // ===========================================================================
   // 2. SOCKET CONNECTION & EVENT HANDLERS
   // ===========================================================================
-  ioInstance.on('connection', (socket) => {
+  ioInstance.on('connection', async (socket) => {
     const user = socket.user;
     const userId = user._id.toString();
 
     // Automatically join the user's private personal room
     socket.join(`user:${userId}`);
+
+    // Super Admin global room for live district order updates
+    if (user.role === 'super_admin') {
+      socket.join('admin:global');
+    }
 
     // If Shop Manager or Shopkeeper with assigned shop, automatically join shop room
     if ((user.role === 'shop_manager' || user.role === 'shopkeeper') && user.shop) {
@@ -94,10 +116,18 @@ function init(httpServer, origin = '*') {
       socket.join(`shop:${shopId}`);
     }
 
-    // If Location / Town Manager with assigned town, join town room for town-wide notifications
+    // If Location / Town Manager with assigned town, join town room AND all shops in that town
     if (user.role === 'shop_manager' && user.town) {
       const townId = (user.town._id || user.town).toString();
       socket.join(`town:${townId}`);
+      try {
+        const townShops = await Shop.find({ town: townId }).select('_id').lean();
+        townShops.forEach((s) => {
+          if (s?._id) socket.join(`shop:${s._id.toString()}`);
+        });
+      } catch (shopLookupErr) {
+        console.warn('[Socket] Failed to join town shop rooms for manager:', shopLookupErr.message);
+      }
     }
 
     // -------------------------------------------------------------------------
@@ -233,9 +263,11 @@ function init(httpServer, origin = '*') {
           return;
         }
 
-        if (user.role !== 'super_admin' && user.role !== 'customer') {
+        const mgrTownId = (user.town?._id || user.town)?.toString();
+        const isOwnTownManager = user.role === 'shop_manager' && mgrTownId === townId.toString();
+        if (user.role !== 'super_admin' && user.role !== 'customer' && !isOwnTownManager) {
           if (typeof ack === 'function') {
-            ack({ success: false, message: 'Unauthorized: Town rooms are restricted to Super Admins and Customers.' });
+            ack({ success: false, message: 'Unauthorized: Town rooms are restricted to Super Admins, Town Managers, and Customers.' });
           }
           return;
         }

@@ -592,6 +592,8 @@ router.post('/', auth, allow('customer'), checkoutLimiter, async (req, res) => {
     const totalWholesaleValue = Math.round(orderLines.reduce((acc, it) => acc + it.wholesaleTotal, 0) * 100) / 100;
     const totalProductMargin = Math.round((subtotal - totalWholesaleValue) * 100) / 100;
 
+    const maxDeliveryRadiusKm = Number(commonTown?.serviceRadiusKm) > 0 ? Number(commonTown.serviceRadiusKm) : 20;
+
     // Fast geofence check across all fulfilling shops in the town
     for (const s of uniqueShops) {
       let sCoords;
@@ -603,14 +605,14 @@ router.post('/', auth, allow('customer'), checkoutLimiter, async (req, res) => {
 
       if (sCoords && isValidCoordinate(sCoords.lat, sCoords.lng)) {
         const straightDistKm = calculateDistanceKm(finalLocation.lat, finalLocation.lng, sCoords.lat, sCoords.lng);
-        if (straightDistKm > 20) {
+        if (straightDistKm > maxDeliveryRadiusKm) {
           return res.status(400).json({
             success: false,
             code: 'OUT_OF_DELIVERY_RANGE',
             isAvailable: false,
             distanceKm: Math.round(straightDistKm * 10) / 10,
-            maxRadiusKm: 20,
-            message: `Delivery address is outside our 20 km bike delivery zone for shop '${s.name}' (${straightDistKm.toFixed(1)} km away).`
+            maxRadiusKm: maxDeliveryRadiusKm,
+            message: `Delivery address is outside our ${maxDeliveryRadiusKm} km delivery zone for shop '${s.name}' (${straightDistKm.toFixed(1)} km away).`
           });
         }
       }
@@ -638,13 +640,13 @@ router.post('/', auth, allow('customer'), checkoutLimiter, async (req, res) => {
     const deliveryFee = Math.round(feeResult.deliveryFee);
     const deliveryDistanceKm = feeResult.distanceKm;
 
-    if (deliveryDistanceKm > 20) {
+    if (deliveryDistanceKm > maxDeliveryRadiusKm) {
       return res.status(400).json({
         success: false,
         code: 'OUT_OF_DELIVERY_RANGE',
         isAvailable: false,
         distanceKm: deliveryDistanceKm,
-        maxRadiusKm: 20,
+        maxRadiusKm: maxDeliveryRadiusKm,
         message: 'JesFi is not available in your location now.'
       });
     }
@@ -1070,10 +1072,12 @@ router.get('/delivery-fee', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Valid customer coordinates (lat, lng) are required.' });
     }
 
-    const shop = await Shop.findById(shopId).select('location name');
+    const shop = await Shop.findById(shopId).populate('town', 'serviceRadiusKm name').select('location name town');
     if (!shop) {
       return res.status(404).json({ success: false, message: 'Shop not found.' });
     }
+
+    const maxDeliveryRadiusKm = Number(shop.town?.serviceRadiusKm) > 0 ? Number(shop.town.serviceRadiusKm) : 20;
 
     // Fast geofence check for delivery fee preview
     let shopCoords;
@@ -1082,28 +1086,28 @@ router.get('/delivery-fee', async (req, res) => {
     }
     if (shopCoords && isValidCoordinate(shopCoords.lat, shopCoords.lng)) {
       const straightDistKm = calculateDistanceKm(customerLat, customerLng, shopCoords.lat, shopCoords.lng);
-      if (straightDistKm > 20) {
+      if (straightDistKm > maxDeliveryRadiusKm) {
         return res.status(400).json({
           success: false,
           code: 'OUT_OF_DELIVERY_RANGE',
           isAvailable: false,
           distanceKm: Math.round(straightDistKm * 10) / 10,
-          maxRadiusKm: 20,
-          message: `JesFi delivery is not available in your location (${straightDistKm.toFixed(1)} km away). Operational bike delivery range is 20 km in Darrang District.`
+          maxRadiusKm: maxDeliveryRadiusKm,
+          message: `JesFi delivery is not available in your location (${straightDistKm.toFixed(1)} km away). Operational delivery range is ${maxDeliveryRadiusKm} km.`
         });
       }
     }
 
     const feeResult = await deliveryPricingService.calculateDeliveryFee(shop.location, { lat: customerLat, lng: customerLng });
 
-    // Strict 20km Hard Geofence Cap: Deliveries beyond 20km are not available
-    if (feeResult.distanceKm > 20) {
+    // Dynamic Town Geofence Cap: uses town.serviceRadiusKm (defaults to 20km if unset)
+    if (feeResult.distanceKm > maxDeliveryRadiusKm) {
       return res.status(400).json({
         success: false,
         code: 'OUT_OF_DELIVERY_RANGE',
         isAvailable: false,
         distanceKm: feeResult.distanceKm,
-        maxRadiusKm: 20,
+        maxRadiusKm: maxDeliveryRadiusKm,
         message: 'JesFi is not available in your location now.'
       });
     }
@@ -1414,7 +1418,7 @@ router.patch('/:orderId/cancel', auth, allow('customer', 'shop_manager', 'super_
       await session.endSession();
     }
 
-    orderEvents.emitOrderCancelled(cancelledOrder);
+    orderEvents.emitOrderCancelled(cancelledOrder, role);
 
     // Also notify manager shop room
     safeEmit(io => {

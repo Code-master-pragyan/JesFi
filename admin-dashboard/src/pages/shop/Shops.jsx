@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import socketService from '../../api/socket';
 import {
   getLocationTown,
   getLocationShops,
@@ -44,7 +45,7 @@ import ShopLocationPickerMap from '../../components/shops/ShopLocationPickerMap'
 const CATEGORIES = JESFI_CATEGORIES;
 
 export default function ShopShops() {
-  const { user, town, shop } = useAuth();
+  const { user, town, shop, token, isAuthenticated } = useAuth();
   const navigate = useNavigate();
 
   const [townData, setTownData] = useState(null);
@@ -117,6 +118,30 @@ export default function ShopShops() {
   useEffect(() => {
     fetchShops();
   }, [fetchShops]);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    socketService.connect(token, isAuthenticated);
+
+    const unsubShopStatus = socketService.on('shop:status_changed', (payload) => {
+      if (!payload || typeof payload.isAcceptingOrders !== 'boolean') return;
+      setShops((prev) =>
+        prev.map((s) => {
+          const id = String(s._id || s.id || '');
+          if (payload.shopId && id !== String(payload.shopId)) return s;
+          return {
+            ...s,
+            isAcceptingOrders: payload.isAcceptingOrders,
+            ...(payload.isActive !== undefined ? { isActive: payload.isActive } : {})
+          };
+        })
+      );
+    });
+
+    return () => {
+      unsubShopStatus();
+    };
+  }, [token, isAuthenticated]);
 
   // Auto-dismiss toast
   useEffect(() => {

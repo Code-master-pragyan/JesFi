@@ -37,8 +37,7 @@ const townSchema = new mongoose.Schema({
     type: Number, 
     required: true, 
     default: 20, 
-    min: [1, 'Service radius must be at least 1 km'],
-    max: [20, 'Maximum service radius is 20 km']
+    min: [1, 'Service radius must be at least 1 km']
   },
   manager: { 
     type: mongoose.Schema.Types.ObjectId, 

@@ -223,6 +223,62 @@ router.get('/me', auth, allow('shopkeeper', 'shop_manager', 'super_admin'), asyn
 });
 
 /**
+ * PATCH /api/shopkeeper/shop/status
+ * Allows the shopkeeper (or manager/admin) to open or close the store for orders,
+ * broadcasting the live status change to Shopkeeper App, Manager Dashboard, and Customer App.
+ */
+router.patch('/shop/status', auth, allow('shopkeeper', 'shop_manager', 'super_admin'), async (req, res) => {
+  try {
+    const shopId = req.user.shop?._id || req.user.shop;
+    if (!shopId || !mongoose.Types.ObjectId.isValid(shopId)) {
+      return res.status(400).json({ success: false, message: 'No shop is linked to this account.' });
+    }
+
+    const { isAcceptingOrders } = req.body || {};
+    if (typeof isAcceptingOrders !== 'boolean') {
+      return res.status(400).json({ success: false, message: 'isAcceptingOrders boolean is required.' });
+    }
+
+    const shop = await Shop.findById(shopId);
+    if (!shop) {
+      return res.status(404).json({ success: false, message: 'Linked shop not found.' });
+    }
+
+    shop.isAcceptingOrders = isAcceptingOrders;
+    await shop.save();
+
+    try {
+      const io = require('../socket').getIO();
+      if (io) {
+        const townIdStr = (shop.town?._id || shop.town)?.toString();
+        const shopIdStr = shop._id.toString();
+        const payload = {
+          shopId: shopIdStr,
+          townId: townIdStr || null,
+          isAcceptingOrders: shop.isAcceptingOrders !== false,
+          isActive: shop.isActive !== false
+        };
+        if (townIdStr) io.to(`town:${townIdStr}`).emit('shop:status_changed', payload);
+        io.to(`shop:${shopIdStr}`).emit('shop:status_changed', payload);
+        io.to('admin:global').emit('shop:status_changed', payload);
+      }
+    } catch {}
+
+    res.json({
+      success: true,
+      message: `Store is now ${isAcceptingOrders ? 'Open and accepting orders' : 'Closed for orders'}.`,
+      data: {
+        shopId: shop._id.toString(),
+        isAcceptingOrders: shop.isAcceptingOrders !== false,
+        isActive: shop.isActive !== false
+      }
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to update store status.' });
+  }
+});
+
+/**
  * GET /api/shopkeeper/orders
  * Lists orders for the shopkeeper's shop with Today / Previous Days / Specific Date filtering.
  */

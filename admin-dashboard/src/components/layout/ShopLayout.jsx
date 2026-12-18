@@ -109,11 +109,71 @@ export default function ShopLayout() {
     }
 
     setLiveAlert({
+      variant: 'new_order',
       orderId,
       customerName: payload?.customerName || 'Customer',
       priceLabel,
       itemCount,
       shopNames
+    });
+  }, []);
+
+  const handleOrderCancelledAlert = useCallback(async (payload) => {
+    const orderId = payload?.orderId || payload?._id || payload?.id || '';
+    if (!shouldAlertOrder(`cancel_${orderId}`)) return;
+
+    const priceLabel = Math.round(Number(payload?.totalAmount || payload?.subtotal || 0));
+    const reason = payload?.cancellationReason ? String(payload.cancellationReason) : 'Cancelled by customer';
+
+    const played = await playManagerOrderBell();
+    if (!played || (typeof document !== 'undefined' && document.hidden)) {
+      triggerOsNotificationFallback({
+        orderId,
+        title: `❌ Order #${String(orderId).slice(-6).toUpperCase()} Cancelled`,
+        body: `${payload?.customerName || 'Customer'} cancelled order (₹${priceLabel}) · ${reason}`
+      });
+    }
+
+    setLiveAlert({
+      variant: 'cancelled',
+      orderId,
+      customerName: payload?.customerName || 'Customer',
+      priceLabel,
+      reason
+    });
+    window.dispatchEvent(new CustomEvent('jesfi:orders_refresh'));
+  }, []);
+
+  const handleSlipChangedAlert = useCallback(async (payload) => {
+    window.dispatchEvent(new CustomEvent('jesfi:slips_refresh'));
+    const evt = payload?.event;
+    if (evt !== 'submitted' && evt !== 'cancelled') return;
+
+    const slipId = payload?.slipId || '';
+    if (!shouldAlertOrder(`slip_${slipId}_${evt}`)) return;
+
+    const isCancel = evt === 'cancelled';
+    const played = await playManagerOrderBell();
+    if (!played || (typeof document !== 'undefined' && document.hidden)) {
+      triggerOsNotificationFallback({
+        orderId: slipId,
+        title: isCancel
+          ? `❌ Shopping Slip #${String(slipId).slice(-6).toUpperCase()} Cancelled`
+          : `📝 New Shopping Slip #${String(slipId).slice(-6).toUpperCase()}`,
+        body: isCancel
+          ? `${payload?.customerName || 'Customer'} cancelled their shopping slip`
+          : `${payload?.customerName || 'Customer'}${payload?.shopName ? ` (${payload.shopName})` : ''} · ${payload?.address || 'New slip uploaded'}`
+      });
+    }
+
+    setLiveAlert({
+      variant: isCancel ? 'cancelled' : 'new_slip',
+      orderId: slipId,
+      customerName: payload?.customerName || 'Customer',
+      priceLabel: 0,
+      shopNames: payload?.shopName || '',
+      reason: payload?.reason || 'Shopping slip cancelled',
+      targetPath: '/shop/slips'
     });
   }, []);
 
@@ -132,6 +192,8 @@ export default function ShopLayout() {
     });
     const unsubCreated = socketService.on('order:created', handleIncomingOrderAlert);
     const unsubShopOrder = socketService.on('shop:new_order', handleIncomingOrderAlert);
+    const unsubCancelled = socketService.on('order:cancelled', handleOrderCancelledAlert);
+    const unsubSlipsChanged = socketService.on('slips:changed', handleSlipChangedAlert);
 
     const onSwMessage = (event) => {
       if (event?.data?.type === 'JESFI_PUSH_ORDER') {
@@ -201,11 +263,13 @@ export default function ShopLayout() {
       unsubStatus();
       unsubCreated();
       unsubShopOrder();
+      unsubCancelled();
+      unsubSlipsChanged();
       if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
         navigator.serviceWorker.removeEventListener('message', onSwMessage);
       }
     };
-  }, [token, isAuthenticated, handleIncomingOrderAlert]);
+  }, [token, isAuthenticated, handleIncomingOrderAlert, handleOrderCancelledAlert, handleSlipChangedAlert]);
 
   const handleEnableAlerts = async () => {
     setEnablingAlerts(true);
@@ -493,37 +557,67 @@ export default function ShopLayout() {
           </button>
         )}
 
-        {/* Live Floating New Order Banner */}
+        {/* Live Floating New / Cancelled Order Banner */}
         {liveAlert && (
-          <div className="fixed top-14 md:top-16 right-3 left-3 md:left-auto md:right-6 z-50 md:w-96 bg-[#171717] text-white rounded-2xl p-4 shadow-2xl border border-zinc-700 flex items-start gap-3">
-            <div className="w-10 h-10 rounded-xl bg-[#FFE500] text-[#171717] flex items-center justify-center shrink-0">
+          <div
+            className={`fixed top-14 md:top-16 right-3 left-3 md:left-auto md:right-6 z-50 md:w-96 rounded-2xl p-4 shadow-2xl border flex items-start gap-3 ${
+              liveAlert.variant === 'cancelled'
+                ? 'bg-red-950 text-white border-red-700'
+                : 'bg-[#171717] text-white border-zinc-700'
+            }`}
+          >
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                liveAlert.variant === 'cancelled'
+                  ? 'bg-red-500 text-white'
+                  : 'bg-[#FFE500] text-[#171717]'
+              }`}
+            >
               <BellRing size={20} />
             </div>
             <div className="flex-1 min-w-0">
-              <div className="text-xs font-black text-[#FFE500] uppercase tracking-wider">
-                New Order #{String(liveAlert.orderId).slice(-6).toUpperCase()}
+              <div
+                className={`text-xs font-black uppercase tracking-wider ${
+                  liveAlert.variant === 'cancelled' ? 'text-red-300' : 'text-[#FFE500]'
+                }`}
+              >
+                {liveAlert.variant === 'cancelled'
+                  ? (liveAlert.targetPath === '/shop/slips'
+                      ? `Slip Cancelled #${String(liveAlert.orderId).slice(-6).toUpperCase()}`
+                      : `Order Cancelled #${String(liveAlert.orderId).slice(-6).toUpperCase()}`)
+                  : liveAlert.variant === 'new_slip'
+                    ? `New Shopping Slip #${String(liveAlert.orderId).slice(-6).toUpperCase()}`
+                    : `New Order #${String(liveAlert.orderId).slice(-6).toUpperCase()}`}
               </div>
               <div className="text-sm font-bold text-white truncate mt-0.5">
-                {liveAlert.customerName} &bull; ₹{liveAlert.priceLabel}
+                {liveAlert.customerName}
+                {liveAlert.variant !== 'new_slip' ? ` • ₹${liveAlert.priceLabel}` : ''}
               </div>
               <div className="text-[11px] text-zinc-300 truncate">
-                {liveAlert.shopNames || `${liveAlert.itemCount} items`}
+                {liveAlert.variant === 'cancelled'
+                  ? liveAlert.reason
+                  : (liveAlert.shopNames || `${liveAlert.itemCount || 0} items`)}
               </div>
               <div className="mt-2.5 flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => {
+                    const dest = liveAlert.targetPath || '/shop/orders';
                     setLiveAlert(null);
-                    navigate('/shop/orders');
+                    navigate(dest);
                   }}
-                  className="px-3 py-1 rounded-lg bg-[#FFE500] text-[#171717] text-xs font-black"
+                  className={`px-3 py-1 rounded-lg text-xs font-black ${
+                    liveAlert.variant === 'cancelled'
+                      ? 'bg-white text-red-950'
+                      : 'bg-[#FFE500] text-[#171717]'
+                  }`}
                 >
-                  Open Orders
+                  {liveAlert.targetPath === '/shop/slips' ? 'Open Slips' : 'Open Orders'}
                 </button>
                 <button
                   type="button"
                   onClick={() => setLiveAlert(null)}
-                  className="px-2.5 py-1 rounded-lg bg-zinc-800 text-zinc-300 text-xs font-bold"
+                  className="px-2.5 py-1 rounded-lg bg-white/10 text-zinc-200 text-xs font-bold"
                 >
                   Dismiss
                 </button>

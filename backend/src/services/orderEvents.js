@@ -68,6 +68,46 @@ function sanitizeOrderEventPayload(order) {
 }
 
 /**
+ * Sends a Web Push notification to all active Shop/Town Managers responsible for an order's
+ * town or fulfilling shop(s).
+ */
+async function notifyManagersWebPush(order, pushPayload) {
+  try {
+    const rawShops = Array.isArray(order.shops) && order.shops.length > 0
+      ? order.shops
+      : (order.shop ? [order.shop] : []);
+    const targetShopIds = Array.from(
+      new Set(rawShops.map((s) => (s?._id || s || '').toString()).filter((id) => mongoose.Types.ObjectId.isValid(id)))
+    );
+    const townObjectId = order.town?._id || order.town;
+    const managerOrConditions = [];
+    if (townObjectId && mongoose.Types.ObjectId.isValid(townObjectId)) {
+      managerOrConditions.push({ town: townObjectId });
+    }
+    if (targetShopIds.length > 0) {
+      managerOrConditions.push({ shop: { $in: targetShopIds } });
+    }
+    if (managerOrConditions.length === 0) return;
+
+    const managers = await User.find({
+      role: 'shop_manager',
+      isActive: true,
+      'webPushSubscriptions.0': { $exists: true },
+      $or: managerOrConditions
+    }).select('_id').lean();
+
+    if (managers.length > 0) {
+      await webPushService.sendWebPushToUsers(
+        managers.map((m) => m._id),
+        pushPayload
+      );
+    }
+  } catch (err) {
+    console.warn('[orderEvents] Failed to send manager Web Push:', err.message);
+  }
+}
+
+/**
  * Emitted when a customer creates a new order in pending status.
  * Targets: shop:{shopId} and town:{townId}
  */
@@ -180,50 +220,23 @@ function emitOrderCreated(order) {
   }
 
   // Manager-wise Browser & Mobile PWA Web Push Notifications (for background / closed tabs)
-  const townObjectId = order.town?._id || order.town;
-  const managerOrConditions = [];
-  if (townObjectId && mongoose.Types.ObjectId.isValid(townObjectId)) {
-    managerOrConditions.push({ town: townObjectId });
-  }
-  if (targetShopIds.length > 0) {
-    managerOrConditions.push({ shop: { $in: targetShopIds } });
-  }
+  {
+    const itemCount = Array.isArray(order.items)
+      ? order.items.reduce((acc, it) => acc + Math.max(1, Number(it.quantity) || 1), 0)
+      : 0;
+    const firstItemName = order.items?.[0]?.name || 'New Order';
+    const priceLabel = Math.round(Number(order.totalAmount || order.subtotal || 0));
+    const shopNames = Array.from(
+      new Set((order.items || []).map((it) => it.shopName).filter(Boolean))
+    ).join(', ');
 
-  if (managerOrConditions.length > 0) {
-    (async () => {
-      try {
-        const managers = await User.find({
-          role: 'shop_manager',
-          isActive: true,
-          'webPushSubscriptions.0': { $exists: true },
-          $or: managerOrConditions
-        }).select('_id').lean();
-
-        if (managers.length > 0) {
-          const itemCount = Array.isArray(order.items)
-            ? order.items.reduce((acc, it) => acc + Math.max(1, Number(it.quantity) || 1), 0)
-            : 0;
-          const firstItemName = order.items?.[0]?.name || 'New Order';
-          const priceLabel = Math.round(Number(order.totalAmount || order.subtotal || 0));
-          const shopNames = Array.from(
-            new Set((order.items || []).map((it) => it.shopName).filter(Boolean))
-          ).join(', ');
-
-          await webPushService.sendWebPushToUsers(
-            managers.map((m) => m._id),
-            {
-              title: `🔔 New Order #${orderId.slice(-6).toUpperCase()} • ₹${priceLabel}`,
-              body: `${order.customerName || 'Customer'}${shopNames ? ` (${shopNames})` : ''} · ${itemCount} ${itemCount === 1 ? 'item' : 'items'} — ${firstItemName}`,
-              orderId,
-              url: `/shop/orders?highlight=${orderId}`,
-              tag: `jesfi-order-${orderId}`
-            }
-          );
-        }
-      } catch (err) {
-        console.warn('[orderEvents] Failed to send manager Web Push on order_created:', err.message);
-      }
-    })();
+    notifyManagersWebPush(order, {
+      title: `🔔 New Order #${orderId.slice(-6).toUpperCase()} • ₹${priceLabel}`,
+      body: `${order.customerName || 'Customer'}${shopNames ? ` (${shopNames})` : ''} · ${itemCount} ${itemCount === 1 ? 'item' : 'items'} — ${firstItemName}`,
+      orderId,
+      url: `/shop/orders?highlight=${orderId}`,
+      tag: `jesfi-order-${orderId}`
+    });
   }
 }
 
@@ -504,11 +517,23 @@ function emitOrderDelivered(order) {
  * Emitted when an order is cancelled.
  * Targets: order:{orderId}, shop:{shopId}, town:{townId}, user:{customerId}, and user:{riderId} (if assigned)
  */
-function emitOrderCancelled(order) {
+function emitOrderCancelled(order, cancelledByRole = 'customer') {
   const customerId = order.customer?._id || order.customer;
   const riderId = order.rider?._id || order.rider;
   const orderId = (order._id || order.id).toString();
   const reason = order.cancellationReason ? `Reason: ${order.cancellationReason}` : '';
+  const priceLabel = Math.round(Number(order.totalAmount || order.subtotal || 0));
+
+  // Notify managers via Web Push when a customer cancels an order
+  if (!cancelledByRole || cancelledByRole === 'customer') {
+    notifyManagersWebPush(order, {
+      title: `❌ Order #${orderId.slice(-6).toUpperCase()} Cancelled`,
+      body: `${order.customerName || 'Customer'} cancelled order (₹${priceLabel})${reason ? ` · ${reason}` : ''}`,
+      orderId,
+      url: `/shop/orders?highlight=${orderId}`,
+      tag: `jesfi-order-cancel-${orderId}`
+    });
+  }
 
   // Create persistent customer notification (idempotent)
   if (customerId) {
@@ -606,6 +631,7 @@ function emitOrderPayment(order) {
 
 module.exports = {
   sanitizeOrderEventPayload,
+  notifyManagersWebPush,
   emitOrderCreated,
   emitOrderConfirmed,
   emitOrderPreparing,

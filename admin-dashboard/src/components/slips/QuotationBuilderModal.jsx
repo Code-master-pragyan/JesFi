@@ -17,7 +17,8 @@ import {
   User,
   Phone,
   MapPin,
-  ExternalLink
+  ExternalLink,
+  Maximize2
 } from 'lucide-react';
 
 const STATUS_CONFIG = {
@@ -33,7 +34,10 @@ export default function QuotationBuilderModal({
   isOpen,
   onClose,
   slip,
-  onQuotationSubmitted
+  onQuotationSubmitted,
+  onOpenFullscreen,
+  onDirectConfirm,
+  onCancelSlip
 }) {
   const [items, setItems] = useState([]);
   const [operatorNotes, setOperatorNotes] = useState('');
@@ -239,7 +243,11 @@ export default function QuotationBuilderModal({
               </div>
             </div>
 
-            <div className="border border-gray-200 rounded-xl bg-gray-900 overflow-hidden flex items-center justify-center min-h-[240px] sm:min-h-[380px] max-h-[340px] sm:max-h-[500px]">
+            <div
+              className="border border-gray-200 rounded-xl bg-gray-900 overflow-hidden flex items-center justify-center min-h-[240px] sm:min-h-[380px] max-h-[340px] sm:max-h-[500px] relative group cursor-pointer"
+              onClick={() => slip.imageUrl && onOpenFullscreen && onOpenFullscreen(slip)}
+              title="Click to open full screen"
+            >
               {slip.imageUrl ? (
                 <div className="overflow-auto w-full h-full p-2 flex items-center justify-center">
                   <img
@@ -248,6 +256,11 @@ export default function QuotationBuilderModal({
                     style={{ transform: `scale(${imageZoom})`, transformOrigin: 'top center' }}
                     className="max-h-[460px] object-contain transition-transform duration-150 rounded"
                   />
+                  {onOpenFullscreen && (
+                    <span className="absolute bottom-2 right-2 px-2.5 py-1 rounded-lg bg-black/75 text-white text-[11px] font-bold flex items-center gap-1">
+                      <Maximize2 size={12} /> Full Screen
+                    </span>
+                  )}
                 </div>
               ) : (
                 <div className="p-8 text-center text-gray-400 text-xs">
@@ -412,6 +425,26 @@ export default function QuotationBuilderModal({
           <Button variant="secondary" onClick={onClose} disabled={submitting} className="w-full sm:w-auto justify-center">
             Close
           </Button>
+          {canEditQuotation && onCancelSlip && (
+            <Button
+              variant="danger"
+              onClick={() => onCancelSlip(slip)}
+              disabled={submitting}
+              className="w-full sm:w-auto justify-center"
+            >
+              Cancel Slip
+            </Button>
+          )}
+          {canEditQuotation && onDirectConfirm && (
+            <Button
+              variant="secondary"
+              onClick={() => onDirectConfirm(slip)}
+              disabled={submitting}
+              className="w-full sm:w-auto justify-center"
+            >
+              Confirm Order Directly
+            </Button>
+          )}
           {canEditQuotation && (
             <Button
               variant="primary"

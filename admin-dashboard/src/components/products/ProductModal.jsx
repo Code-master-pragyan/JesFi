@@ -782,14 +782,14 @@ export default function ProductModal({
           )}
 
           {/* Multiple Units / Sizes & Per-Unit Pricing */}
-          <div className="mt-4 p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div>
+          <div className="mt-4 p-3 sm:p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="min-w-0">
                 <h5 className="text-xs font-extrabold text-[#171717]">
                   Multiple Units / Sizes (Optional)
                 </h5>
-                <p className="text-[10px] text-gray-500">
-                  Add pack sizes (e.g. 250g, 500g, 1kg, Pack of 2) or clothing sizes (S, M, L, XL) with individual prices
+                <p className="text-[11px] text-gray-500 leading-relaxed mt-0.5">
+                  Add pack sizes (e.g. 250g, 500g, 1kg, Pack of 2) or clothing sizes (S, M, L, XL) with their own prices.
                 </p>
               </div>
               <button
@@ -807,7 +807,7 @@ export default function ProductModal({
                     }
                   ])
                 }
-                className="px-2.5 py-1.5 bg-[#171717] text-[#FFE500] rounded-lg text-[11px] font-bold flex items-center gap-1 hover:bg-black transition cursor-pointer"
+                className="self-start sm:self-auto shrink-0 px-3 py-1.5 bg-[#171717] text-[#FFE500] rounded-lg text-[11px] font-bold flex items-center gap-1 hover:bg-black transition cursor-pointer"
               >
                 <Plus size={13} />
                 <span>Add Unit / Size</span>
@@ -860,9 +860,9 @@ export default function ProductModal({
                       </button>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-                      <div>
-                        <label className="block text-[10px] font-bold text-gray-600 mb-1">Unit / Size *</label>
+                    <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5">
+                      <div className="col-span-2 lg:col-span-1">
+                        <label className="block text-[11px] font-bold text-gray-700 mb-1">Unit / Size / Weight *</label>
                         <input
                           type="text"
                           placeholder="e.g. 500g, M"
@@ -877,7 +877,7 @@ export default function ProductModal({
                       </div>
 
                       <div>
-                        <label className="block text-[10px] font-bold text-gray-600 mb-1">MRP (₹)</label>
+                        <label className="block text-[11px] font-bold text-gray-700 mb-1">Original MRP (₹)</label>
                         <input
                           type="text"
                           inputMode="decimal"
@@ -905,7 +905,7 @@ export default function ProductModal({
                       </div>
 
                       <div>
-                        <label className="block text-[10px] font-bold text-gray-600 mb-1">Discount (%)</label>
+                        <label className="block text-[11px] font-bold text-gray-700 mb-1">Discount (%)</label>
                         <input
                           type="text"
                           inputMode="decimal"
@@ -928,7 +928,7 @@ export default function ProductModal({
                       </div>
 
                       <div>
-                        <label className="block text-[10px] font-bold text-gray-600 mb-1">Final Price (₹) *</label>
+                        <label className="block text-[11px] font-bold text-gray-700 mb-1">Final Selling Price (₹) *</label>
                         <input
                           type="text"
                           inputMode="decimal"
@@ -953,7 +953,7 @@ export default function ProductModal({
                       </div>
 
                       <div>
-                        <label className="block text-[10px] font-bold text-gray-600 mb-1">Wholesale (₹)</label>
+                        <label className="block text-[11px] font-bold text-gray-700 mb-1">Wholesale / Cost (₹)</label>
                         <input
                           type="text"
                           inputMode="decimal"
@@ -975,16 +975,16 @@ export default function ProductModal({
           </div>
 
           {/* Flipkart-style Color Variants & Per-Color Sizes / Storage */}
-          <div className="mt-4 p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-start gap-2">
+          <div className="mt-4 p-3 sm:p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex items-start gap-2 min-w-0">
                 <Palette size={15} className="text-[#171717] mt-0.5 shrink-0" />
-                <div>
+                <div className="min-w-0">
                   <h5 className="text-xs font-extrabold text-[#171717]">
                     Color Variants (Optional · Flipkart Style)
                   </h5>
-                  <p className="text-[10px] text-gray-500">
-                    The main form above is your default color. Add other colors with their own photos, prices &amp; sizes/storage (e.g. 8GB, 16GB).
+                  <p className="text-[11px] text-gray-500 leading-relaxed mt-0.5">
+                    The main form above is your default color. Add other colors below with their own photos, prices &amp; sizes/storage (e.g. 8GB, 16GB).
                   </p>
                 </div>
               </div>
@@ -1005,7 +1005,7 @@ export default function ProductModal({
                     }
                   ])
                 }
-                className="px-2.5 py-1.5 bg-[#171717] text-[#FFE500] rounded-lg text-[11px] font-bold flex items-center gap-1 hover:bg-black transition cursor-pointer"
+                className="self-start sm:self-auto shrink-0 px-3 py-1.5 bg-[#171717] text-[#FFE500] rounded-lg text-[11px] font-bold flex items-center gap-1 hover:bg-black transition cursor-pointer"
               >
                 <Plus size={13} />
                 <span>Add Another Color</span>
@@ -1142,9 +1142,9 @@ export default function ProductModal({
                     </div>
 
                     {/* Color Pricing */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
                       <div>
-                        <label className="block text-[10px] font-bold text-gray-600 mb-1">MRP (₹)</label>
+                        <label className="block text-[11px] font-bold text-gray-700 mb-1">Original MRP (₹)</label>
                         <input
                           type="text"
                           inputMode="decimal"
@@ -1172,7 +1172,7 @@ export default function ProductModal({
                       </div>
 
                       <div>
-                        <label className="block text-[10px] font-bold text-gray-600 mb-1">Discount (%)</label>
+                        <label className="block text-[11px] font-bold text-gray-700 mb-1">Discount (%)</label>
                         <input
                           type="text"
                           inputMode="decimal"
@@ -1195,8 +1195,8 @@ export default function ProductModal({
                       </div>
 
                       <div>
-                        <label className="block text-[10px] font-bold text-gray-600 mb-1">
-                          Final Price (₹) <span className="text-[#E52222]">*</span>
+                        <label className="block text-[11px] font-bold text-gray-700 mb-1">
+                          Final Selling Price (₹) <span className="text-[#E52222]">*</span>
                         </label>
                         <input
                           type="text"
@@ -1227,7 +1227,7 @@ export default function ProductModal({
                       </div>
 
                       <div>
-                        <label className="block text-[10px] font-bold text-gray-600 mb-1">Wholesale (₹)</label>
+                        <label className="block text-[11px] font-bold text-gray-700 mb-1">Wholesale / Cost (₹)</label>
                         <input
                           type="text"
                           inputMode="decimal"
@@ -1244,12 +1244,12 @@ export default function ProductModal({
                     </div>
 
                     {/* Sizes / Storage / Weights specific to this color */}
-                    <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <span className="text-[10px] font-extrabold text-gray-700">
+                    <div className="p-2.5 sm:p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <span className="text-[11px] font-extrabold text-gray-800">
                           Sizes / Storage / Weights for {cv.colorName || `Color #${cIdx + 2}`} ({(cv.variants || []).length})
                         </span>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           {variants.length > 0 && (
                             <button
                               type="button"
@@ -1261,7 +1261,7 @@ export default function ProductModal({
                                 };
                                 setColorVariants(next);
                               }}
-                              className="px-2 py-1 bg-white border border-gray-300 rounded-md text-[10px] font-bold text-gray-700 flex items-center gap-1 hover:border-[#171717] cursor-pointer"
+                              className="px-2.5 py-1 bg-white border border-gray-300 rounded-md text-[10px] font-bold text-gray-700 flex items-center gap-1 hover:border-[#171717] cursor-pointer"
                             >
                               <Copy size={11} />
                               <span>Copy Default Sizes</span>
@@ -1288,7 +1288,7 @@ export default function ProductModal({
                               };
                               setColorVariants(next);
                             }}
-                            className="px-2 py-1 bg-[#171717] text-[#FFE500] rounded-md text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                            className="px-2.5 py-1 bg-[#171717] text-[#FFE500] rounded-md text-[10px] font-bold flex items-center gap-1 cursor-pointer"
                           >
                             <Plus size={11} />
                             <span>Add Size / Storage</span>
@@ -1296,7 +1296,7 @@ export default function ProductModal({
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap gap-1">
+                      <div className="flex flex-wrap gap-1.5">
                         {['8GB / 128GB', '16GB / 256GB', '250g', '500g', '1kg', 'S', 'M', 'L', 'XL'].map((preset) => (
                           <button
                             key={preset}
@@ -1321,7 +1321,7 @@ export default function ProductModal({
                               };
                               setColorVariants(next);
                             }}
-                            className="px-1.5 py-0.5 text-[10px] font-bold bg-white border border-gray-200 hover:border-[#FFE500] rounded text-gray-700 cursor-pointer"
+                            className="px-2 py-0.5 text-[10px] font-bold bg-white border border-gray-200 hover:border-[#FFE500] rounded text-gray-700 cursor-pointer"
                           >
                             + {preset}
                           </button>
@@ -1329,11 +1329,13 @@ export default function ProductModal({
                       </div>
 
                       {Array.isArray(cv.variants) && cv.variants.length > 0 && (
-                        <div className="space-y-2 pt-1">
+                        <div className="space-y-2.5 pt-1">
                           {cv.variants.map((sv, sIdx) => (
-                            <div key={sIdx} className="bg-white p-2.5 rounded-lg border border-gray-200 space-y-2">
-                              <div className="flex items-center justify-between">
-                                <span className="text-[10px] font-bold text-gray-500">Option #{sIdx + 1}</span>
+                            <div key={sIdx} className="bg-white p-3 rounded-xl border border-gray-200 space-y-2.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-extrabold text-gray-600 uppercase tracking-wider">
+                                  Option #{sIdx + 1}
+                                </span>
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -1344,109 +1346,134 @@ export default function ProductModal({
                                     };
                                     setColorVariants(next);
                                   }}
-                                  className="text-[10px] font-bold text-red-600 hover:underline cursor-pointer"
+                                  className="px-2 py-0.5 text-[11px] font-bold text-red-600 bg-red-50 hover:bg-red-100 rounded-md cursor-pointer transition"
                                 >
                                   Remove
                                 </button>
                               </div>
-                              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                                <input
-                                  type="text"
-                                  placeholder="e.g. 8GB / 128GB, M"
-                                  value={sv.label}
-                                  onChange={(e) => {
-                                    const next = [...colorVariants];
-                                    const curVars = [...next[cIdx].variants];
-                                    curVars[sIdx] = { ...curVars[sIdx], label: e.target.value };
-                                    next[cIdx] = { ...next[cIdx], variants: curVars };
-                                    setColorVariants(next);
-                                  }}
-                                  className="w-full text-xs px-2 py-1.5 border border-gray-200 rounded bg-gray-50 font-semibold"
-                                />
-                                <input
-                                  type="text"
-                                  inputMode="decimal"
-                                  placeholder="MRP ₹"
-                                  value={sv.originalPrice}
-                                  onChange={(e) => {
-                                    const val = sanitizeDecimalInput(e.target.value);
-                                    const next = [...colorVariants];
-                                    const curVars = [...next[cIdx].variants];
-                                    const cur = { ...curVars[sIdx], originalPrice: val };
-                                    const mrp = Number(val);
-                                    const disc = Number(cur.discountPercent);
-                                    const p = Number(cur.price);
-                                    if (val !== '' && !isNaN(mrp) && mrp > 0 && cur.discountPercent !== '' && !isNaN(disc) && disc > 0 && disc < 100) {
-                                      cur.price = String(Math.round(mrp * (1 - disc / 100) * 100) / 100);
-                                    } else if (val !== '' && !isNaN(mrp) && mrp > 0 && cur.price !== '' && !isNaN(p) && mrp > p) {
-                                      cur.discountPercent = String(Math.round(((mrp - p) / mrp) * 100));
-                                    } else if (val === '' || isNaN(mrp) || mrp <= p) {
-                                      cur.discountPercent = '';
-                                    }
-                                    curVars[sIdx] = cur;
-                                    next[cIdx] = { ...next[cIdx], variants: curVars };
-                                    setColorVariants(next);
-                                  }}
-                                  className="w-full text-xs px-2 py-1.5 border border-gray-200 rounded bg-gray-50"
-                                />
-                                <input
-                                  type="text"
-                                  inputMode="decimal"
-                                  placeholder="Disc %"
-                                  value={sv.discountPercent || ''}
-                                  onChange={(e) => {
-                                    const val = sanitizeDecimalInput(e.target.value);
-                                    const next = [...colorVariants];
-                                    const curVars = [...next[cIdx].variants];
-                                    const cur = { ...curVars[sIdx], discountPercent: val };
-                                    const pct = Number(val);
-                                    const mrp = Number(cur.originalPrice);
-                                    if (val !== '' && !isNaN(pct) && pct >= 0 && pct < 100 && cur.originalPrice !== '' && !isNaN(mrp) && mrp > 0) {
-                                      cur.price = String(Math.round(mrp * (1 - pct / 100) * 100) / 100);
-                                    }
-                                    curVars[sIdx] = cur;
-                                    next[cIdx] = { ...next[cIdx], variants: curVars };
-                                    setColorVariants(next);
-                                  }}
-                                  className="w-full text-xs px-2 py-1.5 border border-gray-200 rounded bg-gray-50 font-bold"
-                                />
-                                <input
-                                  type="text"
-                                  inputMode="decimal"
-                                  placeholder="Price ₹ *"
-                                  value={sv.price}
-                                  onChange={(e) => {
-                                    const val = sanitizeDecimalInput(e.target.value);
-                                    const next = [...colorVariants];
-                                    const curVars = [...next[cIdx].variants];
-                                    const cur = { ...curVars[sIdx], price: val };
-                                    const p = Number(val);
-                                    const mrp = Number(cur.originalPrice);
-                                    if (val !== '' && !isNaN(p) && cur.originalPrice !== '' && !isNaN(mrp) && mrp > p && mrp > 0) {
-                                      cur.discountPercent = String(Math.round(((mrp - p) / mrp) * 100));
-                                    } else {
-                                      cur.discountPercent = '';
-                                    }
-                                    curVars[sIdx] = cur;
-                                    next[cIdx] = { ...next[cIdx], variants: curVars };
-                                    setColorVariants(next);
-                                  }}
-                                  className="w-full text-xs px-2 py-1.5 border border-gray-200 rounded bg-gray-50 font-bold"
-                                />
-                                <input
-                                  type="text"
-                                  inputMode="decimal"
-                                  placeholder="Wholesale ₹"
-                                  value={sv.wholesalePrice ?? ''}
-                                  onChange={(e) => {
-                                    const next = [...colorVariants];
-                                    const curVars = [...next[cIdx].variants];
-                                    curVars[sIdx] = { ...curVars[sIdx], wholesalePrice: sanitizeDecimalInput(e.target.value) };
-                                    next[cIdx] = { ...next[cIdx], variants: curVars };
-                                    setColorVariants(next);
-                                  }}
-                                  className="w-full text-xs px-2 py-1.5 border border-gray-200 rounded bg-gray-50 font-semibold"
-                                />
+                              <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5">
+                                <div className="col-span-2 lg:col-span-1">
+                                  <label className="block text-[11px] font-bold text-gray-700 mb-1">
+                                    Size / Weight / Storage <span className="text-[#E52222]">*</span>
+                                  </label>
+                                  <input
+                                    type="text"
+                                    placeholder="e.g. 8GB / 128GB, 100g, M"
+                                    value={sv.label}
+                                    onChange={(e) => {
+                                      const next = [...colorVariants];
+                                      const curVars = [...next[cIdx].variants];
+                                      curVars[sIdx] = { ...curVars[sIdx], label: e.target.value };
+                                      next[cIdx] = { ...next[cIdx], variants: curVars };
+                                      setColorVariants(next);
+                                    }}
+                                    className="w-full text-xs px-2.5 py-2 border border-gray-200 rounded-lg bg-gray-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500] font-semibold"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] font-bold text-gray-700 mb-1">
+                                    Original MRP (₹)
+                                  </label>
+                                  <input
+                                    type="text"
+                                    inputMode="decimal"
+                                    placeholder="e.g. 170"
+                                    value={sv.originalPrice}
+                                    onChange={(e) => {
+                                      const val = sanitizeDecimalInput(e.target.value);
+                                      const next = [...colorVariants];
+                                      const curVars = [...next[cIdx].variants];
+                                      const cur = { ...curVars[sIdx], originalPrice: val };
+                                      const mrp = Number(val);
+                                      const disc = Number(cur.discountPercent);
+                                      const p = Number(cur.price);
+                                      if (val !== '' && !isNaN(mrp) && mrp > 0 && cur.discountPercent !== '' && !isNaN(disc) && disc > 0 && disc < 100) {
+                                        cur.price = String(Math.round(mrp * (1 - disc / 100) * 100) / 100);
+                                      } else if (val !== '' && !isNaN(mrp) && mrp > 0 && cur.price !== '' && !isNaN(p) && mrp > p) {
+                                        cur.discountPercent = String(Math.round(((mrp - p) / mrp) * 100));
+                                      } else if (val === '' || isNaN(mrp) || mrp <= p) {
+                                        cur.discountPercent = '';
+                                      }
+                                      curVars[sIdx] = cur;
+                                      next[cIdx] = { ...next[cIdx], variants: curVars };
+                                      setColorVariants(next);
+                                    }}
+                                    className="w-full text-xs px-2.5 py-2 border border-gray-200 rounded-lg bg-gray-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] font-bold text-gray-700 mb-1">
+                                    Discount (%)
+                                  </label>
+                                  <input
+                                    type="text"
+                                    inputMode="decimal"
+                                    placeholder="e.g. 10"
+                                    value={sv.discountPercent || ''}
+                                    onChange={(e) => {
+                                      const val = sanitizeDecimalInput(e.target.value);
+                                      const next = [...colorVariants];
+                                      const curVars = [...next[cIdx].variants];
+                                      const cur = { ...curVars[sIdx], discountPercent: val };
+                                      const pct = Number(val);
+                                      const mrp = Number(cur.originalPrice);
+                                      if (val !== '' && !isNaN(pct) && pct >= 0 && pct < 100 && cur.originalPrice !== '' && !isNaN(mrp) && mrp > 0) {
+                                        cur.price = String(Math.round(mrp * (1 - pct / 100) * 100) / 100);
+                                      }
+                                      curVars[sIdx] = cur;
+                                      next[cIdx] = { ...next[cIdx], variants: curVars };
+                                      setColorVariants(next);
+                                    }}
+                                    className="w-full text-xs px-2.5 py-2 border border-gray-200 rounded-lg bg-gray-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500] font-bold"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] font-bold text-gray-700 mb-1">
+                                    Final Selling Price (₹) <span className="text-[#E52222]">*</span>
+                                  </label>
+                                  <input
+                                    type="text"
+                                    inputMode="decimal"
+                                    placeholder="e.g. 102"
+                                    value={sv.price}
+                                    onChange={(e) => {
+                                      const val = sanitizeDecimalInput(e.target.value);
+                                      const next = [...colorVariants];
+                                      const curVars = [...next[cIdx].variants];
+                                      const cur = { ...curVars[sIdx], price: val };
+                                      const p = Number(val);
+                                      const mrp = Number(cur.originalPrice);
+                                      if (val !== '' && !isNaN(p) && cur.originalPrice !== '' && !isNaN(mrp) && mrp > p && mrp > 0) {
+                                        cur.discountPercent = String(Math.round(((mrp - p) / mrp) * 100));
+                                      } else {
+                                        cur.discountPercent = '';
+                                      }
+                                      curVars[sIdx] = cur;
+                                      next[cIdx] = { ...next[cIdx], variants: curVars };
+                                      setColorVariants(next);
+                                    }}
+                                    className="w-full text-xs px-2.5 py-2 border border-gray-200 rounded-lg bg-gray-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500] font-bold"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] font-bold text-gray-700 mb-1">
+                                    Wholesale / Cost (₹)
+                                  </label>
+                                  <input
+                                    type="text"
+                                    inputMode="decimal"
+                                    placeholder="e.g. 85"
+                                    value={sv.wholesalePrice ?? ''}
+                                    onChange={(e) => {
+                                      const next = [...colorVariants];
+                                      const curVars = [...next[cIdx].variants];
+                                      curVars[sIdx] = { ...curVars[sIdx], wholesalePrice: sanitizeDecimalInput(e.target.value) };
+                                      next[cIdx] = { ...next[cIdx], variants: curVars };
+                                      setColorVariants(next);
+                                    }}
+                                    className="w-full text-xs px-2.5 py-2 border border-gray-200 rounded-lg bg-gray-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#FFE500] font-semibold"
+                                  />
+                                </div>
                               </div>
                             </div>
                           ))}

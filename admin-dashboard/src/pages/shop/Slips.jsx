@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import { getShopSlips, getSlipById } from '../../api/slips';
+import { getShopSlips, getSlipById, confirmSlipOrder, cancelSlipOrder } from '../../api/slips';
 import socketService from '../../api/socket';
 
 import PageHeader from '../../components/common/PageHeader';
@@ -23,7 +24,12 @@ import {
   Phone,
   MapPin,
   Calendar,
-  X
+  X,
+  Maximize2,
+  Minimize2,
+  ZoomIn,
+  ZoomOut,
+  Truck
 } from 'lucide-react';
 
 const STATUS_TABS = [
@@ -44,7 +50,8 @@ const STATUS_BADGE_VARIANTS = {
 };
 
 export default function ShopSlips() {
-  const { user, shop, town, token } = useAuth();
+  const { user, shop, town, token, isAuthenticated } = useAuth();
+  const navigate = useNavigate();
   const shopName = shop?.name || user?.shop?.name || 'Assigned Shop';
   const townName = town?.name || (typeof shop?.town === 'object' ? shop?.town?.name : null) || 'Designated Town';
 
@@ -65,9 +72,12 @@ export default function ShopSlips() {
   const [searchTerm, setSearchTerm] = useState('');
   const [sortOrder, setSortOrder] = useState('newest'); // 'newest' | 'oldest'
 
-  // Modal State
+  // Modal & Fullscreen Viewer State
   const [selectedSlip, setSelectedSlip] = useState(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [fullscreenSlip, setFullscreenSlip] = useState(null);
+  const [fullscreenZoom, setFullscreenZoom] = useState(1);
+  const [actionBusyId, setActionBusyId] = useState(null);
 
   // Real-time State & Toasts
   const [socketConnected, setSocketConnected] = useState(false);
@@ -108,34 +118,79 @@ export default function ShopSlips() {
     fetchSlips();
   }, [fetchSlips]);
 
-  // Socket.IO real-time connection and event listeners
+  // Socket.IO real-time connection, event listeners, and 15s live poll
   useEffect(() => {
-    if (!token) return;
+    if (!isAuthenticated) return;
 
-    socketService.connect(token);
+    socketService.connect(token, isAuthenticated);
     setSocketConnected(socketService.isConnected());
 
     const unsubStatus = socketService.subscribeStatus((status) => {
       setSocketConnected(status === 'connected');
+      if (status === 'connected') fetchSlips(true);
     });
 
-    // Listen for slip updates
     const unsubSlipsChanged = socketService.on('slips:changed', (payload) => {
       if (payload?.event === 'submitted') {
         showToast('New shopping slip received from customer!', 'info');
       } else if (payload?.event === 'converted') {
-        showToast('Shopping slip accepted and converted into live order!', 'success');
-      } else if (payload?.event === 'rejected') {
-        showToast('Shopping slip quotation declined by customer.', 'warning');
+        showToast('Shopping slip confirmed and converted into live order!', 'success');
+      } else if (payload?.event === 'cancelled' || payload?.event === 'rejected') {
+        showToast('Shopping slip was cancelled.', 'warning');
       }
       fetchSlips(true);
     });
 
+    const onExternalRefresh = () => fetchSlips(true);
+    window.addEventListener('jesfi:slips_refresh', onExternalRefresh);
+    const pollId = setInterval(() => fetchSlips(true), 15000);
+
     return () => {
       unsubStatus();
       unsubSlipsChanged();
+      window.removeEventListener('jesfi:slips_refresh', onExternalRefresh);
+      clearInterval(pollId);
     };
-  }, [token, fetchSlips]);
+  }, [token, isAuthenticated, fetchSlips]);
+
+  const handleDirectConfirmSlip = async (slip) => {
+    const slipId = slip?._id || slip?.id;
+    if (!slipId || actionBusyId) return;
+    setActionBusyId(`confirm:${slipId}`);
+    try {
+      const res = await confirmSlipOrder(slipId, {
+        itemsTotal: Number(slip.subtotal) || 0,
+        operatorNotes: slip.operatorNotes || ''
+      });
+      showToast('Slip confirmed! Customer notified & order moved to Orders.', 'success');
+      if (selectedSlip && (selectedSlip._id || selectedSlip.id) === slipId && res?.data) {
+        setSelectedSlip(res.data);
+      }
+      fetchSlips(true);
+    } catch (err) {
+      showToast(err.message || 'Failed to confirm shopping slip.', 'danger');
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  const handleCancelSlip = async (slip) => {
+    const slipId = slip?._id || slip?.id;
+    if (!slipId || actionBusyId) return;
+    setActionBusyId(`cancel:${slipId}`);
+    try {
+      const res = await cancelSlipOrder(slipId, 'Cancelled by store manager');
+      showToast('Shopping slip cancelled and customer notified.', 'warning');
+      if (selectedSlip && (selectedSlip._id || selectedSlip.id) === slipId && res?.data) {
+        setSelectedSlip(res.data);
+      }
+      fetchSlips(true);
+    } catch (err) {
+      showToast(err.message || 'Failed to cancel shopping slip.', 'danger');
+    } finally {
+      setActionBusyId(null);
+    }
+  };
 
   const handleOpenSlip = async (slip) => {
     setSelectedSlip(slip);
@@ -406,11 +461,25 @@ export default function ShopSlips() {
 
                   <div className="flex items-start gap-3 p-2.5 rounded-xl bg-gray-50 border border-gray-100">
                     {slip.imageUrl ? (
-                      <img
-                        src={slip.imageUrl}
-                        alt="Slip thumbnail"
-                        className="w-14 h-14 object-cover rounded-lg border border-gray-200 shrink-0"
-                      />
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setFullscreenZoom(1);
+                          setFullscreenSlip(slip);
+                        }}
+                        className="relative w-14 h-14 rounded-lg overflow-hidden border border-gray-200 shrink-0 group"
+                        title="Click to view full screen"
+                      >
+                        <img
+                          src={slip.imageUrl}
+                          alt="Slip thumbnail"
+                          className="w-full h-full object-cover"
+                        />
+                        <span className="absolute bottom-0.5 right-0.5 bg-black/70 text-white rounded p-0.5">
+                          <Maximize2 size={10} />
+                        </span>
+                      </button>
                     ) : (
                       <div className="w-14 h-14 rounded-lg bg-gray-200/60 border border-gray-200 flex items-center justify-center text-[10px] text-gray-500 font-bold shrink-0">
                         No Slip
@@ -419,13 +488,18 @@ export default function ShopSlips() {
                     <div className="min-w-0 flex-1 text-xs">
                       <span className="font-bold text-[#171717] block truncate">{slip.customerName}</span>
                       {slip.phone && <span className="text-gray-500 block mt-0.5">{slip.phone}</span>}
-                      <span className="text-[11px] text-gray-400 block mt-0.5 truncate">
+                      <span className="text-[11px] text-gray-600 block mt-0.5 truncate">
                         Store: {slip.shop?.name || shopName}
                       </span>
+                      {slip.deliveryAddress?.address && (
+                        <span className="text-[11px] text-gray-500 block mt-0.5 truncate">
+                          Address: {slip.deliveryAddress.address}
+                        </span>
+                      )}
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5">
                     <div>
                       {slip.totalQuotedAmount ? (
                         <div>
@@ -435,19 +509,55 @@ export default function ShopSlips() {
                           </span>
                         </div>
                       ) : (
-                        <span className="text-xs text-gray-400 italic">Not Quoted Yet</span>
+                        <span className="text-xs text-gray-400 italic">Slip Image Order</span>
                       )}
                     </div>
 
-                    <div onClick={(e) => e.stopPropagation()}>
-                      <Button
-                        variant={slip.status === 'submitted' ? 'primary' : 'outline'}
-                        size="sm"
-                        onClick={() => handleOpenSlip(slip)}
-                        className="text-xs"
-                      >
-                        {slip.status === 'submitted' ? 'Quote Now' : 'Review Slip'}
-                      </Button>
+                    <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                      {['submitted', 'reviewing', 'quoted'].includes(slip.status) && (
+                        <>
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            loading={actionBusyId === `confirm:${slipId}`}
+                            disabled={Boolean(actionBusyId)}
+                            onClick={() => handleDirectConfirmSlip(slip)}
+                            className="text-xs"
+                          >
+                            Confirm
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={Boolean(actionBusyId)}
+                            onClick={() => handleOpenSlip(slip)}
+                            className="text-xs"
+                          >
+                            Quote
+                          </Button>
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            loading={actionBusyId === `cancel:${slipId}`}
+                            disabled={Boolean(actionBusyId)}
+                            onClick={() => handleCancelSlip(slip)}
+                            className="text-xs"
+                          >
+                            Cancel
+                          </Button>
+                        </>
+                      )}
+                      {slip.status === 'converted' && (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          icon={Truck}
+                          onClick={() => navigate('/shop/orders')}
+                          className="text-xs"
+                        >
+                          Assign Rider
+                        </Button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -505,21 +615,39 @@ export default function ShopSlips() {
                       </td>
 
                       {/* Customer */}
-                      <td className="px-6 py-4">
+                      <td className="px-6 py-4 max-w-[240px]">
                         <div className="font-bold text-[#171717]">{slip.customerName}</div>
                         {slip.phone && (
                           <div className="text-xs text-gray-500">{slip.phone}</div>
                         )}
+                        {slip.deliveryAddress?.address && (
+                          <div className="text-[11px] text-gray-500 truncate mt-0.5" title={slip.deliveryAddress.address}>
+                            {slip.deliveryAddress.address}
+                          </div>
+                        )}
                       </td>
 
-                      {/* Handwritten Image Thumbnail */}
-                      <td className="px-6 py-4 whitespace-nowrap">
+                      {/* Handwritten Image Thumbnail (Click to Fullscreen) */}
+                      <td className="px-6 py-4 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                         {slip.imageUrl ? (
-                          <img
-                            src={slip.imageUrl}
-                            alt="Slip thumbnail"
-                            className="w-12 h-12 object-cover rounded-lg border border-gray-200 hover:scale-105 transition"
-                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFullscreenZoom(1);
+                              setFullscreenSlip(slip);
+                            }}
+                            className="relative w-12 h-12 rounded-lg overflow-hidden border border-gray-200 hover:ring-2 hover:ring-[#FFE500] transition group"
+                            title="Click for full screen"
+                          >
+                            <img
+                              src={slip.imageUrl}
+                              alt="Slip thumbnail"
+                              className="w-full h-full object-cover group-hover:scale-105 transition"
+                            />
+                            <span className="absolute bottom-0.5 right-0.5 bg-black/70 text-white rounded p-0.5">
+                              <Maximize2 size={9} />
+                            </span>
+                          </button>
                         ) : (
                           <div className="w-12 h-12 rounded-lg bg-gray-100 border border-gray-200 flex items-center justify-center text-xs text-gray-400">
                             No Img
@@ -556,32 +684,51 @@ export default function ShopSlips() {
 
                       {/* Contextual Action Button */}
                       <td className="px-6 py-4 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                        {slip.status === 'submitted' && (
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            onClick={() => handleOpenSlip(slip)}
-                          >
-                            Build Quote
-                          </Button>
-                        )}
-                        {slip.status === 'quoted' && (
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            onClick={() => handleOpenSlip(slip)}
-                          >
-                            Edit Quote
-                          </Button>
-                        )}
-                        {slip.status === 'converted' && (
-                          <span className="text-xs text-green-700 font-bold flex items-center gap-1">
-                            <CheckCircle2 size={13} /> Converted
-                          </span>
-                        )}
-                        {slip.status === 'rejected' && (
-                          <span className="text-xs text-red-600 font-bold">Declined</span>
-                        )}
+                        <div className="flex items-center gap-1.5">
+                          {['submitted', 'reviewing', 'quoted'].includes(slip.status) && (
+                            <>
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                loading={actionBusyId === `confirm:${slipId}`}
+                                disabled={Boolean(actionBusyId)}
+                                onClick={() => handleDirectConfirmSlip(slip)}
+                              >
+                                Confirm Order
+                              </Button>
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                disabled={Boolean(actionBusyId)}
+                                onClick={() => handleOpenSlip(slip)}
+                              >
+                                Quote
+                              </Button>
+                              <Button
+                                variant="danger"
+                                size="sm"
+                                loading={actionBusyId === `cancel:${slipId}`}
+                                disabled={Boolean(actionBusyId)}
+                                onClick={() => handleCancelSlip(slip)}
+                              >
+                                Cancel
+                              </Button>
+                            </>
+                          )}
+                          {slip.status === 'converted' && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              icon={Truck}
+                              onClick={() => navigate('/shop/orders')}
+                            >
+                              Manage / Assign Rider
+                            </Button>
+                          )}
+                          {slip.status === 'rejected' && (
+                            <span className="text-xs text-red-600 font-bold">Cancelled</span>
+                          )}
+                        </div>
                       </td>
 
                       {/* View Drawer Arrow */}
@@ -611,7 +758,67 @@ export default function ShopSlips() {
         }}
         slip={selectedSlip}
         onQuotationSubmitted={handleQuotationSubmitted}
+        onOpenFullscreen={(s) => {
+          setFullscreenZoom(1);
+          setFullscreenSlip(s);
+        }}
+        onDirectConfirm={handleDirectConfirmSlip}
+        onCancelSlip={handleCancelSlip}
       />
+
+      {/* Fullscreen Slip Image Viewer Modal (with Minimize button) */}
+      {fullscreenSlip && (
+        <div className="fixed inset-0 z-[70] bg-black/95 flex flex-col">
+          <div className="flex items-center justify-between px-4 py-3 bg-zinc-900 border-b border-zinc-800 text-white gap-3">
+            <div className="min-w-0">
+              <div className="text-xs font-black text-[#FFE500] uppercase tracking-wider truncate">
+                Shopping Slip #{String(fullscreenSlip._id || fullscreenSlip.id || '').slice(-6).toUpperCase()} · {fullscreenSlip.shop?.name || shopName}
+              </div>
+              <div className="text-[11px] text-zinc-300 truncate">
+                {fullscreenSlip.customerName} {fullscreenSlip.deliveryAddress?.address ? `• ${fullscreenSlip.deliveryAddress.address}` : ''}
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setFullscreenZoom((z) => Math.max(1, z - 0.25))}
+                className="p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white"
+                title="Zoom Out"
+              >
+                <ZoomOut size={16} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setFullscreenZoom((z) => Math.min(3, z + 0.25))}
+                className="p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white"
+                title="Zoom In"
+              >
+                <ZoomIn size={16} />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFullscreenSlip(null);
+                  setFullscreenZoom(1);
+                }}
+                className="px-3 py-1.5 rounded-lg bg-[#FFE500] text-[#171717] text-xs font-black flex items-center gap-1.5"
+              >
+                <Minimize2 size={14} />
+                <span>Minimize</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-auto flex items-center justify-center p-4">
+            <img
+              src={fullscreenSlip.imageUrl}
+              alt="Fullscreen shopping slip"
+              style={{ transform: `scale(${fullscreenZoom})`, transformOrigin: 'center center' }}
+              className="max-w-full max-h-full object-contain transition-transform duration-150 rounded-lg"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -223,6 +223,7 @@ export default function AdminTowns() {
     if (!formData.name.trim()) return setFormError('Town name is required.');
     const radius = parseFloat(formData.serviceRadiusKm) || 20;
     if (isNaN(radius) || radius < 1) return setFormError('Service radius must be at least 1 km.');
+    if (isNaN(radius) || radius < 1) return setFormError('Service radius must be at least 1 km.');
 
     let lng = parseFloat(formData.lng);
     let lat = parseFloat(formData.lat);
@@ -293,6 +294,7 @@ export default function AdminTowns() {
     setFormError('');
     if (!formData.name.trim()) return setFormError('Town name is required.');
     const radius = parseFloat(formData.serviceRadiusKm) || 20;
+    if (isNaN(radius) || radius < 1) return setFormError('Service radius must be at least 1 km.');
 
     let lng = parseFloat(formData.lng);
     let lat = parseFloat(formData.lat);
@@ -794,6 +796,7 @@ export default function AdminTowns() {
               <input
                 type="number"
                 min="1"
+                step="any"
                 required
                 value={formData.serviceRadiusKm}
                 onChange={(e) => setFormData({ ...formData, serviceRadiusKm: e.target.value })}
@@ -1120,6 +1123,7 @@ export default function AdminTowns() {
               <input
                 type="number"
                 min="1"
+                step="any"
                 required
                 value={formData.serviceRadiusKm}
                 onChange={(e) => setFormData({ ...formData, serviceRadiusKm: e.target.value })}

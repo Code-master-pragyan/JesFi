@@ -15,6 +15,24 @@ const { syncShopkeeperForShop } = require('../services/shopkeeperAccountService'
  * Format a sanitized Shop payload for customer discovery.
  * Never exposes sensitive merchant fields (commissionRate, manager, credentials).
  */
+function emitShopStatusChanged(shop, townIdOverride = null) {
+  try {
+    const io = require('../socket').getIO();
+    if (!io) return;
+    const townIdStr = (townIdOverride || shop?.town?._id || shop?.town)?.toString();
+    const shopIdStr = shop?._id ? shop._id.toString() : null;
+    const payload = {
+      shopId: shopIdStr,
+      townId: townIdStr,
+      isAcceptingOrders: shop ? shop.isAcceptingOrders !== false : true,
+      isActive: shop ? shop.isActive !== false : true
+    };
+    if (townIdStr) io.to(`town:${townIdStr}`).emit('shop:status_changed', payload);
+    if (shopIdStr) io.to(`shop:${shopIdStr}`).emit('shop:status_changed', payload);
+    io.to('admin:global').emit('shop:status_changed', payload);
+  } catch { }
+}
+
 function sanitizeShop(shop, distanceKm = null) {
   const resolvedImage = shop.image || shop.logo || '';
   const result = {
@@ -379,6 +397,10 @@ router.patch('/manage/shops/:shopId', auth, allow('shop_manager'), async (req, r
     await syncShopkeeperForShop(shop);
     const populated = await Shop.findById(shop._id).populate('town', 'name district location');
 
+    if (isAcceptingOrders !== undefined || isActive !== undefined) {
+      emitShopStatusChanged(populated || shop, townId);
+    }
+
     res.json({
       success: true,
       message: 'Shop updated successfully.',
@@ -514,22 +536,12 @@ router.patch('/manage/status', auth, allow('shop_manager'), async (req, res) => 
       await Shop.updateMany({ town: townId }, { isAcceptingOrders });
     }
 
-    // Broadcast status change via Socket.IO scoped to town and shop rooms
-    try {
-      const io = require('../socket').getIO();
-      if (io) {
-        const townIdStr = (townId || targetShop?.town?._id || targetShop?.town)?.toString();
-        const shopIdStr = targetShop ? targetShop._id.toString() : null;
-        const payload = {
-          shopId: shopIdStr,
-          townId: townIdStr,
-          isAcceptingOrders,
-          isActive: targetShop ? targetShop.isActive : true
-        };
-        if (townIdStr) io.to(`town:${townIdStr}`).emit('shop:status_changed', payload);
-        if (shopIdStr) io.to(`shop:${shopIdStr}`).emit('shop:status_changed', payload);
-      }
-    } catch { }
+    // Broadcast status change via Socket.IO scoped to town, shop, and admin rooms
+    if (targetShop) {
+      emitShopStatusChanged(targetShop, townId);
+    } else if (townId) {
+      emitShopStatusChanged({ isAcceptingOrders, isActive: true }, townId);
+    }
 
     res.json({
       success: true,

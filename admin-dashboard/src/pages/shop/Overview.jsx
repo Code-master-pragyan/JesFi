@@ -54,7 +54,7 @@ const DATE_RANGES = [
 ];
 
 export default function ShopOverview() {
-  const { user, shop, town, token, refreshUser } = useAuth();
+  const { user, shop, town, token, isAuthenticated, refreshUser } = useAuth();
 
   const [range, setRange] = useState('7d');
   const [data, setData] = useState(null);
@@ -189,21 +189,30 @@ export default function ShopOverview() {
 
   // Real-time socket subscriptions to keep overview fresh
   useEffect(() => {
-    if (!token) return;
+    if (!isAuthenticated) return;
 
-    socketService.connect(token);
+    socketService.connect(token, isAuthenticated);
     const unsubOrderCreated = socketService.on('order:created', () => fetchOverview(true));
     const unsubOrderConfirmed = socketService.on('order:confirmed', () => fetchOverview(true));
     const unsubOrderDelivered = socketService.on('order:delivered', () => fetchOverview(true));
     const unsubSlipsChanged = socketService.on('slips:changed', () => fetchOverview(true));
+    const unsubShopStatus = socketService.on('shop:status_changed', (payload) => {
+      if (payload && typeof payload.isAcceptingOrders === 'boolean') {
+        setShopProfile((prev) =>
+          prev ? { ...prev, isAcceptingOrders: payload.isAcceptingOrders } : prev
+        );
+      }
+      fetchOverview(true);
+    });
 
     return () => {
       unsubOrderCreated();
       unsubOrderConfirmed();
       unsubOrderDelivered();
       unsubSlipsChanged();
+      unsubShopStatus();
     };
-  }, [token, fetchOverview]);
+  }, [token, isAuthenticated, fetchOverview]);
 
   // Toggle Open/Closed Store status
   const handleToggleOperatingStatus = async () => {

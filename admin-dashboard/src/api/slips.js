@@ -48,3 +48,25 @@ export async function submitSlipQuotation(id, { quotedItems = [], operatorNotes 
     body: JSON.stringify({ quotedItems, operatorNotes })
   });
 }
+
+/**
+ * Confirms a shopping slip directly into a live confirmed Order (no OCR needed).
+ */
+export async function confirmSlipOrder(id, { itemsTotal = 0, itemsSummary = '', operatorNotes = '' } = {}) {
+  if (!id) throw new Error('Slip ID is required.');
+  return apiClient(`/slips/${id}/confirm`, {
+    method: 'POST',
+    body: JSON.stringify({ itemsTotal, itemsSummary, operatorNotes })
+  });
+}
+
+/**
+ * Cancels / declines a shopping slip.
+ */
+export async function cancelSlipOrder(id, reason = '') {
+  if (!id) throw new Error('Slip ID is required.');
+  return apiClient(`/slips/${id}/cancel`, {
+    method: 'PATCH',
+    body: JSON.stringify({ reason })
+  });
+}

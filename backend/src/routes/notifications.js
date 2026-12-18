@@ -3,6 +3,7 @@ const router = express.Router();
 const mongoose = require('mongoose');
 const { auth } = require('../middleware');
 const notificationService = require('../services/notificationService');
+const webPushService = require('../services/webPushService');
 const User = require('../models/User');
 
 /**
@@ -172,6 +173,107 @@ router.patch('/preferences', auth, async (req, res) => {
     res.json({ success: true, preferences: updated });
   } catch (err) {
     res.status(500).json({ message: 'Failed to update preferences', error: err.message });
+  }
+});
+
+/**
+ * GET /api/notifications/web-push/vapid-public-key
+ * Returns the VAPID public key for browser Service Worker PushManager subscription.
+ */
+router.get('/web-push/vapid-public-key', auth, (req, res) => {
+  const publicKey = webPushService.getPublicKey();
+  const enabled = webPushService.isEnabled();
+  res.json({ success: true, enabled, publicKey: enabled ? publicKey : '' });
+});
+
+/**
+ * POST /api/notifications/web-push/subscribe
+ * Stores or updates a browser PushSubscription on the authenticated user.
+ */
+router.post('/web-push/subscribe', auth, async (req, res) => {
+  try {
+    const sub = req.body?.subscription || req.body;
+    if (!sub || typeof sub.endpoint !== 'string' || !sub.endpoint.trim() || !sub.keys?.p256dh || !sub.keys?.auth) {
+      return res.status(400).json({ success: false, message: 'Valid browser PushSubscription is required.' });
+    }
+
+    const endpoint = sub.endpoint.trim();
+    const userAgent = String(req.headers['user-agent'] || '').slice(0, 240);
+
+    // Cross-user deduplication for shared browsers/devices
+    await User.updateMany(
+      { _id: { $ne: req.user._id } },
+      { $pull: { webPushSubscriptions: { endpoint } } }
+    );
+
+    await User.updateOne(
+      { _id: req.user._id },
+      { $pull: { webPushSubscriptions: { endpoint } } }
+    );
+
+    await User.updateOne(
+      { _id: req.user._id },
+      {
+        $push: {
+          webPushSubscriptions: {
+            $each: [{
+              endpoint,
+              expirationTime: sub.expirationTime ?? null,
+              keys: {
+                p256dh: String(sub.keys.p256dh),
+                auth: String(sub.keys.auth)
+              },
+              userAgent,
+              createdAt: new Date(),
+              updatedAt: new Date()
+            }],
+            $slice: -10
+          }
+        }
+      }
+    );
+
+    res.json({ success: true, message: 'Browser push subscription saved.' });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to save browser push subscription.', error: err.message });
+  }
+});
+
+/**
+ * POST /api/notifications/web-push/unsubscribe
+ * Removes a browser PushSubscription endpoint from the authenticated user.
+ */
+router.post('/web-push/unsubscribe', auth, async (req, res) => {
+  try {
+    const endpoint = req.body?.endpoint;
+    if (!endpoint || typeof endpoint !== 'string') {
+      return res.status(400).json({ success: false, message: 'Subscription endpoint is required.' });
+    }
+    await User.updateOne(
+      { _id: req.user._id },
+      { $pull: { webPushSubscriptions: { endpoint: endpoint.trim() } } }
+    );
+    res.json({ success: true, message: 'Browser push subscription removed.' });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to remove browser push subscription.', error: err.message });
+  }
+});
+
+/**
+ * POST /api/notifications/web-push/test
+ * Sends a test Web Push notification to the authenticated user's subscribed browsers.
+ */
+router.post('/web-push/test', auth, async (req, res) => {
+  try {
+    const result = await webPushService.sendWebPushToUsers([req.user._id], {
+      title: '🔔 JesFi Manager Test Alert',
+      body: 'Live browser & background notifications are active for your manager account.',
+      url: '/shop/orders',
+      tag: 'jesfi-manager-test'
+    });
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to send test Web Push.', error: err.message });
   }
 });
 

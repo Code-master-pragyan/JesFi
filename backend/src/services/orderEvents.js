@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const { getIO } = require('../socket');
 const notificationService = require('./notificationService');
+const webPushService = require('./webPushService');
 const User = require('../models/User');
 const Shop = require('../models/Shop');
 
@@ -170,6 +171,53 @@ function emitOrderCreated(order) {
         }
       } catch (err) {
         console.warn('[orderEvents] Failed to notify shopkeeper on order_created:', err.message);
+      }
+    })();
+  }
+
+  // Manager-wise Browser & Mobile PWA Web Push Notifications (for background / closed tabs)
+  const townObjectId = order.town?._id || order.town;
+  const managerOrConditions = [];
+  if (townObjectId && mongoose.Types.ObjectId.isValid(townObjectId)) {
+    managerOrConditions.push({ town: townObjectId });
+  }
+  if (targetShopIds.length > 0) {
+    managerOrConditions.push({ shop: { $in: targetShopIds } });
+  }
+
+  if (managerOrConditions.length > 0) {
+    (async () => {
+      try {
+        const managers = await User.find({
+          role: 'shop_manager',
+          isActive: true,
+          'webPushSubscriptions.0': { $exists: true },
+          $or: managerOrConditions
+        }).select('_id').lean();
+
+        if (managers.length > 0) {
+          const itemCount = Array.isArray(order.items)
+            ? order.items.reduce((acc, it) => acc + Math.max(1, Number(it.quantity) || 1), 0)
+            : 0;
+          const firstItemName = order.items?.[0]?.name || 'New Order';
+          const priceLabel = Math.round(Number(order.totalAmount || order.subtotal || 0));
+          const shopNames = Array.from(
+            new Set((order.items || []).map((it) => it.shopName).filter(Boolean))
+          ).join(', ');
+
+          await webPushService.sendWebPushToUsers(
+            managers.map((m) => m._id),
+            {
+              title: `🔔 New Order #${orderId.slice(-6).toUpperCase()} • ₹${priceLabel}`,
+              body: `${order.customerName || 'Customer'}${shopNames ? ` (${shopNames})` : ''} · ${itemCount} ${itemCount === 1 ? 'item' : 'items'} — ${firstItemName}`,
+              orderId,
+              url: `/shop/orders?highlight=${orderId}`,
+              tag: `jesfi-order-${orderId}`
+            }
+          );
+        }
+      } catch (err) {
+        console.warn('[orderEvents] Failed to send manager Web Push on order_created:', err.message);
       }
     })();
   }

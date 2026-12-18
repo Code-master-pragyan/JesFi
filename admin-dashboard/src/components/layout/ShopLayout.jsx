@@ -1,7 +1,22 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { isProductionPortalHost } from '../../utils/portalDomain';
+import socketService from '../../api/socket';
+import {
+  bindGlobalAudioUnlock,
+  isSoundEnabled,
+  setSoundEnabled,
+  playManagerOrderBell,
+  shouldAlertOrder,
+  subscribeAudioUnlock,
+  unlockManagerAudio
+} from '../../utils/managerNotificationSound';
+import {
+  enableManagerWebPush,
+  getWebPushStatus,
+  sendTestWebPush
+} from '../../api/webPush';
 import {
   LayoutDashboard,
   Store,
@@ -15,10 +30,12 @@ import {
   Menu,
   X,
   Building2,
-  ShieldCheck,
-  ChevronRight
+  ChevronRight,
+  Bell,
+  BellRing,
+  Volume2,
+  VolumeX
 } from 'lucide-react';
-import Badge from '../common/Badge';
 
 const NAV_ITEMS = [
   { path: '/shop', label: 'Town Overview', icon: LayoutDashboard, end: true },
@@ -31,9 +48,129 @@ const NAV_ITEMS = [
 ];
 
 export default function ShopLayout() {
-  const { user, shop, town, logout } = useAuth();
+  const { user, shop, town, token, logout } = useAuth();
   const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [soundOn, setSoundOn] = useState(() => isSoundEnabled());
+  const [audioReady, setAudioReady] = useState(false);
+  const [pushStatus, setPushStatus] = useState({ supported: false, permission: 'default', subscribed: false });
+  const [enablingAlerts, setEnablingAlerts] = useState(false);
+  const [liveAlert, setLiveAlert] = useState(null);
+
+  useEffect(() => {
+    bindGlobalAudioUnlock();
+    const unsubAudio = subscribeAudioUnlock((unlocked) => setAudioReady(unlocked));
+
+    let active = true;
+    getWebPushStatus().then(async (status) => {
+      if (!active) return;
+      setPushStatus(status);
+      if (status.supported && status.permission === 'granted' && token) {
+        const res = await enableManagerWebPush({ requestPermission: false }).catch(() => null);
+        if (active && res?.ok) {
+          setPushStatus({ supported: true, permission: 'granted', subscribed: true });
+        }
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubAudio();
+    };
+  }, [token]);
+
+  const handleIncomingOrderAlert = useCallback((payload) => {
+    const orderId = payload?.orderId || '';
+    if (!shouldAlertOrder(orderId)) return;
+
+    playManagerOrderBell();
+
+    const itemCount = Array.isArray(payload?.items)
+      ? payload.items.reduce((acc, it) => acc + Math.max(1, Number(it.quantity) || 1), 0)
+      : 0;
+    const priceLabel = Math.round(Number(payload?.totalAmount || payload?.subtotal || 0));
+    const shopNames = Array.from(
+      new Set((payload?.items || []).map((it) => it.shopName).filter(Boolean))
+    ).join(', ');
+
+    setLiveAlert({
+      orderId,
+      customerName: payload?.customerName || 'Customer',
+      priceLabel,
+      itemCount,
+      shopNames
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!liveAlert) return;
+    const timer = setTimeout(() => setLiveAlert(null), 12000);
+    return () => clearTimeout(timer);
+  }, [liveAlert]);
+
+  useEffect(() => {
+    if (!token) return;
+    socketService.connect(token);
+
+    const unsubCreated = socketService.on('order:created', handleIncomingOrderAlert);
+    const unsubShopOrder = socketService.on('shop:new_order', handleIncomingOrderAlert);
+
+    const onSwMessage = (event) => {
+      if (event?.data?.type === 'JESFI_PUSH_ORDER') {
+        if (shouldAlertOrder(event.data.orderId)) {
+          playManagerOrderBell();
+        }
+      }
+    };
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+    }
+
+    return () => {
+      unsubCreated();
+      unsubShopOrder();
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      }
+    };
+  }, [token, handleIncomingOrderAlert]);
+
+  const handleEnableAlerts = async () => {
+    setEnablingAlerts(true);
+    try {
+      await unlockManagerAudio();
+      setSoundEnabled(true);
+      setSoundOn(true);
+      await playManagerOrderBell(true);
+
+      const res = await enableManagerWebPush({ requestPermission: true });
+      const status = await getWebPushStatus();
+      setPushStatus(status);
+      if (res?.ok) {
+        await sendTestWebPush().catch(() => {});
+      }
+    } finally {
+      setEnablingAlerts(false);
+    }
+  };
+
+  const handleToggleSound = async () => {
+    const next = !soundOn;
+    setSoundEnabled(next);
+    setSoundOn(next);
+    if (next) {
+      await unlockManagerAudio();
+      await playManagerOrderBell(true);
+    }
+  };
+
+  const handleTestAlert = async () => {
+    await unlockManagerAudio();
+    await playManagerOrderBell(true);
+    if (pushStatus.subscribed) {
+      await sendTestWebPush().catch(() => {});
+    }
+  };
 
   const handleLogout = async () => {
     await logout();
@@ -64,13 +201,38 @@ export default function ShopLayout() {
             </div>
           </div>
         </Link>
-        <button
-          onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-          className="p-2 text-gray-200 hover:text-white rounded-lg hover:bg-zinc-800 transition min-w-[40px] min-h-[40px] flex items-center justify-center"
-          aria-label="Toggle navigation menu"
-        >
-          {mobileMenuOpen ? <X size={20} /> : <Menu size={20} />}
-        </button>
+        <div className="flex items-center gap-1.5">
+          {!pushStatus.subscribed ? (
+            <button
+              type="button"
+              onClick={handleEnableAlerts}
+              disabled={enablingAlerts}
+              className="px-2.5 py-1.5 rounded-lg bg-[#FFE500] text-[#171717] text-[11px] font-black flex items-center gap-1 shadow-sm active:scale-95 transition"
+            >
+              <BellRing size={13} />
+              <span>{enablingAlerts ? 'Enabling...' : 'Enable Alerts'}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleToggleSound}
+              title={soundOn ? 'Order sound ON' : 'Order sound muted'}
+              className={`px-2 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition ${
+                soundOn ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' : 'bg-zinc-800 text-zinc-400'
+              }`}
+            >
+              {soundOn ? <Volume2 size={14} /> : <VolumeX size={14} />}
+              <span>{soundOn ? (audioReady ? 'Sound' : 'Tap Sound') : 'Muted'}</span>
+            </button>
+          )}
+          <button
+            onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+            className="p-2 text-gray-200 hover:text-white rounded-lg hover:bg-zinc-800 transition min-w-[40px] min-h-[40px] flex items-center justify-center"
+            aria-label="Toggle navigation menu"
+          >
+            {mobileMenuOpen ? <X size={20} /> : <Menu size={20} />}
+          </button>
+        </div>
       </div>
 
       {/* Mobile Backdrop Overlay */}
@@ -191,6 +353,50 @@ export default function ShopLayout() {
           </div>
 
           <div className="flex items-center gap-3">
+            {/* Desktop Order Alert & Sound Controls */}
+            <div className="flex items-center gap-2">
+              {!pushStatus.subscribed ? (
+                <button
+                  type="button"
+                  onClick={handleEnableAlerts}
+                  disabled={enablingAlerts}
+                  className="px-3 py-1.5 rounded-xl bg-[#FFE500] hover:bg-[#f5dc00] text-[#171717] text-xs font-extrabold flex items-center gap-1.5 shadow-xs transition"
+                >
+                  <BellRing size={14} />
+                  <span>{enablingAlerts ? 'Enabling...' : 'Enable Order Alerts'}</span>
+                </button>
+              ) : (
+                <span className="px-2.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold flex items-center gap-1.5">
+                  <Bell size={13} />
+                  Background Push Active
+                </span>
+              )}
+
+              <button
+                type="button"
+                onClick={handleToggleSound}
+                className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold flex items-center gap-1.5 transition ${
+                  soundOn
+                    ? 'bg-slate-50 border-slate-200 text-[#171717] hover:bg-slate-100'
+                    : 'bg-red-50 border-red-200 text-red-700'
+                }`}
+              >
+                {soundOn ? <Volume2 size={14} /> : <VolumeX size={14} />}
+                <span>{soundOn ? (audioReady ? 'Sound On' : 'Tap to Unlock Sound') : 'Sound Muted'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleTestAlert}
+                className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-[11px] font-bold transition"
+                title="Test notification sound and browser push"
+              >
+                Test Alert
+              </button>
+            </div>
+
+            <div className="h-6 w-px bg-slate-200" />
+
             <div className="text-right">
               <div className="text-xs font-bold text-[#171717]">{user?.name}</div>
               <div className="text-[10px] text-gray-400 font-semibold uppercase tracking-wider">
@@ -199,6 +405,45 @@ export default function ShopLayout() {
             </div>
           </div>
         </header>
+
+        {/* Live Floating New Order Banner */}
+        {liveAlert && (
+          <div className="fixed top-14 md:top-16 right-3 left-3 md:left-auto md:right-6 z-50 md:w-96 bg-[#171717] text-white rounded-2xl p-4 shadow-2xl border border-zinc-700 flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[#FFE500] text-[#171717] flex items-center justify-center shrink-0">
+              <BellRing size={20} />
+            </div>
+            <div className="flex-1 min-w-0">
+              <div className="text-xs font-black text-[#FFE500] uppercase tracking-wider">
+                New Order #{String(liveAlert.orderId).slice(-6).toUpperCase()}
+              </div>
+              <div className="text-sm font-bold text-white truncate mt-0.5">
+                {liveAlert.customerName} &bull; ₹{liveAlert.priceLabel}
+              </div>
+              <div className="text-[11px] text-zinc-300 truncate">
+                {liveAlert.shopNames || `${liveAlert.itemCount} items`}
+              </div>
+              <div className="mt-2.5 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLiveAlert(null);
+                    navigate('/shop/orders');
+                  }}
+                  className="px-3 py-1 rounded-lg bg-[#FFE500] text-[#171717] text-xs font-black"
+                >
+                  Open Orders
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLiveAlert(null)}
+                  className="px-2.5 py-1 rounded-lg bg-zinc-800 text-zinc-300 text-xs font-bold"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Dynamic Route Outlet */}
         <main className="flex-1 p-3.5 sm:p-6 md:p-8 max-w-7xl mx-auto w-full pb-24 md:pb-8">

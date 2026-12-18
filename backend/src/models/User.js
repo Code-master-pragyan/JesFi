@@ -131,6 +131,18 @@ const userSchema = new mongoose.Schema({
     platform: { type: String, enum: ['android', 'ios', 'web'], default: 'android' },
     createdAt: { type: Date, default: Date.now }
   }],
+  // Browser Web Push (VAPID) subscriptions for Manager Dashboard (Desktop & Mobile PWA)
+  webPushSubscriptions: [{
+    endpoint: { type: String, required: true },
+    expirationTime: { type: Number, default: null },
+    keys: {
+      p256dh: { type: String, required: true },
+      auth: { type: String, required: true }
+    },
+    userAgent: { type: String, default: '' },
+    createdAt: { type: Date, default: Date.now },
+    updatedAt: { type: Date, default: Date.now }
+  }],
   notificationPreferences: {
     orderUpdates: { type: Boolean, default: true },
     slipUpdates: { type: Boolean, default: true },

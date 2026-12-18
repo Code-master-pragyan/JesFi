@@ -149,27 +149,6 @@ export default function ShopOrders() {
     }, 4000);
   };
 
-  // Play audio chime on new orders
-  const playNewOrderChime = useCallback(() => {
-    if (!audioEnabled) return;
-    try {
-      const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(587.33, audioCtx.currentTime); // D5
-      osc.frequency.setValueAtTime(880, audioCtx.currentTime + 0.15); // A5
-      gain.gain.setValueAtTime(0.15, audioCtx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.5);
-      osc.connect(gain);
-      gain.connect(audioCtx.destination);
-      osc.start();
-      osc.stop(audioCtx.currentTime + 0.5);
-    } catch {
-      // AudioContext unavailable or blocked by browser autoplay policy
-    }
-  }, [audioEnabled]);
-
   // Load orders from backend
   const fetchOrders = useCallback(async (isSilent = false) => {
     if (!isSilent) setLoading(true);
@@ -211,14 +190,14 @@ export default function ShopOrders() {
       setSocketConnected(status === 'connected');
     });
 
-    // Listen to new orders incoming to this shop
+    // Listen to new orders incoming to this shop or town (sound & banner handled globally in ShopLayout)
     const unsubNewOrder = socketService.on('shop:new_order', (payload) => {
-      playNewOrderChime();
-      showToast(`🔔 New Order #${payload.orderId.slice(-6).toUpperCase()} received from ${payload.customerName}!`, 'info');
+      showToast(`New Order #${payload.orderId.slice(-6).toUpperCase()} received from ${payload.customerName}!`, 'info');
       fetchOrders(true);
     });
 
-    const unsubOrderCreated = socketService.on('order:created', () => {
+    const unsubOrderCreated = socketService.on('order:created', (payload) => {
+      showToast(`New Order #${payload.orderId.slice(-6).toUpperCase()} received from ${payload.customerName}!`, 'info');
       fetchOrders(true);
     });
 
@@ -264,7 +243,7 @@ export default function ShopOrders() {
       unsubDelivered();
       unsubCancelled();
     };
-  }, [token, fetchOrders, playNewOrderChime]);
+  }, [token, fetchOrders]);
 
   // Handle Order Inspection
   const handleOpenOrder = async (order) => {

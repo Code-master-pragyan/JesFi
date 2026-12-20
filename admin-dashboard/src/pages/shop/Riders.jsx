@@ -12,11 +12,9 @@ import EmptyState from '../../components/common/EmptyState';
 import {
   Truck,
   Search,
-  Filter,
   RefreshCw,
   Phone,
   Mail,
-  User,
   CheckCircle2,
   Clock,
   AlertCircle,
@@ -24,18 +22,37 @@ import {
   Radio,
   ArrowUpDown,
   Navigation,
-  X
+  X,
+  Building2,
+  Users
 } from 'lucide-react';
+
+function isRiderOnDelivery(rider) {
+  return (
+    rider?.deliveryStatus === 'on_delivery' ||
+    rider?.availabilityStatus === 'busy' ||
+    (rider?.assignedOrdersCount || 0) > 0 ||
+    (rider?.activeDeliveriesCount || 0) > 0
+  );
+}
+
+function getEntityId(val) {
+  if (!val) return '';
+  if (typeof val === 'object') return String(val._id || val.id || '');
+  return String(val);
+}
 
 export default function ShopRiders() {
   const { user, shop, town, token } = useAuth();
-  const shopName = shop?.name || user?.shop?.name || 'Assigned Shop';
   const townName = town?.name || (typeof shop?.town === 'object' ? shop?.town?.name : null) || 'Designated Town';
+  const targetTownId = getEntityId(town) || getEntityId(shop?.town) || getEntityId(user?.town);
 
   const [riders, setRiders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
+  const [riderCategory, setRiderCategory] = useState('town'); // 'town' | 'all'
+  const [hasInitializedCategory, setHasInitializedCategory] = useState(false);
   const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'available' | 'busy'
   const [sortOrder, setSortOrder] = useState('name'); // 'name' | 'workload'
 
@@ -56,13 +73,21 @@ export default function ShopRiders() {
     setError(null);
     try {
       const data = await getTownRiders();
-      setRiders(Array.isArray(data) ? data : []);
+      const list = Array.isArray(data) ? data : [];
+      setRiders(list);
+      if (!isSilent && !hasInitializedCategory) {
+        const hasTownMatch = targetTownId
+          ? list.some((r) => getEntityId(r.town) === targetTownId)
+          : false;
+        setRiderCategory(hasTownMatch ? 'town' : 'all');
+        setHasInitializedCategory(true);
+      }
     } catch (err) {
       setError(err.message || 'Failed to load town delivery partners.');
     } finally {
       if (!isSilent) setLoading(false);
     }
-  }, []);
+  }, [targetTownId, hasInitializedCategory]);
 
   useEffect(() => {
     fetchRiders();
@@ -92,26 +117,37 @@ export default function ShopRiders() {
       fetchRiders(true);
     });
 
+    const unsubCancelled = socketService.on('order:cancelled', () => {
+      fetchRiders(true);
+    });
+
     return () => {
       unsubStatus();
       unsubAssigned();
       unsubPickedUp();
       unsubDelivered();
+      unsubCancelled();
     };
   }, [token, fetchRiders]);
 
-  // Calculate real backend-derived KPI metrics
-  const totalRiders = riders.length;
-  const availableRiders = riders.filter((r) => r.availabilityStatus === 'available').length;
-  const busyRiders = riders.filter((r) => r.availabilityStatus === 'busy').length;
-  const currentlyAssignedTasks = riders.reduce((acc, r) => acc + (r.assignedOrdersCount || 0), 0);
-  const activeDeliveries = riders.reduce((acc, r) => acc + (r.activeDeliveriesCount || 0), 0);
+  // Split riders into Town Riders vs All Riders
+  const townRiders = targetTownId
+    ? riders.filter((r) => getEntityId(r.town) === targetTownId)
+    : [];
+  const categoryRiders = riderCategory === 'town' ? townRiders : riders;
+
+  // Calculate real backend-derived KPI metrics for active category
+  const totalRiders = categoryRiders.length;
+  const availableRiders = categoryRiders.filter((r) => !isRiderOnDelivery(r)).length;
+  const busyRiders = categoryRiders.filter((r) => isRiderOnDelivery(r)).length;
+  const activeDeliveries = categoryRiders.reduce((acc, r) => acc + (r.assignedOrdersCount || r.activeDeliveriesCount || 0), 0);
 
   // Filter riders
-  const filteredRiders = riders.filter((r) => {
+  const filteredRiders = categoryRiders.filter((r) => {
+    const onDelivery = isRiderOnDelivery(r);
     // Status filter
-    if (statusFilter === 'available' && r.availabilityStatus !== 'available') return false;
-    if (statusFilter === 'busy' && r.availabilityStatus !== 'busy') return false;
+    if (statusFilter === 'available' && onDelivery) return false;
+    if (statusFilter === 'busy' && !onDelivery) return false;
 
     // Search query
     if (searchTerm.trim()) {
@@ -119,16 +155,20 @@ export default function ShopRiders() {
       const matchName = r.name?.toLowerCase().includes(term);
       const matchPhone = r.phone?.includes(term);
       const matchEmail = r.email?.toLowerCase().includes(term);
-      return matchName || matchPhone || matchEmail;
+      const matchTown = r.town?.name?.toLowerCase().includes(term);
+      return matchName || matchPhone || matchEmail || matchTown;
     }
     return true;
   });
 
-  // Sort riders
+  // Sort riders (default: Inactive/free riders first, then alphabetically or by workload)
   const sortedRiders = [...filteredRiders].sort((a, b) => {
     if (sortOrder === 'workload') {
       return (b.assignedOrdersCount || 0) - (a.assignedOrdersCount || 0);
     }
+    const aBusy = isRiderOnDelivery(a) ? 1 : 0;
+    const bBusy = isRiderOnDelivery(b) ? 1 : 0;
+    if (aBusy !== bBusy) return aBusy - bBusy;
     return (a.name || '').localeCompare(b.name || '');
   });
 
@@ -181,18 +221,20 @@ export default function ShopRiders() {
           </div>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-2xl font-black text-[#171717]">{totalRiders}</span>
-            <span className="text-xs text-gray-500 font-medium">All Towns</span>
+            <span className="text-xs text-gray-500 font-medium">
+              {riderCategory === 'town' ? townName : 'All Towns'}
+            </span>
           </div>
         </Card>
 
-        <Card className="p-4 border-l-4 border-l-green-500 bg-white">
+        <Card className="p-4 border-l-4 border-l-slate-400 bg-white">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-gray-500 uppercase tracking-wider">Available</span>
-            <CheckCircle2 size={16} className="text-green-500" />
+            <span className="text-xs font-bold text-gray-500 uppercase tracking-wider">Inactive (Free)</span>
+            <CheckCircle2 size={16} className="text-emerald-500" />
           </div>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-2xl font-black text-[#171717]">{availableRiders}</span>
-            <span className="text-xs text-green-600 font-semibold">Ready for Dispatch</span>
+            <span className="text-xs text-emerald-700 font-semibold">Not in Delivery</span>
           </div>
         </Card>
 
@@ -221,13 +263,42 @@ export default function ShopRiders() {
 
       {/* Filter and Search Bar */}
       <div className="bg-white rounded-2xl border border-gray-200 p-4 space-y-4 shadow-xs">
+        {/* Category Switcher: Town Riders vs All Riders */}
+        <div className="flex flex-wrap items-center gap-2 pb-3 border-b border-gray-100">
+          <span className="text-xs font-bold text-gray-500 uppercase tracking-wider mr-1">Category:</span>
+          <button
+            type="button"
+            onClick={() => setRiderCategory('town')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 border ${
+              riderCategory === 'town'
+                ? 'bg-[#FFE500]/20 border-[#FFE500] text-[#171717]'
+                : 'bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100'
+            }`}
+          >
+            <Building2 size={14} />
+            <span>Town Riders ({townRiders.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setRiderCategory('all')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 border ${
+              riderCategory === 'all'
+                ? 'bg-[#FFE500]/20 border-[#FFE500] text-[#171717]'
+                : 'bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100'
+            }`}
+          >
+            <Users size={14} />
+            <span>All Riders ({riders.length})</span>
+          </button>
+        </div>
+
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
           {/* Search Box */}
           <div className="relative flex-1 max-w-md">
             <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
             <input
               type="text"
-              placeholder="Search rider by name, phone, or email..."
+              placeholder="Search rider by name, phone, email, or town..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               className="w-full pl-10 pr-4 py-2 text-xs font-medium border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#FFE500] bg-gray-50 focus:bg-white"
@@ -259,7 +330,7 @@ export default function ShopRiders() {
                   statusFilter === 'available' ? 'bg-white text-[#171717] shadow-xs' : 'text-gray-600 hover:text-gray-900'
                 }`}
               >
-                Available ({availableRiders})
+                Inactive ({availableRiders})
               </button>
               <button
                 onClick={() => setStatusFilter('busy')}
@@ -267,7 +338,7 @@ export default function ShopRiders() {
                   statusFilter === 'busy' ? 'bg-white text-[#171717] shadow-xs' : 'text-gray-600 hover:text-gray-900'
                 }`}
               >
-                Busy ({busyRiders})
+                On Delivery ({busyRiders})
               </button>
             </div>
 
@@ -300,16 +371,28 @@ export default function ShopRiders() {
       ) : sortedRiders.length === 0 ? (
         <EmptyState
           icon={Truck}
-          title={searchTerm ? 'No matching riders found' : 'No delivery partners in town'}
+          title={
+            searchTerm
+              ? 'No matching riders found'
+              : riderCategory === 'town'
+                ? `No riders stationed in ${townName}`
+                : 'No delivery partners available'
+          }
           description={
             searchTerm
               ? `No riders matched "${searchTerm}". Try another keyword or clear search.`
-              : `There are currently no active delivery partners stationed in ${townName}.`
+              : riderCategory === 'town'
+                ? `There are currently no active delivery partners stationed in ${townName}. Switch to All Riders to view the full fleet.`
+                : 'There are currently no active delivery partners available.'
           }
           action={
             searchTerm ? (
               <Button variant="secondary" size="sm" onClick={() => setSearchTerm('')}>
                 Clear Search
+              </Button>
+            ) : riderCategory === 'town' && riders.length > 0 ? (
+              <Button variant="primary" size="sm" onClick={() => setRiderCategory('all')}>
+                View All Riders ({riders.length})
               </Button>
             ) : null
           }
@@ -318,7 +401,7 @@ export default function ShopRiders() {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {sortedRiders.map((rider) => {
             const rId = rider._id || rider.id;
-            const isBusy = rider.availabilityStatus === 'busy';
+            const isBusy = isRiderOnDelivery(rider);
 
             return (
               <div
@@ -334,12 +417,12 @@ export default function ShopRiders() {
                     <div>
                       <h4 className="font-extrabold text-[#171717] text-base leading-snug">{rider.name}</h4>
                       <p className="text-xs text-gray-500 mt-0.5">
-                        Station: <span className="font-semibold text-gray-700">{rider.town?.name || townName}</span>
+                        Station: <span className="font-semibold text-gray-700">{rider.town?.name || 'All Towns'}</span>
                       </p>
                     </div>
                   </div>
-                  <Badge variant={isBusy ? 'warning' : 'success'}>
-                    {isBusy ? 'On Delivery' : 'Available'}
+                  <Badge variant={isBusy ? 'warning' : 'neutral'}>
+                    {isBusy ? 'On Delivery' : 'Inactive'}
                   </Badge>
                 </div>
 

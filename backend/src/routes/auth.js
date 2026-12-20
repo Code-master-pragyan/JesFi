@@ -978,7 +978,7 @@ router.get('/riders', auth, allow('super_admin', 'shop_manager'), async (req, re
       {
         $match: {
           rider: { $in: riderIds },
-          status: { $in: ['ready_for_pickup', 'out_for_delivery'] }
+          status: { $in: ['confirmed', 'preparing', 'ready_for_pickup', 'out_for_delivery'] }
         }
       },
       {
@@ -1009,8 +1009,10 @@ router.get('/riders', auth, allow('super_admin', 'shop_manager'), async (req, re
         lastLocationUpdatedAt: null
       };
 
-      // Availability status: Available if 0 active deliveries, Busy if currently delivering
-      const availabilityStatus = stats.activeDeliveriesCount > 0 ? 'busy' : 'available';
+      // Mark rider as busy / on_delivery as soon as selected for an active order or out for delivery
+      const isOnDelivery = stats.assignedOrdersCount > 0 || stats.activeDeliveriesCount > 0;
+      const availabilityStatus = isOnDelivery ? 'busy' : 'available';
+      const deliveryStatus = isOnDelivery ? 'on_delivery' : 'inactive';
 
       return {
         _id: r._id,
@@ -1021,6 +1023,7 @@ router.get('/riders', auth, allow('super_admin', 'shop_manager'), async (req, re
         town: r.town,
         isActive: r.isActive,
         availabilityStatus,
+        deliveryStatus,
         assignedOrdersCount: stats.assignedOrdersCount,
         activeDeliveriesCount: stats.activeDeliveriesCount,
         lastLocation: stats.lastLocationUpdatedAt ? {

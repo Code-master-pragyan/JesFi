@@ -1999,6 +1999,13 @@ router.patch('/:orderId/assign-rider', auth, allow('shop_manager', 'super_admin'
         const tId = order.town._id ? order.town._id.toString() : order.town.toString();
         io.to(`town:${tId}`).emit('order:rider_assigned', payload);
       }
+      if (rider.town) {
+        const riderTownId = rider.town._id ? rider.town._id.toString() : rider.town.toString();
+        const orderTownId = order.town ? (order.town._id ? order.town._id.toString() : order.town.toString()) : '';
+        if (riderTownId && riderTownId !== orderTownId) {
+          io.to(`town:${riderTownId}`).emit('order:rider_assigned', payload);
+        }
+      }
     });
 
     res.json({

@@ -1299,7 +1299,7 @@ router.get('/riders', async (req, res) => {
     const ridersWithStats = await Promise.all(riders.map(async (r) => {
       const activeDeliveries = await Order.countDocuments({
         rider: r._id,
-        status: { $in: ['ready_for_pickup', 'out_for_delivery'] }
+        status: { $in: ['confirmed', 'preparing', 'ready_for_pickup', 'out_for_delivery'] }
       });
       return { ...r, activeDeliveries };
     }));

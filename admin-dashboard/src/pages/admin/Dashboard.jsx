@@ -425,7 +425,7 @@ export default function AdminDashboard() {
                           </option>
                           {riders.map((r) => (
                             <option key={r._id || r.id} value={r._id || r.id}>
-                              {r.name} ({r.phone})
+                              {r.name} ({r.town?.name || 'All Towns'}) · {(r.activeDeliveries || 0) > 0 ? 'On Delivery' : 'Inactive'}
                             </option>
                           ))}
                         </select>

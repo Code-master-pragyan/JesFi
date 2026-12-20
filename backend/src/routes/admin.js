@@ -15,6 +15,7 @@ const { geocodeAddress } = require('../services/geocodingService');
 const notificationService = require('../services/notificationService');
 const deliveryPricingService = require('../services/deliveryPricingService');
 const { syncShopkeeperForShop } = require('../services/shopkeeperAccountService');
+const { getRiderDailyTravelStats } = require('../services/riderMetricsService');
 const { singleImage } = require('../middleware/upload');
 const { uploadImageBuffer, isConfigured: isCloudinaryConfigured } = require('../services/cloudinary');
 const { cloudinary } = require('../config/cloudinary');
@@ -404,7 +405,8 @@ router.post('/shops', async (req, res) => {
       manager,
       commissionRate,
       isActive,
-      operatingHours
+      operatingHours,
+      notes
     } = req.body;
 
     // Validate required fields
@@ -476,6 +478,7 @@ router.post('/shops', async (req, res) => {
       commissionRate: commRate,
       isActive: isActive !== undefined ? Boolean(isActive) : true,
       operatingHours: operatingHours || { opensAt: '08:00', closesAt: '21:00' },
+      notes: String(notes || '').trim(),
       image: resolvedImage,
       logo: resolvedImage
     });
@@ -645,6 +648,7 @@ router.patch('/shops/:shopId', async (req, res) => {
       operatingHours,
       manager,
       town,
+      notes,
       image,
       logo
     } = req.body;
@@ -655,6 +659,7 @@ router.patch('/shops/:shopId', async (req, res) => {
     if (shopkeeperName !== undefined) shop.shopkeeperName = String(shopkeeperName || '').trim();
     if (shopkeeperEmail !== undefined) shop.shopkeeperEmail = String(shopkeeperEmail || '').trim().toLowerCase();
     if (shopkeeperPhone !== undefined) shop.shopkeeperPhone = String(shopkeeperPhone || '').trim();
+    if (notes !== undefined) shop.notes = String(notes || '').trim();
     if (image !== undefined || logo !== undefined) {
       const resolvedImage = String(image !== undefined ? image : logo).trim();
       shop.image = resolvedImage;
@@ -1295,17 +1300,87 @@ router.get('/riders', async (req, res) => {
         .lean()
     ]);
 
-    // Attach active deliveries count for each rider
-    const ridersWithStats = await Promise.all(riders.map(async (r) => {
-      const activeDeliveries = await Order.countDocuments({
-        rider: r._id,
-        status: { $in: ['confirmed', 'preparing', 'ready_for_pickup', 'out_for_delivery'] }
-      });
-      return { ...r, activeDeliveries };
-    }));
+    // Attach active/completed stats, pending COD, and per-day pickup-to-delivery KM
+    const riderIds = riders.map((r) => r._id);
+    const [orderAgg, dailyReport] = await Promise.all([
+      riderIds.length > 0
+        ? Order.aggregate([
+            { $match: { rider: { $in: riderIds } } },
+            {
+              $group: {
+                _id: '$rider',
+                activeDeliveriesCount: {
+                  $sum: {
+                    $cond: [
+                      { $in: ['$status', ['confirmed', 'preparing', 'ready_for_pickup', 'out_for_delivery']] },
+                      1,
+                      0
+                    ]
+                  }
+                },
+                completedDeliveriesCount: {
+                  $sum: { $cond: [{ $eq: ['$status', 'delivered'] }, 1, 0] }
+                },
+                pendingCodAmount: {
+                  $sum: {
+                    $cond: [
+                      {
+                        $and: [
+                          { $eq: ['$status', 'delivered'] },
+                          { $eq: ['$payment.method', 'COD'] },
+                          { $eq: ['$payment.depositStatus', 'held_by_rider'] }
+                        ]
+                      },
+                      '$totalAmount',
+                      0
+                    ]
+                  }
+                }
+              }
+            }
+          ])
+        : Promise.resolve([]),
+      getRiderDailyTravelStats(riderIds, req.query.date)
+    ]);
+
+    const aggMap = {};
+    orderAgg.forEach((row) => {
+      aggMap[String(row._id)] = row;
+    });
+
+    const ridersWithStats = riders.map((r) => {
+      const rKey = String(r._id);
+      const oStats = aggMap[rKey] || {
+        activeDeliveriesCount: 0,
+        completedDeliveriesCount: 0,
+        pendingCodAmount: 0
+      };
+      const dailyStats = dailyReport.byRiderId[rKey] || {
+        dailyDistanceKm: 0,
+        dailyDeliveredCount: 0,
+        dailyTrips: []
+      };
+
+      return {
+        ...r,
+        activeDeliveries: oStats.activeDeliveriesCount,
+        dailyDate: dailyReport.dateStr,
+        dailyDistanceKm: dailyStats.dailyDistanceKm,
+        dailyDeliveredCount: dailyStats.dailyDeliveredCount,
+        dailyTrips: dailyStats.dailyTrips,
+        stats: {
+          activeDeliveriesCount: oStats.activeDeliveriesCount,
+          completedDeliveriesCount: oStats.completedDeliveriesCount,
+          pendingCodAmount: oStats.pendingCodAmount,
+          dailyDistanceKm: dailyStats.dailyDistanceKm,
+          dailyDeliveredCount: dailyStats.dailyDeliveredCount
+        }
+      };
+    });
 
     res.json({
       success: true,
+      selectedDate: dailyReport.dateStr,
       count: ridersWithStats.length,
       total,
       page,
@@ -1314,7 +1389,7 @@ router.get('/riders', async (req, res) => {
       data: ridersWithStats
     });
   } catch (err) {
-    res.status(500).json({ success: false, message: 'Failed to retrieve riders.', error: err.message });
+    res.status(err.status || 500).json({ success: false, message: err.message || 'Failed to retrieve riders.', error: err.message });
   }
 });
 

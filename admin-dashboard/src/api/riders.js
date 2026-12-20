@@ -9,9 +9,12 @@ import apiClient from './client';
  * @param {string} [townId] - Super Admin optional town filter
  * @returns {Promise<Array<{ _id: string, name: string, phone: string, email: string, town: object, isActive: boolean, availabilityStatus: string, assignedOrdersCount: number, activeDeliveriesCount: number, lastLocation: object }>>}
  */
-export async function getTownRiders(townId) {
-  const query = townId ? `?townId=${encodeURIComponent(townId)}` : '';
-  return apiClient(`/auth/riders${query}`, { method: 'GET' });
+export async function getTownRiders(townId, date) {
+  const params = new URLSearchParams();
+  if (townId) params.set('townId', townId);
+  if (date) params.set('date', date);
+  const qs = params.toString();
+  return apiClient(`/auth/riders${qs ? `?${qs}` : ''}`, { method: 'GET' });
 }
 
 /**

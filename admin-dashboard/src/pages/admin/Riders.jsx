@@ -14,8 +14,12 @@ import {
   AlertCircle,
   Package,
   CheckCircle,
-  Users
+  Users,
+  Route
 } from 'lucide-react';
+import RiderDateFilterBar from '../../components/riders/RiderDateFilterBar';
+import RiderTripsModal from '../../components/riders/RiderTripsModal';
+import { getTodayIstDateStr, formatDateDisplayLabel, formatKm } from '../../utils/dateUtils';
 import PageHeader from '../../components/common/PageHeader';
 import Card from '../../components/common/Card';
 import Badge from '../../components/common/Badge';
@@ -46,6 +50,8 @@ export default function AdminRiders() {
   const [search, setSearch] = useState('');
   const [selectedTown, setSelectedTown] = useState('');
   const [selectedStatus, setSelectedStatus] = useState('');
+  const [selectedDate, setSelectedDate] = useState(getTodayIstDateStr());
+  const [tripsModalRider, setTripsModalRider] = useState(null);
   const [userRoleFilter, setUserRoleFilter] = useState('customer');
   const [roleCounts, setRoleCounts] = useState({
     all: 0,
@@ -97,6 +103,7 @@ export default function AdminRiders() {
         search: search.trim(),
         town: selectedTown,
         isActive: selectedStatus,
+        date: selectedDate,
         page,
         limit: 10
       });
@@ -147,7 +154,7 @@ export default function AdminRiders() {
     } else {
       fetchUsers();
     }
-  }, [page, activeTab, selectedTown, selectedStatus, userRoleFilter]);
+  }, [page, activeTab, selectedTown, selectedStatus, selectedDate, userRoleFilter]);
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
@@ -345,6 +352,45 @@ export default function AdminRiders() {
         </button>
       </div>
 
+      {/* Per-Day Delivery KM Date Selector & Summary */}
+      {activeTab === 'riders' && (
+        <div className="space-y-3">
+          <RiderDateFilterBar
+            selectedDate={selectedDate}
+            onChangeDate={(nextDate) => {
+              setSelectedDate(nextDate);
+              setPage(1);
+            }}
+          />
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            <Card className="p-3.5 bg-white border-l-4 border-l-blue-500">
+              <span className="text-[11px] font-bold text-slate-500 uppercase block">
+                Fleet Delivery KM ({formatDateDisplayLabel(selectedDate)})
+              </span>
+              <span className="text-xl font-black text-slate-900 mt-1 block font-mono">
+                {formatKm(riders.reduce((sum, r) => sum + (Number(r.dailyDistanceKm) || 0), 0))}
+              </span>
+            </Card>
+            <Card className="p-3.5 bg-white border-l-4 border-l-emerald-500">
+              <span className="text-[11px] font-bold text-slate-500 uppercase block">
+                Completed Deliveries ({formatDateDisplayLabel(selectedDate)})
+              </span>
+              <span className="text-xl font-black text-emerald-700 mt-1 block font-mono">
+                {riders.reduce((sum, r) => sum + (Number(r.dailyDeliveredCount) || 0), 0)}
+              </span>
+            </Card>
+            <Card className="p-3.5 bg-white border-l-4 border-l-amber-500 col-span-2 sm:col-span-1">
+              <span className="text-[11px] font-bold text-slate-500 uppercase block">
+                Active Riders on Page
+              </span>
+              <span className="text-xl font-black text-slate-900 mt-1 block font-mono">
+                {riders.filter((r) => r.isActive).length} / {riders.length}
+              </span>
+            </Card>
+          </div>
+        </div>
+      )}
+
       {/* Filters Bar */}
       <Card>
         <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
@@ -439,6 +485,7 @@ export default function AdminRiders() {
                   <th className="py-3.5 px-6">Contact</th>
                   <th className="py-3.5 px-6">Assigned Town</th>
                   <th className="py-3.5 px-6">Active Deliveries</th>
+                  <th className="py-3.5 px-6">KM ({formatDateDisplayLabel(selectedDate)})</th>
                   <th className="py-3.5 px-6">Completed</th>
                   <th className="py-3.5 px-6">COD Held</th>
                   <th className="py-3.5 px-6">Status</th>
@@ -448,7 +495,7 @@ export default function AdminRiders() {
               <tbody className="divide-y divide-slate-100 text-xs">
                 {riders.length === 0 ? (
                   <tr>
-                    <td colSpan="8" className="py-12 text-center text-slate-400 font-semibold">
+                    <td colSpan="9" className="py-12 text-center text-slate-400 font-semibold">
                       {loading ? 'Loading delivery fleet...' : 'No riders found.'}
                     </td>
                   </tr>
@@ -476,6 +523,20 @@ export default function AdminRiders() {
                         }`}>
                           {r.stats?.activeDeliveriesCount ?? r.activeDeliveries ?? 0} active
                         </span>
+                      </td>
+                      <td className="py-4 px-6">
+                        <button
+                          type="button"
+                          onClick={() => setTripsModalRider(r)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-900 border border-blue-200 font-mono font-extrabold text-xs transition"
+                          title="View pickup-to-delivery KM breakdown"
+                        >
+                          <Route size={13} className="text-blue-600" />
+                          <span>{formatKm(r.dailyDistanceKm)}</span>
+                          <span className="text-[10px] font-sans font-semibold text-blue-700">
+                            ({r.dailyDeliveredCount || 0})
+                          </span>
+                        </button>
                       </td>
                       <td className="py-4 px-6 font-extrabold text-slate-900 font-mono">
                         {r.stats?.completedDeliveriesCount || 0}
@@ -648,6 +709,28 @@ export default function AdminRiders() {
                         ₹{Number(r.stats?.pendingCodAmount || 0).toLocaleString('en-IN')}
                       </span>
                     </div>
+                  </div>
+
+                  <div className="p-2.5 rounded-xl bg-blue-50/70 border border-blue-200/80 flex items-center justify-between gap-2 text-xs">
+                    <div>
+                      <span className="text-[10px] font-extrabold uppercase text-blue-800 block">
+                        Delivery KM ({formatDateDisplayLabel(selectedDate)})
+                      </span>
+                      <span className="font-mono font-black text-sm text-slate-900">
+                        {formatKm(r.dailyDistanceKm)}
+                      </span>
+                      <span className="text-[11px] font-semibold text-blue-700 ml-1.5">
+                        ({r.dailyDeliveredCount || 0} trips)
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setTripsModalRider(r)}
+                      className="px-2.5 py-1.5 rounded-lg bg-white border border-blue-300 text-blue-900 font-bold text-[11px] flex items-center gap-1"
+                    >
+                      <Route size={12} />
+                      <span>Trips</span>
+                    </button>
                   </div>
 
                   <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs">
@@ -936,6 +1019,14 @@ export default function AdminRiders() {
         message={`This will permanently delete ${(actionTarget || selectedRider)?.name}'s account. This action cannot be undone.`}
         confirmText="Delete Permanently"
         variant="danger"
+      />
+
+      {/* Per-Day Delivery KM Breakdown Modal */}
+      <RiderTripsModal
+        isOpen={Boolean(tripsModalRider)}
+        onClose={() => setTripsModalRider(null)}
+        rider={tripsModalRider}
+        selectedDate={selectedDate}
       />
     </div>
   );

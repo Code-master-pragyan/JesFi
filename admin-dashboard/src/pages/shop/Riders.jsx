@@ -8,6 +8,9 @@ import Card from '../../components/common/Card';
 import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
 import EmptyState from '../../components/common/EmptyState';
+import RiderDateFilterBar from '../../components/riders/RiderDateFilterBar';
+import RiderTripsModal from '../../components/riders/RiderTripsModal';
+import { getTodayIstDateStr, formatDateDisplayLabel, formatKm } from '../../utils/dateUtils';
 
 import {
   Truck,
@@ -24,7 +27,8 @@ import {
   Navigation,
   X,
   Building2,
-  Users
+  Users,
+  Route
 } from 'lucide-react';
 
 function isRiderOnDelivery(rider) {
@@ -51,6 +55,8 @@ export default function ShopRiders() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
+  const [selectedDate, setSelectedDate] = useState(getTodayIstDateStr());
+  const [tripsModalRider, setTripsModalRider] = useState(null);
   const [riderCategory, setRiderCategory] = useState('town'); // 'town' | 'all'
   const [hasInitializedCategory, setHasInitializedCategory] = useState(false);
   const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'available' | 'busy'
@@ -72,7 +78,7 @@ export default function ShopRiders() {
     if (!isSilent) setLoading(true);
     setError(null);
     try {
-      const data = await getTownRiders();
+      const data = await getTownRiders(undefined, selectedDate);
       const list = Array.isArray(data) ? data : [];
       setRiders(list);
       if (!isSilent && !hasInitializedCategory) {
@@ -87,7 +93,7 @@ export default function ShopRiders() {
     } finally {
       if (!isSilent) setLoading(false);
     }
-  }, [targetTownId, hasInitializedCategory]);
+  }, [targetTownId, hasInitializedCategory, selectedDate]);
 
   useEffect(() => {
     fetchRiders();
@@ -141,6 +147,9 @@ export default function ShopRiders() {
   const availableRiders = categoryRiders.filter((r) => !isRiderOnDelivery(r)).length;
   const busyRiders = categoryRiders.filter((r) => isRiderOnDelivery(r)).length;
   const activeDeliveries = categoryRiders.reduce((acc, r) => acc + (r.assignedOrdersCount || r.activeDeliveriesCount || 0), 0);
+  const totalDailyKm = categoryRiders.reduce((acc, r) => acc + (Number(r.dailyDistanceKm) || 0), 0);
+  const totalDailyDeliveries = categoryRiders.reduce((acc, r) => acc + (Number(r.dailyDeliveredCount) || 0), 0);
+  const dateLabel = formatDateDisplayLabel(selectedDate);
 
   // Filter riders
   const filteredRiders = categoryRiders.filter((r) => {
@@ -213,7 +222,7 @@ export default function ShopRiders() {
       />
 
       {/* Metric Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
         <Card className="p-4 border-l-4 border-l-blue-500 bg-white">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold text-gray-500 uppercase tracking-wider">Total Fleet</span>
@@ -259,7 +268,21 @@ export default function ShopRiders() {
             <span className="text-xs text-gray-500 font-medium">Orders Dispatched</span>
           </div>
         </Card>
+
+        <Card className="p-4 border-l-4 border-l-emerald-500 bg-white col-span-2 sm:col-span-1">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-gray-500 uppercase tracking-wider">KM ({dateLabel})</span>
+            <Route size={16} className="text-emerald-600" />
+          </div>
+          <div className="mt-2 flex items-baseline gap-2">
+            <span className="text-2xl font-black text-[#171717]">{formatKm(totalDailyKm)}</span>
+            <span className="text-xs text-emerald-700 font-semibold">{totalDailyDeliveries} delivered</span>
+          </div>
+        </Card>
       </div>
+
+      {/* Date Filter Bar for Per-Day Delivery KM */}
+      <RiderDateFilterBar selectedDate={selectedDate} onChangeDate={setSelectedDate} />
 
       {/* Filter and Search Bar */}
       <div className="bg-white rounded-2xl border border-gray-200 p-4 space-y-4 shadow-xs">
@@ -462,6 +485,31 @@ export default function ShopRiders() {
                   </div>
                 </div>
 
+                {/* Per-Day Delivery KM Summary */}
+                <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200/80 flex items-center justify-between gap-2 text-xs">
+                  <div>
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-blue-800 block">
+                      Delivery KM ({dateLabel})
+                    </span>
+                    <div className="flex items-baseline gap-2 mt-0.5">
+                      <span className="font-mono font-black text-base text-[#171717]">
+                        {formatKm(rider.dailyDistanceKm)}
+                      </span>
+                      <span className="text-[11px] font-semibold text-blue-800">
+                        · {rider.dailyDeliveredCount || 0} {rider.dailyDeliveredCount === 1 ? 'delivery' : 'deliveries'}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setTripsModalRider(rider)}
+                    className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-blue-100/70 border border-blue-300 text-blue-900 font-bold text-[11px] flex items-center gap-1 shrink-0 transition"
+                  >
+                    <Route size={12} />
+                    <span>Trips</span>
+                  </button>
+                </div>
+
                 {/* Location / Status Indicator */}
                 <div className="flex items-center justify-between text-[11px] text-gray-500 pt-1">
                   <span className="flex items-center gap-1">
@@ -478,6 +526,14 @@ export default function ShopRiders() {
           })}
         </div>
       )}
+
+      {/* Per-Day Delivery KM Breakdown Modal */}
+      <RiderTripsModal
+        isOpen={Boolean(tripsModalRider)}
+        onClose={() => setTripsModalRider(null)}
+        rider={tripsModalRider}
+        selectedDate={selectedDate}
+      />
     </div>
   );
 }

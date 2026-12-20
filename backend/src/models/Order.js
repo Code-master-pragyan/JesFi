@@ -677,6 +677,25 @@ const orderSchema = new mongoose.Schema({
     speed: { type: Number, default: null },
     updatedAt: { type: Date }
   },
+  pickedUpAt: {
+    type: Date,
+    default: null,
+    index: true
+  },
+  deliveredAt: {
+    type: Date,
+    default: null,
+    index: true
+  },
+  pickupLocationSnapshot: {
+    lat: { type: Number, min: -90, max: 90 },
+    lng: { type: Number, min: -180, max: 180 }
+  },
+  deliveryTravelDistanceKm: {
+    type: Number,
+    default: 0,
+    min: [0, 'Delivery travel distance cannot be negative']
+  },
 
   // Customer Payment Subdocument (COD or Razorpay UPI QR)
   payment: {
@@ -723,6 +742,7 @@ orderSchema.index({ shop: 1, status: 1 });
 orderSchema.index({ shops: 1, status: 1 });
 orderSchema.index({ town: 1, status: 1 });
 orderSchema.index({ rider: 1, status: 1 });
+orderSchema.index({ rider: 1, status: 1, deliveredAt: -1 });
 orderSchema.index({ 'payment.method': 1, 'payment.status': 1 });
 orderSchema.index(
   { 'payment.razorpay.razorpayOrderId': 1 },

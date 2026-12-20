@@ -19,6 +19,7 @@ const { CHECKOUT_EXPIRY_MS, reverseOrderCoinsOnCancel } = require('../services/c
 const { isTransactionUnsupportedError } = require('../services/razorpayWebhookProcessor');
 const { runWithTransactionRetry } = require('../utils/transactionRetry');
 const { isValidCoordinate, calculateDistanceKm } = require('../utils/geo');
+const { computePickupToDeliveryKm, extractPoint } = require('../services/riderMetricsService');
 
 /**
  * Calculates JesFi Coins earned for an order:
@@ -2100,20 +2101,23 @@ router.patch('/:orderId/pickup', auth, allow('rider'), async (req, res) => {
     }
 
     order.status = 'out_for_delivery';
+    order.pickedUpAt = new Date();
     order.statusHistory.push({
       status: 'out_for_delivery',
-      at: new Date(),
+      at: order.pickedUpAt,
       actor: req.user._id
     });
 
     // Optional initial rider GPS coordinates sent at pickup confirmation
     const { lat, lng, heading, speed, timestamp } = req.body || {};
     let hasInitialGps = false;
+    let tapCoords = null;
     if (lat !== undefined && lng !== undefined) {
       const numLat = Number(lat);
       const numLng = Number(lng);
       if (isValidCoordinate(numLat, numLng) && !(numLat === 0 && numLng === 0)) {
         const parsedTime = timestamp ? new Date(timestamp) : new Date();
+        tapCoords = { lat: numLat, lng: numLng };
         order.riderLocation = {
           lat: numLat,
           lng: numLng,
@@ -2122,6 +2126,19 @@ router.patch('/:orderId/pickup', auth, allow('rider'), async (req, res) => {
           updatedAt: isNaN(parsedTime.getTime()) ? new Date() : parsedTime
         };
         hasInitialGps = true;
+      }
+    }
+
+    // Snapshot pickup location (prefer calibrated shop storefront coords, fall back to tap GPS)
+    try {
+      const pickupShop = order.shop ? await Shop.findById(order.shop).select('location').lean() : null;
+      const shopPt = extractPoint(pickupShop?.location) || tapCoords;
+      if (shopPt) {
+        order.pickupLocationSnapshot = { lat: shopPt.lat, lng: shopPt.lng };
+      }
+    } catch {
+      if (tapCoords) {
+        order.pickupLocationSnapshot = { lat: tapCoords.lat, lng: tapCoords.lng };
       }
     }
 
@@ -2409,12 +2426,29 @@ router.patch('/:orderId/delivered', auth, allow('rider'), async (req, res) => {
       });
     }
 
+    const nowDelivered = new Date();
     order.status = 'delivered';
+    order.deliveredAt = nowDelivered;
     order.statusHistory.push({
       status: 'delivered',
-      at: new Date(),
+      at: nowDelivered,
       actor: req.user._id
     });
+
+    // Compute and lock authoritative pickup-to-delivery road KM (unaffected by traffic)
+    let pickupShopLoc = null;
+    if (!(Number(order.deliveryDistanceKm) > 0) && order.shop) {
+      try {
+        const pickupShop = await Shop.findById(order.shop).select('location').lean();
+        pickupShopLoc = pickupShop ? pickupShop.location : null;
+      } catch { }
+    }
+    const travelMetrics = await computePickupToDeliveryKm(order, pickupShopLoc);
+    order.deliveryTravelDistanceKm = travelMetrics.distanceKm;
+    if (!(Number(order.deliveryDistanceKm) > 0) && travelMetrics.distanceKm > 0) {
+      order.deliveryDistanceKm = travelMetrics.distanceKm;
+      order.deliveryDistanceSource = travelMetrics.source;
+    }
 
     await order.save();
 

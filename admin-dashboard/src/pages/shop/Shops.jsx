@@ -36,7 +36,8 @@ import {
   ChevronRight,
   SlidersHorizontal,
   Building2,
-  Compass
+  Compass,
+  FileText
 } from 'lucide-react';
 import { geocodeAddress, reverseGeocode } from '../../api/geocoding';
 import { JESFI_CATEGORIES } from '../../constants/categories';
@@ -76,6 +77,7 @@ export default function ShopShops() {
     shopkeeperPhone: '',
     address: '',
     description: '',
+    notes: '',
     opensAt: '08:00',
     closesAt: '21:00',
     commissionRate: 10,
@@ -161,6 +163,7 @@ export default function ShopShops() {
       shopkeeperPhone: '',
       address: '',
       description: '',
+      notes: '',
       opensAt: '08:00',
       closesAt: '21:00',
       commissionRate: 10,
@@ -188,6 +191,7 @@ export default function ShopShops() {
       shopkeeperPhone: targetShop.shopkeeperPhone || targetShop.phone || '',
       address: targetShop.address || '',
       description: targetShop.description || '',
+      notes: targetShop.notes || '',
       opensAt: targetShop.operatingHours?.opensAt || '08:00',
       closesAt: targetShop.operatingHours?.closesAt || '21:00',
       commissionRate: targetShop.commissionRate !== undefined ? targetShop.commissionRate : 10,
@@ -259,6 +263,7 @@ export default function ShopShops() {
         shopkeeperEmail: formData.shopkeeperEmail.trim(),
         shopkeeperPhone: (formData.shopkeeperPhone || formData.phone).trim(),
         description: formData.description.trim(),
+        notes: formData.notes.trim(),
         operatingHours: {
           opensAt: formData.opensAt || '08:00',
           closesAt: formData.closesAt || '21:00'
@@ -669,6 +674,23 @@ export default function ShopShops() {
                       <div className="text-base font-black text-gray-800 mt-0.5">{s.orderCount || 0}</div>
                     </div>
                   </div>
+
+                  {/* Structured Shop Notes */}
+                  <div className="mt-3 p-3 rounded-xl bg-amber-50/70 border border-amber-200/80">
+                    <div className="flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-amber-900 mb-1">
+                      <FileText size={12} className="text-amber-700 shrink-0" />
+                      <span>Shop Notes</span>
+                    </div>
+                    {s.notes ? (
+                      <p className="text-xs text-gray-800 leading-relaxed whitespace-pre-line break-words">
+                        {s.notes}
+                      </p>
+                    ) : (
+                      <p className="text-[11px] text-amber-800/60 italic">
+                        No notes added yet. Edit shop to add notes.
+                      </p>
+                    )}
+                  </div>
                 </div>
 
                 {/* Card Actions */}
@@ -987,6 +1009,17 @@ export default function ShopShops() {
               placeholder="e.g. Fresh daily baked goods and confections"
               value={formData.description}
               onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+              className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-gray-700 mb-1">Shop Notes (Optional)</label>
+            <textarea
+              rows={3}
+              placeholder="Save important store notes (pickup instructions, owner preferences, payment reminders, etc.)..."
+              value={formData.notes}
+              onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
               className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
             />
           </div>

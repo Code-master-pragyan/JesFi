@@ -19,7 +19,8 @@ import {
   AlertCircle,
   Compass,
   ExternalLink,
-  SlidersHorizontal
+  SlidersHorizontal,
+  FileText
 } from 'lucide-react';
 import PageHeader from '../../components/common/PageHeader';
 import Card from '../../components/common/Card';
@@ -90,6 +91,7 @@ export default function AdminShops() {
     commissionRate: '10',
     opensAt: '08:00',
     closesAt: '21:00',
+    notes: '',
     image: ''
   });
   const [formSubmitting, setFormSubmitting] = useState(false);
@@ -188,6 +190,7 @@ export default function AdminShops() {
       commissionRate: String(shop.commissionRate ?? 10),
       opensAt: shop.operatingHours?.opensAt || '08:00',
       closesAt: shop.operatingHours?.closesAt || '21:00',
+      notes: shop.notes || '',
       image: shop.image || shop.logo || ''
     });
     if (hasValidCoords) {
@@ -220,6 +223,7 @@ export default function AdminShops() {
       commissionRate: '10',
       opensAt: '08:00',
       closesAt: '21:00',
+      notes: '',
       image: ''
     });
     setShopCoords(hasTownCoords ? { lat: townCoords[1], lng: townCoords[0] } : null);
@@ -298,6 +302,7 @@ export default function AdminShops() {
           opensAt: formData.opensAt,
           closesAt: formData.closesAt
         },
+        notes: formData.notes.trim(),
         image: formData.image || '',
         logo: formData.image || ''
       });
@@ -342,6 +347,7 @@ export default function AdminShops() {
           opensAt: formData.opensAt,
           closesAt: formData.closesAt
         },
+        notes: formData.notes.trim(),
         image: formData.image || '',
         logo: formData.image || ''
       });
@@ -514,9 +520,19 @@ export default function AdminShops() {
                 shops.map((s) => (
                   <tr key={s._id} className="hover:bg-slate-50/75 transition-colors">
                     <td className="py-4 px-6 font-extrabold text-slate-900">
-                      <div className="flex items-center gap-2">
-                        <Store size={16} className="text-amber-500" />
-                        <span className="font-display text-sm font-bold">{s.name}</span>
+                      <div className="flex items-start gap-2">
+                        <Store size={16} className="text-amber-500 mt-0.5 shrink-0" />
+                        <div className="min-w-0 max-w-[230px]">
+                          <span className="font-display text-sm font-bold block truncate">{s.name}</span>
+                          {s.notes ? (
+                            <p
+                              className="text-[11px] font-medium text-amber-800 bg-amber-50/80 border border-amber-200/70 rounded-md px-2 py-0.5 mt-1 line-clamp-2 whitespace-pre-line"
+                              title={s.notes}
+                            >
+                              {s.notes}
+                            </p>
+                          ) : null}
+                        </div>
                       </div>
                     </td>
                     <td className="py-4 px-6 text-slate-600 font-medium">
@@ -651,8 +667,25 @@ export default function AdminShops() {
                   </div>
                 </div>
 
+                {/* Structured Shop Notes */}
+                <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200/80">
+                  <div className="flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-amber-900 mb-1">
+                    <FileText size={12} className="text-amber-700 shrink-0" />
+                    <span>Shop Notes</span>
+                  </div>
+                  {s.notes ? (
+                    <p className="text-xs text-slate-800 leading-relaxed whitespace-pre-line break-words">
+                      {s.notes}
+                    </p>
+                  ) : (
+                    <p className="text-[11px] text-amber-800/60 italic">
+                      No notes saved for this shop.
+                    </p>
+                  )}
+                </div>
+
                 {/* Mobile Actions */}
-                <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
                   <button
                     onClick={() => handleOpenDetails(s)}
                     className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold transition min-h-[40px] flex items-center gap-1.5"
@@ -775,6 +808,16 @@ export default function AdminShops() {
                 <span className="text-gray-500">Commission Rate:</span>
                 <span className="font-extrabold text-[#171717]">{activeShop?.commissionRate}%</span>
               </div>
+            </div>
+
+            <div className="bg-amber-50/70 p-3.5 rounded-xl border border-amber-200/80 space-y-1">
+              <div className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-amber-900">
+                <FileText size={13} className="text-amber-700" />
+                <span>Shop Notes</span>
+              </div>
+              <p className="text-xs text-gray-800 leading-relaxed whitespace-pre-line break-words">
+                {activeShop?.notes || 'No notes recorded for this shop.'}
+              </p>
             </div>
           </div>
         )}
@@ -991,6 +1034,17 @@ export default function AdminShops() {
               value={formData.phone}
               onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
               className="w-full px-3.5 py-2 bg-gray-50 border border-gray-200 rounded-xl text-[#171717]"
+            />
+          </div>
+
+          <div>
+            <label className="block font-bold text-gray-700 mb-1">Shop Notes (Optional)</label>
+            <textarea
+              rows={3}
+              placeholder="Write important notes for this shop (owner instructions, pickup notes, payout terms, etc.)..."
+              value={formData.notes}
+              onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
+              className="w-full px-3.5 py-2 bg-gray-50 border border-gray-200 rounded-xl text-[#171717] focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
             />
           </div>
 
@@ -1241,6 +1295,17 @@ export default function AdminShops() {
               value={formData.phone}
               onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
               className="w-full px-3.5 py-2 bg-gray-50 border border-gray-200 rounded-xl text-[#171717]"
+            />
+          </div>
+
+          <div>
+            <label className="block font-bold text-gray-700 mb-1">Shop Notes (Optional)</label>
+            <textarea
+              rows={3}
+              placeholder="Write important notes for this shop (owner instructions, pickup notes, payout terms, etc.)..."
+              value={formData.notes}
+              onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
+              className="w-full px-3.5 py-2 bg-gray-50 border border-gray-200 rounded-xl text-[#171717] focus:outline-none focus:ring-2 focus:ring-[#FFE500]"
             />
           </div>
 

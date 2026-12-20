@@ -128,6 +128,11 @@ const shopSchema = new mongoose.Schema({
     default: '',
     trim: true
   },
+  notes: {
+    type: String,
+    default: '',
+    trim: true
+  },
   logo: {
     type: String,
     default: '',

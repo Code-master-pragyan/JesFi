@@ -6,6 +6,7 @@ const User = require('../models/User');
 const Shop = require('../models/Shop');
 const Order = require('../models/Order');
 const { auth, allow } = require('../middleware');
+const { getRiderDailyTravelStats } = require('../services/riderMetricsService');
 
 // Strict brute-force protection for login endpoint (15 attempts per 15 min per IP)
 const loginLimiter = rateLimit({
@@ -1000,13 +1001,21 @@ router.get('/riders', auth, allow('super_admin', 'shop_manager'), async (req, re
       taskMap[task._id.toString()] = task;
     });
 
+    const dailyReport = await getRiderDailyTravelStats(riderIds, req.query.date);
+
     const enrichedRiders = riders.map(r => {
-      const stats = taskMap[r._id.toString()] || {
+      const rKey = r._id.toString();
+      const stats = taskMap[rKey] || {
         assignedOrdersCount: 0,
         activeDeliveriesCount: 0,
         lastLocationLat: null,
         lastLocationLng: null,
         lastLocationUpdatedAt: null
+      };
+      const dailyStats = dailyReport.byRiderId[rKey] || {
+        dailyDistanceKm: 0,
+        dailyDeliveredCount: 0,
+        dailyTrips: []
       };
 
       // Mark rider as busy / on_delivery as soon as selected for an active order or out for delivery
@@ -1026,6 +1035,10 @@ router.get('/riders', auth, allow('super_admin', 'shop_manager'), async (req, re
         deliveryStatus,
         assignedOrdersCount: stats.assignedOrdersCount,
         activeDeliveriesCount: stats.activeDeliveriesCount,
+        dailyDate: dailyReport.dateStr,
+        dailyDistanceKm: dailyStats.dailyDistanceKm,
+        dailyDeliveredCount: dailyStats.dailyDeliveredCount,
+        dailyTrips: dailyStats.dailyTrips,
         lastLocation: stats.lastLocationUpdatedAt ? {
           lat: stats.lastLocationLat,
           lng: stats.lastLocationLng,
@@ -1037,7 +1050,7 @@ router.get('/riders', auth, allow('super_admin', 'shop_manager'), async (req, re
 
     res.json(enrichedRiders);
   } catch (err) {
-    res.status(500).json({ message: 'Failed to retrieve delivery partners.', error: err.message });
+    res.status(err.status || 500).json({ message: err.message || 'Failed to retrieve delivery partners.', error: err.message });
   }
 });
 

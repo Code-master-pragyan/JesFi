@@ -248,6 +248,7 @@ router.post('/manage/shops', auth, allow('shop_manager'), async (req, res) => {
       coordinates,
       operatingHours,
       description,
+      notes,
       logo,
       commissionRate
     } = req.body;
@@ -300,6 +301,7 @@ router.post('/manage/shops', auth, allow('shop_manager'), async (req, res) => {
       isAcceptingOrders: true,
       operatingHours: operatingHours || { opensAt: '08:00', closesAt: '21:00' },
       description: description ? String(description).trim() : '',
+      notes: notes ? String(notes).trim() : '',
       logo: String(req.body.image || logo || '').trim(),
       image: String(req.body.image || logo || '').trim()
     });
@@ -348,6 +350,7 @@ router.patch('/manage/shops/:shopId', auth, allow('shop_manager'), async (req, r
       coordinates,
       operatingHours,
       description,
+      notes,
       logo,
       image,
       isAcceptingOrders,
@@ -362,6 +365,7 @@ router.patch('/manage/shops/:shopId', auth, allow('shop_manager'), async (req, r
     if (shopkeeperEmail !== undefined) shop.shopkeeperEmail = String(shopkeeperEmail || '').trim().toLowerCase();
     if (shopkeeperPhone !== undefined) shop.shopkeeperPhone = String(shopkeeperPhone || '').trim();
     if (description !== undefined) shop.description = String(description).trim();
+    if (notes !== undefined) shop.notes = String(notes || '').trim();
     if (image !== undefined || logo !== undefined) {
       const resolvedImage = String(image !== undefined ? image : logo).trim();
       shop.image = resolvedImage;

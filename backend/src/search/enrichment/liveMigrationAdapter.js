@@ -380,8 +380,136 @@ function createMongooseLiveMigrationAdapter({
       const check = validateRunDocument(runDoc);
       if (!check.valid) throw new Error(`Invalid EnrichmentJobRun: ${check.error}`);
       telemetry.runWrites += 1;
-      const created = await RunModel.create(runDoc);
-      return typeof created?.toObject === 'function' ? created.toObject() : runDoc;
+      try {
+        const created = await RunModel.create(runDoc);
+        return typeof created?.toObject === 'function' ? created.toObject() : runDoc;
+      } catch (err) {
+        if (err && (err.code === 11000 || /E11000|duplicate key/i.test(String(err.message || '')))) {
+          throw new Error(`CONCURRENT_RUN_BLOCKED: Active migration lock already held for target '${runDoc.targetDbIdentity}'.`);
+        }
+        throw tagTransientIfApplicable(err);
+      }
+    },
+
+    async acquireRunLockAndCreate(runDoc) {
+      const lockedDoc = { ...runDoc, status: 'RUNNING' };
+      const check = validateRunDocument(lockedDoc);
+      if (!check.valid) throw new Error(`Invalid EnrichmentJobRun: ${check.error}`);
+      telemetry.runWrites += 1;
+      try {
+        const created = await RunModel.create(lockedDoc);
+        return typeof created?.toObject === 'function' ? created.toObject() : lockedDoc;
+      } catch (err) {
+        if (err && (err.code === 11000 || /E11000|duplicate key/i.test(String(err.message || '')))) {
+          throw new Error(`CONCURRENT_RUN_BLOCKED: Active migration lock already held for target '${lockedDoc.targetDbIdentity}'.`);
+        }
+        throw tagTransientIfApplicable(err);
+      }
+    },
+
+    async acquireExistingRunLease({
+      runId,
+      fromAllowedStatuses = [],
+      toStatus,
+      executionMode,
+      executorId,
+      now = new Date(),
+      leaseExpiresAt,
+      forceRecoverStale = false
+    }) {
+      if (!executorId) throw new Error('LEASE_ERROR: executorId is required for atomic lease acquisition.');
+      const safeAllowed = fromAllowedStatuses.filter((s) => s !== 'RUNNING' && s !== 'ROLLING_BACK');
+      const filter = { runId };
+      if (forceRecoverStale) {
+        const recoverableActive = toStatus === 'ROLLING_BACK' ? ['RUNNING', 'ROLLING_BACK'] : ['RUNNING'];
+        filter.$or = [
+          ...(safeAllowed.length > 0 ? [{ status: { $in: safeAllowed } }] : []),
+          {
+            status: { $in: recoverableActive },
+            $or: [{ leaseExpiresAt: null }, { leaseExpiresAt: { $lte: now } }]
+          }
+        ];
+      } else {
+        filter.status = { $in: safeAllowed };
+      }
+
+      const patch = {
+        status: toStatus,
+        executionMode,
+        leaseOwner: executorId,
+        leaseAcquiredAt: now,
+        leaseExpiresAt,
+        updatedAt: now
+      };
+      telemetry.runWrites += 1;
+      try {
+        const updated = await RunModel.findOneAndUpdate(
+          filter,
+          { $set: patch },
+          { new: true }
+        ).lean().maxTimeMS(operationTimeoutMs);
+
+        if (updated) return updated;
+      } catch (err) {
+        if (err && (err.code === 11000 || /E11000|duplicate key/i.test(String(err.message || '')))) {
+          throw new Error(`CONCURRENT_RUN_BLOCKED: Another active migration holds the lock while acquiring '${runId}'.`);
+        }
+        throw tagTransientIfApplicable(err);
+      }
+
+      const existing = await RunModel.findOne({ runId }).lean().maxTimeMS(operationTimeoutMs);
+      if (!existing) {
+        throw new Error(`${executionMode}_ERROR: Run '${runId}' does not exist.`);
+      }
+      if (existing.status === 'RUNNING' || existing.status === 'ROLLING_BACK') {
+        throw new Error(
+          `CONCURRENT_RUN_BLOCKED: Run '${runId}' is in '${existing.status}' state (owner='${existing.leaseOwner || 'unknown'}'). Confirm previous executor stopped and pass explicit recovery flag if stale.`
+        );
+      }
+      throw new Error(`Illegal run state transition: ${existing.status} -> ${toStatus}`);
+    },
+
+    async renewRunLease(runId, { executorId, patch = {}, now = new Date(), leaseExpiresAt }) {
+      if (!executorId) throw new Error('LEASE_OWNERSHIP_LOST: Missing executorId.');
+      const setPayload = { ...patch, updatedAt: now, leaseExpiresAt };
+      telemetry.runWrites += 1;
+      if (patch.lastCommittedProductId !== undefined) telemetry.checkpointWrites += 1;
+      const updated = await RunModel.findOneAndUpdate(
+        {
+          runId,
+          status: { $in: ['RUNNING', 'ROLLING_BACK'] },
+          leaseOwner: executorId
+        },
+        { $set: setPayload },
+        { new: true }
+      ).lean().maxTimeMS(operationTimeoutMs);
+      if (!updated) {
+        throw new Error(`LEASE_OWNERSHIP_LOST: Executor '${executorId}' no longer owns active lease for '${runId}'.`);
+      }
+      return updated;
+    },
+
+    async releaseRunLease(runId, { executorId, toStatus, patch = {}, now = new Date() }) {
+      if (!executorId) return { modifiedCount: 0, lostOwnership: true };
+      const setPayload = {
+        ...patch,
+        status: toStatus,
+        leaseOwner: null,
+        leaseExpiresAt: null,
+        updatedAt: now
+      };
+      telemetry.runWrites += 1;
+      const updated = await RunModel.findOneAndUpdate(
+        {
+          runId,
+          status: { $in: ['RUNNING', 'ROLLING_BACK'] },
+          leaseOwner: executorId
+        },
+        { $set: setPayload },
+        { new: true }
+      ).lean().maxTimeMS(operationTimeoutMs);
+      if (!updated) return { modifiedCount: 0, lostOwnership: true };
+      return { modifiedCount: 1, lostOwnership: false, run: updated };
     },
 
     async updateRun(runId, patch, expectedLeaseOwner = null) {

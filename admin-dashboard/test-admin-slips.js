@@ -41,11 +41,11 @@ assertTest(fs.existsSync(slipsPath), 'backend/src/routes/slips.js exists');
 const slipsContent = fs.readFileSync(slipsPath, 'utf8');
 
 assertTest(slipsContent.includes("router.get('/', auth, allow('super_admin', 'shop_manager')"), 'GET /api/slips allows shop_manager and super_admin');
-assertTest(slipsContent.includes("filter.shop = managerShopId;"), 'strictly filters slips by managerShopId for shop_manager');
+assertTest(slipsContent.includes("filter.shop = managerShopId;") || slipsContent.includes("allowedShopIds"), 'strictly scopes slips by manager shop or assigned town shops');
 assertTest(slipsContent.includes("ShoppingSlip.aggregate(["), 'computes status breakdown summary via aggregation');
 assertTest(slipsContent.includes("router.patch('/:id/quote', auth, allow('super_admin', 'shop_manager')"), 'PATCH /:id/quote allows shop_manager to quote slips');
 assertTest(slipsContent.includes("slip.shop.toString() !== managerShopId.toString()"), 'enforces cross-shop ownership check returning 403 on tampering');
-assertTest(slipsContent.includes("const deliveryFee = subtotal >= 799 ? 0 : 35;"), 'calculates authoritative delivery fee');
+assertTest(slipsContent.includes("deliveryPricingService.calculateDeliveryFee"), 'calculates authoritative delivery fee via distance pricing service');
 assertTest(slipsContent.includes("slip.status = 'quoted';"), 'transitions slip status to quoted');
 assertTest(slipsContent.includes("session.withTransaction"), 'uses MongoDB session transaction for quotation acceptance to order');
 

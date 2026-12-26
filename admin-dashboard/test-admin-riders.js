@@ -42,8 +42,8 @@ assertTest(fs.existsSync(authPath), 'backend/src/routes/auth.js exists');
 const authContent = fs.readFileSync(authPath, 'utf8');
 
 assertTest(authContent.includes("router.get('/riders'"), 'backend defines GET /api/auth/riders');
-assertTest(authContent.includes("if (req.user.role === 'shop_manager')"), 'distinguishes shop_manager role in riders route');
-assertTest(authContent.includes("filter.town = townId;"), 'strictly binds filter.town to manager shop town, preventing town override');
+assertTest(authContent.includes("allow('super_admin', 'shop_manager')"), 'GET /api/auth/riders allows super_admin and shop_manager only');
+assertTest(authContent.includes("if (req.query.townId"), 'supports optional ?townId filter for town-wise vs all-rider categories');
 assertTest(authContent.includes("availabilityStatus"), 'calculates dynamic availabilityStatus (available vs busy)');
 assertTest(authContent.includes("assignedOrdersCount"), 'aggregates assigned active order workload for each rider');
 
@@ -52,9 +52,8 @@ assertTest(fs.existsSync(ordersPath), 'backend/src/routes/orders.js exists');
 const ordersContent = fs.readFileSync(ordersPath, 'utf8');
 
 assertTest(ordersContent.includes("router.patch('/:orderId/assign-rider'"), 'backend defines PATCH /:orderId/assign-rider');
-assertTest(ordersContent.includes("if (order.shop.toString() !== managerShopId.toString())"), 'blocks manager from assigning riders to other shop orders (403)');
-assertTest(ordersContent.includes("if (!rider.town || rider.town.toString() !== order.town.toString())"), 'enforces strict town matching between rider and order');
-assertTest(ordersContent.includes("Town mismatch"), 'returns clear error message on cross-town assignment attempt');
+assertTest(ordersContent.includes("if (order.shop.toString() !== managerShopId.toString())"), 'blocks manager from assigning riders outside assigned shop/town (403)');
+assertTest(ordersContent.includes("if (!rider || !rider.isActive || rider.role !== 'rider')"), 'verifies assigned user is an active rider while supporting all-rider/cross-town pool');
 assertTest(ordersContent.includes("status: 'rider_assigned'"), 'records assignment in order statusHistory audit log');
 assertTest(ordersContent.includes("safeEmit"), 'notifies both assigned rider and shop manager room via Socket.IO');
 
@@ -91,7 +90,7 @@ assertTest(shopOrdersContent.includes('order:rider_assigned'), 'subscribes to or
 const shopRidersPath = path.join(process.cwd(), 'src/pages/shop/Riders.jsx');
 assertTest(fs.existsSync(shopRidersPath), 'src/pages/shop/Riders.jsx exists');
 const shopRidersContent = fs.readFileSync(shopRidersPath, 'utf8');
-assertTest(shopRidersContent.includes('Rider Management'), 'renders page title Rider Management');
+assertTest(shopRidersContent.includes('District Delivery Fleet') || shopRidersContent.includes('Rider Management'), 'renders fleet management header title');
 assertTest(shopRidersContent.includes('totalRiders'), 'calculates and displays Total Fleet metric');
 assertTest(shopRidersContent.includes('availableRiders'), 'calculates and displays Available Riders metric');
 assertTest(shopRidersContent.includes('busyRiders'), 'calculates and displays Busy / On Trip metric');

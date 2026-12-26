@@ -120,6 +120,7 @@ const enrichmentJobRunSchema = new mongoose.Schema({
   operationType: { type: String, required: true, enum: Object.values(MIGRATION_OPERATION_TYPES) },
   executionMode: { type: String, required: true, enum: Object.values(MIGRATION_MODES) },
   targetDbIdentity: { type: String, required: true, trim: true, maxlength: 120 },
+  executionScope: { type: String, enum: ['PILOT', 'FULL'], default: undefined },
   planHash: { type: String, trim: true, maxlength: 64 },
   taxonomyVersion: { type: String, required: true, trim: true, maxlength: 24, default: TAXONOMY_VERSION },
   enrichmentVersion: { type: String, required: true, trim: true, maxlength: 24 },
@@ -181,6 +182,17 @@ const RECOMMENDED_MIGRATION_INDEXES = Object.freeze([
     collection: 'enrichment_job_runs',
     keys: { runId: 1 },
     options: { unique: true, name: 'uniq_enrichment_run_id' }
+  },
+  {
+    collection: 'enrichment_job_runs',
+    keys: { targetDbIdentity: 1 },
+    options: {
+      unique: true,
+      name: 'uniq_active_enrichment_lock',
+      partialFilterExpression: {
+        status: { $in: [RUN_STATUSES.RUNNING, RUN_STATUSES.ROLLING_BACK] }
+      }
+    }
   },
   {
     collection: 'enrichment_job_runs',

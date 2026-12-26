@@ -55,6 +55,8 @@ function parseMigrationCliArgs(argv = []) {
     allowLiveMigration: args.has('--allow-live-migration'),
     useMigrationEnv: args.has('--use-migration-env'),
     useAuditEnv: args.has('--use-audit-env'),
+    checkPrerequisites: args.has('--check-prerequisites'),
+    confirmPreviousExecutorStopped: args.has('--confirm-previous-executor-stopped'),
     legacyUseEnvUri: args.has('--use-env-uri'),
     confirmCluster: getVal('--confirm-cluster='),
     confirmDb: getVal('--confirm-db='),
@@ -82,10 +84,10 @@ function validateMigrationCliArgs(opts) {
     return `Database confirmation '${opts.confirmDb}' must match '${EXPECTED_DATABASE}'.`;
   }
 
-  const isReadOnlyMode = opts.mode === MIGRATION_MODES.DRY_RUN || opts.mode === MIGRATION_MODES.VERIFY;
+  const isReadOnlyMode = opts.checkPrerequisites || opts.mode === MIGRATION_MODES.DRY_RUN || opts.mode === MIGRATION_MODES.VERIFY;
   if (isReadOnlyMode) {
     if (!opts.useAuditEnv && !opts.useMigrationEnv) {
-      return 'Dry-run/verify requires --use-audit-env (JESFI_AUDIT_MONGODB_URI) or --use-migration-env (JESFI_MIGRATION_MONGODB_URI).';
+      return 'Dry-run/verify/prerequisite-check requires --use-audit-env (JESFI_AUDIT_MONGODB_URI) or --use-migration-env (JESFI_MIGRATION_MONGODB_URI).';
     }
   } else {
     if (!opts.allowLiveMigration || !opts.useMigrationEnv) {
@@ -119,7 +121,7 @@ async function runMigrationCli(env = process.env, argv = process.argv.slice(2)) 
     process.exit(2);
   }
 
-  const isReadOnlyMode = opts.mode === MIGRATION_MODES.DRY_RUN || opts.mode === MIGRATION_MODES.VERIFY;
+  const isReadOnlyMode = opts.checkPrerequisites || opts.mode === MIGRATION_MODES.DRY_RUN || opts.mode === MIGRATION_MODES.VERIFY;
   const connUri = opts.useMigrationEnv
     ? env.JESFI_MIGRATION_MONGODB_URI
     : (isReadOnlyMode ? env.JESFI_AUDIT_MONGODB_URI : '');
@@ -153,6 +155,15 @@ async function runMigrationCli(env = process.env, argv = process.argv.slice(2)) 
     });
     conn = opened.conn;
 
+    if (opts.checkPrerequisites) {
+      console.log(JSON.stringify({
+        ok: true,
+        mode: 'CHECK_PREREQUISITES',
+        prerequisites: opened.prerequisites
+      }, null, 2));
+      return;
+    }
+
     if (!isReadOnlyMode && !opened.prerequisites.allPrerequisitesReady) {
       throw new Error(
         `MIGRATION_PREREQUISITES_NOT_READY: Missing recommended journal collections or indexes (${opened.prerequisites.missingRecommendedIndexes.join(', ') || 'collections absent'}).`
@@ -178,7 +189,8 @@ async function runMigrationCli(env = process.env, argv = process.argv.slice(2)) 
       pilotMode: opts.pilot,
       maxPlannedWrites: opts.maxPlannedWrites,
       batchSize: opts.batchSize,
-      planHash: opts.planHash || undefined
+      planHash: opts.planHash || undefined,
+      confirmPreviousExecutorStopped: opts.confirmPreviousExecutorStopped
     };
 
     const result = opts.mode === MIGRATION_MODES.ROLLBACK

@@ -5,24 +5,10 @@
  */
 
 import { io } from 'socket.io-client';
-import { getToken } from './client';
-import { isProductionPortalHost } from '../utils/portalDomain';
+import { getToken, resolveDashboardEndpoints } from './client.js';
+import { isProductionPortalHost } from '../utils/portalDomain.js';
 
-const resolveSocketUrl = () => {
-  if (import.meta.env.VITE_SOCKET_URL) {
-    return import.meta.env.VITE_SOCKET_URL.replace(/\/api\/?$/, '');
-  }
-  if (import.meta.env.VITE_API_URL) {
-    return import.meta.env.VITE_API_URL.replace(/\/api\/?$/, '');
-  }
-  // Dynamically target serving host on LAN/production fallback
-  if (typeof window !== 'undefined' && window.location && window.location.hostname) {
-    const proto = window.location.protocol;
-    const host = window.location.hostname;
-    return `${proto}//${host}:5000`;
-  }
-  return 'http://localhost:5000';
-};
+const resolveSocketUrl = () => resolveDashboardEndpoints().socketUrl;
 
 const SOCKET_URL = resolveSocketUrl();
 

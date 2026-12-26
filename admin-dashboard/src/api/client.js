@@ -4,21 +4,113 @@
  * consistent HTTP 401 handling, and meaningful error extraction.
  */
 
-const resolveApiBase = () => {
-  if (import.meta.env.VITE_API_URL) {
-    return import.meta.env.VITE_API_URL.replace(/\/$/, '');
-  }
-  // In browser environments, dynamically target the serving host so phones & laptops on LAN connect seamlessly
-  if (typeof window !== 'undefined' && window.location && window.location.hostname) {
-    const proto = window.location.protocol;
-    const host = window.location.hostname;
-    return `${proto}//${host}:5000/api`;
-  }
-  return 'http://localhost:5000/api';
-};
+import { isProductionPortalHost } from '../utils/portalDomain.js';
 
-export const API_BASE = resolveApiBase();
-export const API_ORIGIN = API_BASE.replace(/\/api\/?$/, '');
+const DEFAULT_PRODUCTION_API_ORIGIN = 'https://api.jesfi.in';
+const DEFAULT_PRODUCTION_API_BASE = `${DEFAULT_PRODUCTION_API_ORIGIN}/api`;
+
+export function normalizeDashboardRootUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    if (cleanPath !== '' && cleanPath !== '/api') return null;
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return null;
+  }
+}
+
+export function isUnsafeDashboardProductionHost(hostname) {
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    host.startsWith('127.') ||
+    host.startsWith('10.') ||
+    host.startsWith('192.168.') ||
+    host.startsWith('169.254.')
+  ) {
+    return true;
+  }
+  const m172 = host.match(/^172\.(\d+)\./);
+  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true;
+  return !host.includes('.');
+}
+
+export function resolveDashboardEndpoints({
+  viteApiUrl = import.meta.env?.VITE_API_URL,
+  viteSocketUrl = import.meta.env?.VITE_SOCKET_URL,
+  hostname = typeof window !== 'undefined' && window.location ? window.location.hostname : '',
+  protocol = typeof window !== 'undefined' && window.location ? window.location.protocol : '',
+  isProdBuild = Boolean(import.meta.env?.PROD),
+} = {}) {
+  const normalizedHost = String(hostname || '').toLowerCase();
+  const isProdPortal = isProductionPortalHost(normalizedHost);
+  const isLocalDevHost = Boolean(
+    normalizedHost && (
+      normalizedHost === 'localhost' ||
+      normalizedHost === '127.0.0.1' ||
+      isUnsafeDashboardProductionHost(normalizedHost)
+    )
+  );
+  const mustEnforceProd = isProdPortal || (isProdBuild && !isLocalDevHost);
+
+  if (mustEnforceProd) {
+    let apiOrigin = DEFAULT_PRODUCTION_API_ORIGIN;
+    if (typeof viteApiUrl === 'string' && viteApiUrl.trim()) {
+      const candidate = normalizeDashboardRootUrl(viteApiUrl);
+      if (candidate && candidate.startsWith('https://') && !isUnsafeDashboardProductionHost(new URL(candidate).hostname)) {
+        apiOrigin = candidate;
+      }
+    }
+
+    let socketUrl = apiOrigin;
+    if (typeof viteSocketUrl === 'string' && viteSocketUrl.trim()) {
+      const candidateSock = normalizeDashboardRootUrl(viteSocketUrl);
+      if (candidateSock && candidateSock.startsWith('https://') && !isUnsafeDashboardProductionHost(new URL(candidateSock).hostname)) {
+        socketUrl = candidateSock;
+      }
+    }
+
+    return {
+      apiOrigin,
+      apiBase: `${apiOrigin}/api`,
+      socketUrl,
+      mode: 'production',
+    };
+  }
+
+  let apiOrigin = normalizeDashboardRootUrl(viteApiUrl);
+  if (!apiOrigin) {
+    if (normalizedHost) {
+      const proto = protocol === 'https:' ? 'https:' : 'http:';
+      apiOrigin = `${proto}//${normalizedHost}:5000`;
+    } else {
+      apiOrigin = 'http://localhost:5000';
+    }
+  }
+
+  const socketUrl = normalizeDashboardRootUrl(viteSocketUrl) || apiOrigin;
+  return {
+    apiOrigin,
+    apiBase: `${apiOrigin}/api`,
+    socketUrl,
+    mode: 'development',
+  };
+}
+
+const resolvedEndpoints = resolveDashboardEndpoints();
+export const API_BASE = resolvedEndpoints.apiBase;
+export const API_ORIGIN = resolvedEndpoints.apiOrigin;
+export const DEFAULT_PROD_API = DEFAULT_PRODUCTION_API_BASE;
 const TOKEN_KEY = 'jesfi_admin_token';
 
 export const getToken = () => {

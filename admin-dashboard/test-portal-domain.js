@@ -23,9 +23,13 @@ const tests = [
       assert.equal(isRoleAllowedOnHost('shop_manager', host), true);
     }
   }],
-  ['getPortalInfoForRole returns exact production login URLs', () => {
-    assert.equal(getPortalInfoForRole('super_admin').loginUrl, 'https://admin.jesfi.in/login');
-    assert.equal(getPortalInfoForRole('shop_manager').loginUrl, 'https://manager.jesfi.in/login');
+  ['getPortalInfoForRole returns centralized login URL and role-specific home URLs', () => {
+    const adminInfo = getPortalInfoForRole('super_admin');
+    const managerInfo = getPortalInfoForRole('shop_manager');
+    assert.equal(adminInfo.loginUrl, 'https://authentication.jesfi.in/login');
+    assert.equal(adminInfo.homeUrl, 'https://admin.jesfi.in/');
+    assert.equal(managerInfo.loginUrl, 'https://authentication.jesfi.in/login');
+    assert.equal(managerInfo.homeUrl, 'https://manager.jesfi.in/');
   }],
 ];
 

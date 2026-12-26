@@ -59,7 +59,11 @@ assertTest(merchantIndex !== -1 && paramIdIndex !== -1 && merchantIndex < paramI
 
 // Customer catalog endpoint checks
 assertTest(backendProductsContent.includes('sanitizeProduct('), 'Customer endpoint sanitizes products for discovery');
-assertTest(backendProductsContent.includes('select(\'-costPrice -__v\')'), 'Customer endpoint strips costPrice from query projection');
+assertTest(
+  backendProductsContent.includes("'-costPrice -wholesalePrice -catalogSource -searchMeta -__v'") ||
+  backendProductsContent.includes("select('-costPrice -__v')"),
+  'Customer endpoint strips costPrice, wholesalePrice, and internal metadata from query projection'
+);
 assertTest(backendProductsContent.includes('isAvailable: true') && backendProductsContent.includes('stock: { $gt: 0 }'), 'Customer endpoint filters for isAvailable: true and stock > 0');
 
 // -----------------------------------------------------------------------------
@@ -75,7 +79,11 @@ assertTest(backendProductsContent.includes('town: shop.town'), 'POST / automatic
 // PATCH /api/products/:id
 assertTest(backendProductsContent.includes("router.patch('/:id'"), 'PATCH /api/products/:id route exists');
 assertTest(backendProductsContent.includes('product.shop.toString() === managerShopId') || backendProductsContent.includes('isAuthorized'), 'PATCH /:id enforces shop ownership and returns 403 Access denied for other shops');
-assertTest(backendProductsContent.includes('delete req.body.shop') && backendProductsContent.includes('delete req.body.town'), 'PATCH /:id strips shop and town from payload to prevent tenant reassignment');
+assertTest(
+  backendProductsContent.includes('stripProtectedProductWriteFields(req.body, { stripOwnership: true })') ||
+  (backendProductsContent.includes('delete req.body.shop') && backendProductsContent.includes('delete req.body.town')),
+  'PATCH /:id strips shop, town, and protected metadata fields from payload to prevent tenant/metadata tampering'
+);
 
 // DELETE /api/products/:id
 assertTest(backendProductsContent.includes("router.delete('/:id'"), 'DELETE /api/products/:id route exists');
@@ -93,7 +101,7 @@ const backendUploadsContent = fs.readFileSync(backendUploadsPath, 'utf8');
 assertTest(backendUploadsContent.includes("router.post(\n  '/product'") || backendUploadsContent.includes("'/product'"), 'POST /api/uploads/product route exists');
 assertTest(backendUploadsContent.includes("folder: 'jesfi/products'"), 'Uploads are organized into folder jesfi/products');
 assertTest(backendUploadsContent.includes('singleImage(\'image\')'), 'Upload endpoint uses singleImage middleware for field "image"');
-assertTest(backendUploadsContent.includes('req.body.shopId.toString() !== targetShopId'), 'Upload endpoint rejects attempts to upload media for another shop');
+assertTest(backendUploadsContent.includes('Shop Managers can only upload media for shops within their assigned town'), 'Upload endpoint rejects attempts to upload media for another shop/town');
 
 // -----------------------------------------------------------------------------
 // 4. Frontend API Client & Service Methods
@@ -129,7 +137,7 @@ assertTest(productModalContent.includes('Cost Price'), 'ProductModal contains Co
 assertTest(productModalContent.includes('Original Price'), 'ProductModal contains Original Price field (MRP)');
 assertTest(productModalContent.includes('Stock Quantity'), 'ProductModal contains Stock Quantity field');
 assertTest(productModalContent.includes('Store Availability'), 'ProductModal contains Store Availability toggle');
-assertTest(productModalContent.includes('Upload Image to Cloudinary'), 'ProductModal integrates Cloudinary image upload');
+assertTest(productModalContent.includes('uploadProductImage') && productModalContent.includes('Cloudinary'), 'ProductModal integrates Cloudinary image upload via uploadProductImage');
 assertTest(productModalContent.includes('uploadProductImage'), 'ProductModal calls uploadProductImage API method');
 assertTest(productModalContent.includes('validateForm'), 'ProductModal validates form inputs before submission');
 assertTest(productModalContent.includes('submitting'), 'ProductModal handles loading/disabled states during submission');

@@ -45,7 +45,7 @@ const backendOrdersContent = fs.readFileSync(backendOrdersPath, 'utf8');
 assertTest(backendOrdersContent.includes("router.get('/shop'"), 'backend defines GET /api/orders/shop');
 assertTest(backendOrdersContent.includes("allow('shop_manager')"), 'GET /shop strictly guarded by allow("shop_manager")');
 assertTest(backendOrdersContent.includes("countsByStatus"), 'computes status breakdown summary for manager KPI tabs');
-assertTest(backendOrdersContent.includes("const filter = { shop: managerShopId }"), 'enforces shop-level isolation using req.user.shop');
+assertTest(backendOrdersContent.includes("allowedShopIds") && backendOrdersContent.includes("managerShopId"), 'enforces town/shop-level isolation using req.user.town and req.user.shop');
 
 // PATCH /api/orders/:orderId/confirm
 assertTest(backendOrdersContent.includes("router.patch('/:orderId/confirm'"), 'backend defines PATCH /:orderId/confirm');
@@ -64,7 +64,7 @@ assertTest(backendOrdersContent.includes("order.status = 'ready_for_pickup'"), '
 
 // GET /api/orders/:orderId
 assertTest(backendOrdersContent.includes("router.get('/:orderId'"), 'backend defines GET /:orderId details inspection');
-assertTest(backendOrdersContent.includes("order.shop._id.toString() !== managerShopId.toString()"), 'blocks cross-shop order inspection with 403');
+assertTest(backendOrdersContent.includes("Access denied") && backendOrdersContent.includes("403"), 'blocks cross-shop/unauthorized order inspection with 403');
 
 // -----------------------------------------------------------------------------
 // 2. Real-time Socket.IO Subscriptions & Broadcasts
@@ -118,7 +118,7 @@ assertTest(fs.existsSync(orderModalPath), 'src/components/orders/OrderDetailsMod
 const orderModalContent = fs.readFileSync(orderModalPath, 'utf8');
 assertTest(orderModalContent.includes('Customer & Delivery Details'), 'displays customer address and phone');
 assertTest(orderModalContent.includes('Itemized Order List'), 'displays line items and quantities');
-assertTest(orderModalContent.includes('Total Payable (COD)'), 'displays backend-authoritative COD total amount');
+assertTest(orderModalContent.includes("Total Payable {order.payment?.method === 'UPI' ? '(UPI)' : '(COD)'}") || orderModalContent.includes('Total Payable (COD)'), 'displays backend-authoritative UPI/COD total amount');
 assertTest(orderModalContent.includes('Order Status Audit Trail'), 'renders statusHistory audit timeline');
 assertTest(orderModalContent.includes('Commit Estimated Delivery Time'), 'provides estimated minutes picker before ready action');
 
@@ -130,7 +130,7 @@ assertTest(shopOrdersContent.includes('STATUS_TABS'), 'defines 8 order lifecycle
 assertTest(shopOrdersContent.includes('handleConfirmOrder'), 'handles order confirmation with stock deduction');
 assertTest(shopOrdersContent.includes('handleStartPreparing'), 'handles moving order into kitchen preparation');
 assertTest(shopOrdersContent.includes('handleMarkReady'), 'handles committing delivery time and marking ready');
-assertTest(shopOrdersContent.includes('playNewOrderChime'), 'plays audio chime on new orders using Web Audio API');
+assertTest(shopOrdersContent.includes('isSoundEnabled') || shopOrdersContent.includes('playNewOrderChime'), 'integrates sound alert preference on Orders page');
 assertTest(shopOrdersContent.includes('socketService.on'), 'subscribes to real-time events (shop:new_order, order:created, etc.)');
 
 // -----------------------------------------------------------------------------

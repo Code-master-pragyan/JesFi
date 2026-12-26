@@ -228,6 +228,17 @@ function makeFakeCollectionModel(store = [], keyFields = []) {
           return { matchedCount: 1, modifiedCount: 1 };
         }
       };
+    },
+    findOneAndUpdate(filter, update) {
+      return {
+        lean() { return this; },
+        maxTimeMS: async () => {
+          const idx = store.findIndex((d) => matchMongoFilter(d, filter));
+          if (idx === -1) return null;
+          store[idx] = { ...store[idx], ...(update.$set || {}) };
+          return { ...store[idx] };
+        }
+      };
     }
   };
 }
@@ -500,12 +511,14 @@ async function main() {
       const dryTarget = {
         targetUri: 'mongodb+srv://ro:pw@cluster0.hxkq0ai.mongodb.net/test',
         targetDbName: 'test',
-        expectedTargetDbName: 'test'
+        expectedTargetDbName: 'test',
+        pilotMode: true
       };
       const dryRes = await executeEnrichmentMigration({
         adapter,
         mode: 'DRY_RUN',
         batchSize: 10,
+        maxPlannedWrites: 10,
         targetConfig: dryTarget
       });
       assert.strictEqual(dryRes.writesExecuted, 0);
@@ -663,7 +676,8 @@ async function main() {
       assert.strictEqual(createIndexCalled, false);
       assert.strictEqual(prereq.allPrerequisitesReady, false);
       assert(prereq.missingRecommendedIndexes.includes('enrichment_journal_entries.uniq_journal_run_product'));
-      assert.strictEqual(RECOMMENDED_MIGRATION_INDEXES.length, 5);
+      assert(prereq.missingRecommendedIndexes.includes('enrichment_job_runs.uniq_active_enrichment_lock'));
+      assert.strictEqual(RECOMMENDED_MIGRATION_INDEXES.length, 6);
     });
 
     await checkAsync('6. Incomplete ShoppingSlip scan NEVER falsely reports empty collection, and legacy clients stay compatible', async () => {

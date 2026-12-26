@@ -230,10 +230,16 @@ function computePlanHash(plannedItems = [], metadata = {}) {
   });
 
   const extraMeta = metadata && typeof metadata === 'object' ? { ...metadata } : {};
+  const executionScope = extraMeta.executionScope || 'FULL';
+  const maxPlannedWrites = extraMeta.maxPlannedWrites !== undefined ? extraMeta.maxPlannedWrites : null;
+  const targetCollection = extraMeta.targetCollection || 'products';
   const payload = canonicalizeForHash({
     planHashVersion: PLAN_HASH_VERSION,
     mode: extraMeta.mode || MIGRATION_MODES.APPLY,
     targetDbIdentity: extraMeta.targetDbIdentity || 'offline',
+    targetCollection,
+    executionScope,
+    maxPlannedWrites,
     operationType: extraMeta.operationType || MIGRATION_OPERATION_TYPES.BACKFILL_ENRICHMENT,
     taxonomyVersion: extraMeta.taxonomyVersion || TAXONOMY_VERSION,
     enrichmentVersion: extraMeta.enrichmentVersion || ENRICHMENT_VERSION,
@@ -241,7 +247,11 @@ function computePlanHash(plannedItems = [], metadata = {}) {
     plannedCount: normalizedItems.length,
     items: normalizedItems,
     extra: Object.keys(extraMeta)
-      .filter((k) => !['mode', 'targetDbIdentity', 'operationType', 'taxonomyVersion', 'enrichmentVersion', 'includeUnclassifiedWrites'].includes(k))
+      .filter((k) => ![
+        'mode', 'targetDbIdentity', 'targetCollection', 'executionScope',
+        'maxPlannedWrites', 'operationType', 'taxonomyVersion',
+        'enrichmentVersion', 'includeUnclassifiedWrites'
+      ].includes(k))
       .reduce((acc, k) => {
         acc[k] = extraMeta[k];
         return acc;
@@ -434,11 +444,134 @@ function createOfflineMigrationAdapter({
       if (runs.some((r) => r.runId === runDoc.runId)) {
         throw new Error(`Duplicate runId '${runDoc.runId}'`);
       }
+      if (
+        (runDoc.status === RUN_STATUSES.RUNNING || runDoc.status === RUN_STATUSES.ROLLING_BACK) &&
+        runs.some((r) => r.targetDbIdentity === runDoc.targetDbIdentity && (r.status === RUN_STATUSES.RUNNING || r.status === RUN_STATUSES.ROLLING_BACK))
+      ) {
+        throw new Error(`CONCURRENT_RUN_BLOCKED: Active migration lock already held for target '${runDoc.targetDbIdentity}'.`);
+      }
       const check = validateRunDocument(runDoc);
       if (!check.valid) throw new Error(`Invalid EnrichmentJobRun: ${check.error}`);
       telemetry.runWrites += 1;
       runs.push(cloneVal(runDoc));
       return cloneVal(runDoc);
+    },
+
+    async acquireRunLockAndCreate(runDoc) {
+      const lockedDoc = { ...cloneVal(runDoc), status: RUN_STATUSES.RUNNING };
+      if (runs.some((r) => r.runId === lockedDoc.runId)) {
+        throw new Error(`Duplicate runId '${lockedDoc.runId}'`);
+      }
+      if (runs.some((r) => r.targetDbIdentity === lockedDoc.targetDbIdentity && (r.status === RUN_STATUSES.RUNNING || r.status === RUN_STATUSES.ROLLING_BACK))) {
+        throw new Error(`CONCURRENT_RUN_BLOCKED: Active migration lock already held for target '${lockedDoc.targetDbIdentity}'.`);
+      }
+      const check = validateRunDocument(lockedDoc);
+      if (!check.valid) throw new Error(`Invalid EnrichmentJobRun: ${check.error}`);
+      telemetry.runWrites += 1;
+      runs.push(cloneVal(lockedDoc));
+      return cloneVal(lockedDoc);
+    },
+
+    async acquireExistingRunLease({
+      runId,
+      fromAllowedStatuses = [],
+      toStatus,
+      executionMode,
+      executorId,
+      now = new Date(),
+      leaseExpiresAt,
+      forceRecoverStale = false
+    }) {
+      if (!executorId) throw new Error('LEASE_ERROR: executorId is required for atomic lease acquisition.');
+      const idx = runs.findIndex((r) => r.runId === runId);
+      if (idx === -1) throw new Error(`${executionMode}_ERROR: Run '${runId}' does not exist.`);
+      const current = runs[idx];
+      const hasOtherActive = runs.some((r) =>
+        r.runId !== runId &&
+        r.targetDbIdentity === current.targetDbIdentity &&
+        (r.status === RUN_STATUSES.RUNNING || r.status === RUN_STATUSES.ROLLING_BACK)
+      );
+      if (hasOtherActive) {
+        throw new Error(`CONCURRENT_RUN_BLOCKED: Another active migration holds the lock while acquiring '${runId}'.`);
+      }
+      const safeAllowed = fromAllowedStatuses.filter((s) => s !== RUN_STATUSES.RUNNING && s !== RUN_STATUSES.ROLLING_BACK);
+      const isRecoverableStale = Boolean(
+        forceRecoverStale &&
+        (current.status === RUN_STATUSES.RUNNING || (toStatus === RUN_STATUSES.ROLLING_BACK && current.status === RUN_STATUSES.ROLLING_BACK)) &&
+        (!current.leaseExpiresAt || new Date(current.leaseExpiresAt).getTime() <= now.getTime())
+      );
+      if (!safeAllowed.includes(current.status) && !isRecoverableStale) {
+        if (current.status === RUN_STATUSES.RUNNING || current.status === RUN_STATUSES.ROLLING_BACK) {
+          throw new Error(
+            `CONCURRENT_RUN_BLOCKED: Run '${runId}' is in '${current.status}' state (owner='${current.leaseOwner || 'unknown'}'). Confirm previous executor stopped and pass explicit recovery flag if stale.`
+          );
+        }
+        throw new Error(`Illegal run state transition: ${current.status} -> ${toStatus}`);
+      }
+      const next = {
+        ...cloneVal(current),
+        status: toStatus,
+        executionMode,
+        leaseOwner: executorId,
+        leaseAcquiredAt: cloneVal(now),
+        leaseExpiresAt: cloneVal(leaseExpiresAt),
+        updatedAt: cloneVal(now)
+      };
+      const check = validateRunDocument(next);
+      if (!check.valid) throw new Error(`Invalid EnrichmentJobRun update: ${check.error}`);
+      telemetry.runWrites += 1;
+      runs[idx] = next;
+      return cloneVal(next);
+    },
+
+    async renewRunLease(runId, { executorId, patch = {}, now = new Date(), leaseExpiresAt }) {
+      const idx = runs.findIndex((r) =>
+        r.runId === runId &&
+        (r.status === RUN_STATUSES.RUNNING || r.status === RUN_STATUSES.ROLLING_BACK) &&
+        r.leaseOwner === executorId
+      );
+      if (idx === -1) {
+        throw new Error(`LEASE_OWNERSHIP_LOST: Executor '${executorId}' no longer owns active lease for '${runId}'.`);
+      }
+      const next = {
+        ...cloneVal(runs[idx]),
+        ...cloneVal(patch),
+        updatedAt: cloneVal(now),
+        leaseExpiresAt: cloneVal(leaseExpiresAt)
+      };
+      const check = validateRunDocument(next);
+      if (!check.valid) throw new Error(`Invalid EnrichmentJobRun update: ${check.error}`);
+      telemetry.runWrites += 1;
+      if (patch.lastCommittedProductId !== undefined) {
+        if (typeof faultHook === 'function') {
+          await faultHook({ phase: 'before_checkpoint_advance', runId, checkpoint: patch.lastCommittedProductId });
+        }
+        telemetry.checkpointWrites += 1;
+      }
+      runs[idx] = next;
+      return cloneVal(next);
+    },
+
+    async releaseRunLease(runId, { executorId, toStatus, patch = {}, now = new Date() }) {
+      const idx = runs.findIndex((r) =>
+        r.runId === runId &&
+        (r.status === RUN_STATUSES.RUNNING || r.status === RUN_STATUSES.ROLLING_BACK) &&
+        r.leaseOwner === executorId
+      );
+      if (idx === -1) return { modifiedCount: 0, lostOwnership: true };
+      const next = {
+        ...cloneVal(runs[idx]),
+        ...cloneVal(patch),
+        status: toStatus,
+        leaseOwner: null,
+        leaseExpiresAt: null,
+        updatedAt: cloneVal(now)
+      };
+      const check = validateRunDocument(next);
+      if (!check.valid) throw new Error(`Invalid EnrichmentJobRun update: ${check.error}`);
+      telemetry.runWrites += 1;
+      runs[idx] = next;
+      return { modifiedCount: 1, lostOwnership: false, run: cloneVal(next) };
     },
 
     async updateRun(runId, patch, expectedLeaseOwner = null) {
@@ -714,7 +847,7 @@ async function executeEnrichmentMigration({
   mode = MIGRATION_MODES.DRY_RUN,
   operationType = MIGRATION_OPERATION_TYPES.BACKFILL_ENRICHMENT,
   runId = `mig_${crypto.randomBytes(5).toString('hex')}`,
-  executorId = `exec_${process.pid}`,
+  executorId = `exec_${process.pid}_${crypto.randomBytes(8).toString('hex')}`,
   batchSize = DEFAULT_MIGRATION_BATCH_SIZE,
   maxPlannedWrites = null,
   batchDelayMs = 0,
@@ -732,6 +865,18 @@ async function executeEnrichmentMigration({
     adapter
   });
 
+  const rawMaxWrites = Number.isInteger(maxPlannedWrites) && maxPlannedWrites > 0 ? maxPlannedWrites : null;
+  const isPilotScope = Boolean(
+    targetConfig.pilotMode === true ||
+    (rawMaxWrites !== null && rawMaxWrites <= PILOT_MAX_WRITES)
+  );
+  const effectiveMaxPlannedWrites = isPilotScope ? (rawMaxWrites || PILOT_MAX_WRITES) : rawMaxWrites;
+  if (isPilotScope && effectiveMaxPlannedWrites > PILOT_MAX_WRITES) {
+    throw new Error(`PILOT_LIMIT_EXCEEDED: Pilot mode cannot authorize more than ${PILOT_MAX_WRITES} writes.`);
+  }
+  const executionScope = isPilotScope ? 'PILOT' : 'FULL';
+  const targetCollection = targetConfig.targetCollection || 'products';
+
   if (
     normalizedMode === MIGRATION_MODES.DRY_RUN ||
     normalizedMode === MIGRATION_MODES.VERIFY
@@ -743,6 +888,9 @@ async function executeEnrichmentMigration({
       runId,
       batchSize,
       targetDbIdentity,
+      targetCollection,
+      executionScope,
+      maxPlannedWrites: normalizedMode === MIGRATION_MODES.DRY_RUN ? effectiveMaxPlannedWrites : null,
       includeUnclassifiedWrites,
       clock
     });
@@ -762,12 +910,8 @@ async function executeEnrichmentMigration({
     ? CONSERVATIVE_LIVE_MAX_BATCH_SIZE
     : MAX_MIGRATION_BATCH_SIZE;
   const safeBatchSize = Math.min(maxAllowedBatch, Math.max(1, Number(batchSize) || DEFAULT_MIGRATION_BATCH_SIZE));
-  const safeMaxPlannedWrites = Number.isInteger(maxPlannedWrites) && maxPlannedWrites > 0 ? maxPlannedWrites : null;
+  const safeMaxPlannedWrites = effectiveMaxPlannedWrites;
   const safeBatchDelayMs = Math.min(5000, Math.max(0, Number(batchDelayMs) || 0));
-  const conflictRun = await adapter.findActiveRunConflict(runId, clock());
-  if (conflictRun) {
-    throw new Error(`CONCURRENT_RUN_BLOCKED: Run '${conflictRun.runId}' holds an active lease (${conflictRun.status}).`);
-  }
 
   let runDoc;
   let afterId = null;
@@ -784,22 +928,33 @@ async function executeEnrichmentMigration({
   const manualReviewEntries = [];
 
   if (normalizedMode === MIGRATION_MODES.RESUME) {
-    runDoc = await adapter.findRun(runId);
-    if (!runDoc) throw new Error(`RESUME_ERROR: Run '${runId}' does not exist.`);
+    const existingRun = await adapter.findRun(runId);
+    if (!existingRun) throw new Error(`RESUME_ERROR: Run '${runId}' does not exist.`);
     if (
-      runDoc.status === RUN_STATUSES.COMPLETED ||
-      runDoc.status === RUN_STATUSES.COMPLETED_WITH_CONFLICTS ||
-      runDoc.status === RUN_STATUSES.ROLLED_BACK
+      existingRun.status === RUN_STATUSES.COMPLETED ||
+      existingRun.status === RUN_STATUSES.COMPLETED_WITH_CONFLICTS ||
+      existingRun.status === RUN_STATUSES.ROLLED_BACK
     ) {
       return {
         runId,
         mode: normalizedMode,
-        status: runDoc.status,
-        resumedFromCheckpoint: runDoc.lastCommittedProductId,
-        summary: { ...runDoc },
+        status: existingRun.status,
+        resumedFromCheckpoint: existingRun.lastCommittedProductId,
+        summary: { ...existingRun },
         manualReviewReport: manualReviewEntries
       };
     }
+
+    runDoc = await adapter.acquireExistingRunLease({
+      runId,
+      fromAllowedStatuses: [RUN_STATUSES.PAUSED, RUN_STATUSES.FAILED, RUN_STATUSES.PLANNED],
+      toStatus: RUN_STATUSES.RUNNING,
+      executionMode: MIGRATION_MODES.RESUME,
+      executorId,
+      now: clock(),
+      leaseExpiresAt: new Date(clock().getTime() + DEFAULT_LEASE_TTL_MS),
+      forceRecoverStale: Boolean(targetConfig.confirmPreviousExecutorStopped)
+    });
     afterId = runDoc.lastCommittedProductId;
     highWaterMarkProductId = runDoc.highWaterMarkProductId;
     counters.processedCount = runDoc.processedCount || 0;
@@ -809,17 +964,12 @@ async function executeEnrichmentMigration({
     counters.conflictCount = runDoc.conflictCount || 0;
     counters.failedCount = runDoc.failedCount || 0;
     counters.reviewRequiredCount = runDoc.reviewRequiredCount || 0;
-
-    await adapter.updateRun(runId, {
-      status: RUN_STATUSES.RUNNING,
-      executionMode: MIGRATION_MODES.RESUME,
-      leaseOwner: executorId,
-      leaseAcquiredAt: clock(),
-      leaseExpiresAt: new Date(clock().getTime() + DEFAULT_LEASE_TTL_MS),
-      updatedAt: clock()
-    });
   } else {
     highWaterMarkProductId = await adapter.getMaxProductId();
+    const conflictRun = await adapter.findActiveRunConflict(runId, clock());
+    if (conflictRun) {
+      throw new Error(`CONCURRENT_RUN_BLOCKED: Run '${conflictRun.runId}' holds an active lease (${conflictRun.status}).`);
+    }
     const reviewedPlan = await executeReadOnlyMigrationPlan({
       adapter,
       mode: MIGRATION_MODES.DRY_RUN,
@@ -827,13 +977,16 @@ async function executeEnrichmentMigration({
       runId: `${runId}__preflight`,
       batchSize: safeBatchSize,
       targetDbIdentity,
+      targetCollection,
+      executionScope,
+      maxPlannedWrites: safeMaxPlannedWrites,
       includeUnclassifiedWrites,
       maxId: highWaterMarkProductId,
       clock
     });
     if (String(targetConfig.planHash || '') !== reviewedPlan.planHash) {
       throw new Error(
-        `PLAN_HASH_MISMATCH: Reviewed plan hash '${String(targetConfig.planHash || '')}' does not match current catalog plan '${reviewedPlan.planHash}'. Run a fresh DRY_RUN review before APPLY.`
+        `PLAN_HASH_MISMATCH: Reviewed plan hash '${String(targetConfig.planHash || '')}' does not match current ${executionScope} catalog plan '${reviewedPlan.planHash}'. Run a fresh DRY_RUN review before APPLY.`
       );
     }
 
@@ -842,10 +995,11 @@ async function executeEnrichmentMigration({
       operationType,
       executionMode: MIGRATION_MODES.APPLY,
       targetDbIdentity,
+      executionScope,
       planHash: reviewedPlan.planHash,
       taxonomyVersion: TAXONOMY_VERSION,
       enrichmentVersion: ENRICHMENT_VERSION,
-      status: RUN_STATUSES.PLANNED,
+      status: RUN_STATUSES.RUNNING,
       startedAt: clock(),
       updatedAt: clock(),
       completedAt: null,
@@ -861,11 +1015,7 @@ async function executeEnrichmentMigration({
       rollbackSkippedCount: 0,
       errorSummary: null
     };
-    await adapter.createRun(initialRun);
-    await adapter.updateRun(runId, {
-      status: RUN_STATUSES.RUNNING,
-      updatedAt: clock()
-    }, executorId);
+    await adapter.acquireRunLockAndCreate(initialRun);
   }
 
   // Reconcile any interrupted Write-Ahead entries from Crash B/C/D before continuing stream
@@ -894,6 +1044,14 @@ async function executeEnrichmentMigration({
     const processBatch = async (batch) => {
       if (batch.length > adapter.telemetry.maxBatchObserved) {
         adapter.telemetry.maxBatchObserved = batch.length;
+      }
+      if (batch.length > 0 && typeof adapter.renewRunLease === 'function') {
+        await adapter.renewRunLease(runId, {
+          executorId,
+          patch: {},
+          now: clock(),
+          leaseExpiresAt: new Date(clock().getTime() + DEFAULT_LEASE_TTL_MS)
+        });
       }
 
       let reachedWriteCap = false;
@@ -1028,15 +1186,18 @@ async function executeEnrichmentMigration({
         }
       }
 
-      // STAGE 8: Persist checkpoint strictly AFTER batch journal outcomes settle
+      // STAGE 8: Persist checkpoint & renew lease atomically using executor ownership
       const checkpointId = lastProcessedInBatch || (batch.length > 0 ? batch[batch.length - 1]._id : null);
       if (checkpointId) {
-        await adapter.updateRun(runId, {
-          lastCommittedProductId: checkpointId,
-          updatedAt: clock(),
-          leaseExpiresAt: new Date(clock().getTime() + DEFAULT_LEASE_TTL_MS),
-          ...counters
-        }, executorId);
+        await adapter.renewRunLease(runId, {
+          executorId,
+          patch: {
+            lastCommittedProductId: checkpointId,
+            ...counters
+          },
+          now: clock(),
+          leaseExpiresAt: new Date(clock().getTime() + DEFAULT_LEASE_TTL_MS)
+        });
       }
       if (safeBatchDelayMs > 0 && !reachedWriteCap) {
         await new Promise((resolve) => setTimeout(resolve, safeBatchDelayMs));
@@ -1066,30 +1227,33 @@ async function executeEnrichmentMigration({
       ? RUN_STATUSES.COMPLETED_WITH_CONFLICTS
       : RUN_STATUSES.COMPLETED;
 
-    await adapter.updateRun(runId, {
-      status: finalStatus,
-      completedAt: clock(),
-      updatedAt: clock(),
-      leaseOwner: null,
-      leaseExpiresAt: null,
-      ...counters
-    }, executorId);
+    await adapter.releaseRunLease(runId, {
+      executorId,
+      toStatus: finalStatus,
+      patch: {
+        completedAt: clock(),
+        ...counters
+      },
+      now: clock()
+    });
 
     return {
       runId,
       mode: normalizedMode,
+      executionScope,
       status: finalStatus,
       summary: { ...counters },
       manualReviewReport: manualReviewEntries
     };
   } catch (err) {
-    await adapter.updateRun(runId, {
-      status: RUN_STATUSES.FAILED,
-      updatedAt: clock(),
-      leaseOwner: null,
-      leaseExpiresAt: null,
-      errorSummary: String(err?.message || 'Migration aborted').slice(0, 290),
-      ...counters
+    await adapter.releaseRunLease(runId, {
+      executorId,
+      toStatus: RUN_STATUSES.FAILED,
+      patch: {
+        errorSummary: String(err?.message || 'Migration aborted').slice(0, 290),
+        ...counters
+      },
+      now: clock()
     });
     throw err;
   } finally {
@@ -1106,6 +1270,9 @@ async function executeReadOnlyMigrationPlan({
   runId,
   batchSize,
   targetDbIdentity,
+  targetCollection = 'products',
+  executionScope = 'FULL',
+  maxPlannedWrites = null,
   includeUnclassifiedWrites,
   maxId = null,
   clock
@@ -1133,6 +1300,9 @@ async function executeReadOnlyMigrationPlan({
         adapter.telemetry.maxBatchObserved = batch.length;
       }
       for (const product of batch) {
+        if (mode === MIGRATION_MODES.DRY_RUN && maxPlannedWrites !== null && plannedItems.length >= maxPlannedWrites) {
+          break;
+        }
         counters.processedCount += 1;
         if (isInternalOrSuspectProvenance(product)) {
           if (mode === MIGRATION_MODES.VERIFY) counters.verifiedCount += 1;
@@ -1185,6 +1355,9 @@ async function executeReadOnlyMigrationPlan({
     };
 
     while (true) {
+      if (mode === MIGRATION_MODES.DRY_RUN && maxPlannedWrites !== null && plannedItems.length >= maxPlannedWrites) {
+        break;
+      }
       const doc = await cursor.next();
       if (!doc) break;
       pending.push(doc);
@@ -1194,7 +1367,9 @@ async function executeReadOnlyMigrationPlan({
         inspectBatch(chunk);
       }
     }
-    if (pending.length > 0) inspectBatch(pending);
+    if (pending.length > 0 && !(mode === MIGRATION_MODES.DRY_RUN && maxPlannedWrites !== null && plannedItems.length >= maxPlannedWrites)) {
+      inspectBatch(pending);
+    }
   } finally {
     if (cursor && typeof cursor.close === 'function') {
       await cursor.close();
@@ -1207,9 +1382,16 @@ async function executeReadOnlyMigrationPlan({
     mode,
     operationType,
     targetDbIdentity,
+    targetCollection,
+    executionScope,
+    maxPlannedWrites: mode === MIGRATION_MODES.DRY_RUN ? maxPlannedWrites : null,
+    authorizedProductIds: plannedItems.map((p) => p.productId),
     planHash: computePlanHash(plannedItems, {
       mode: planScopeMode,
       targetDbIdentity,
+      targetCollection,
+      executionScope,
+      maxPlannedWrites: mode === MIGRATION_MODES.DRY_RUN ? maxPlannedWrites : null,
       operationType,
       includeUnclassifiedWrites: Boolean(includeUnclassifiedWrites)
     }),
@@ -1226,7 +1408,7 @@ async function executeReadOnlyMigrationPlan({
 async function executeEnrichmentRollback({
   adapter,
   runId,
-  executorId = `exec_rb_${process.pid}`,
+  executorId = `exec_rb_${process.pid}_${crypto.randomBytes(8).toString('hex')}`,
   targetConfig = {},
   clock = () => new Date()
 }) {
@@ -1239,17 +1421,6 @@ async function executeEnrichmentRollback({
   const runDoc = await adapter.findRun(runId);
   if (!runDoc) {
     throw new Error(`ROLLBACK_ERROR: Run '${runId}' not found.`);
-  }
-  const nowTime = clock().getTime();
-  if (
-    runDoc.status === RUN_STATUSES.RUNNING &&
-    (!runDoc.leaseExpiresAt || new Date(runDoc.leaseExpiresAt).getTime() > nowTime)
-  ) {
-    throw new Error(`CONCURRENT_RUN_BLOCKED: Cannot rollback '${runId}' while it holds an active lease.`);
-  }
-  const conflictRun = await adapter.findActiveRunConflict(runId, clock());
-  if (conflictRun) {
-    throw new Error(`CONCURRENT_RUN_BLOCKED: Cannot rollback '${runId}' while '${conflictRun.runId}' is active.`);
   }
 
   if (runDoc.status === RUN_STATUSES.ROLLED_BACK) {
@@ -1265,13 +1436,21 @@ async function executeEnrichmentRollback({
     };
   }
 
-  await adapter.updateRun(runId, {
-    status: RUN_STATUSES.ROLLING_BACK,
+  await adapter.acquireExistingRunLease({
+    runId,
+    fromAllowedStatuses: [
+      RUN_STATUSES.PAUSED,
+      RUN_STATUSES.FAILED,
+      RUN_STATUSES.COMPLETED,
+      RUN_STATUSES.COMPLETED_WITH_CONFLICTS,
+      RUN_STATUSES.ROLLBACK_PARTIAL
+    ],
+    toStatus: RUN_STATUSES.ROLLING_BACK,
     executionMode: MIGRATION_MODES.ROLLBACK,
-    leaseOwner: executorId,
-    leaseAcquiredAt: clock(),
+    executorId,
+    now: clock(),
     leaseExpiresAt: new Date(clock().getTime() + DEFAULT_LEASE_TTL_MS),
-    updatedAt: clock()
+    forceRecoverStale: Boolean(targetConfig.confirmPreviousExecutorStopped)
   });
 
   const entries = await adapter.findJournalEntries({
@@ -1351,6 +1530,15 @@ async function executeEnrichmentRollback({
         continue;
       }
 
+      if (typeof adapter.renewRunLease === 'function') {
+        await adapter.renewRunLease(runId, {
+          executorId,
+          patch: {},
+          now: clock(),
+          leaseExpiresAt: new Date(clock().getTime() + DEFAULT_LEASE_TTL_MS)
+        });
+      }
+
       const rbRes = await adapter.updateProductConditional(casOp.filter, casOp.update, {
         runId,
         productId: String(entry.productId),
@@ -1378,16 +1566,17 @@ async function executeEnrichmentRollback({
       ? RUN_STATUSES.ROLLBACK_PARTIAL
       : RUN_STATUSES.ROLLED_BACK;
 
-    await adapter.updateRun(runId, {
-      status: finalStatus,
-      updatedAt: clock(),
-      completedAt: clock(),
-      leaseOwner: null,
-      leaseExpiresAt: null,
-      rollbackCount,
-      rollbackConflictCount,
-      rollbackSkippedCount
-    }, executorId);
+    await adapter.releaseRunLease(runId, {
+      executorId,
+      toStatus: finalStatus,
+      patch: {
+        completedAt: clock(),
+        rollbackCount,
+        rollbackConflictCount,
+        rollbackSkippedCount
+      },
+      now: clock()
+    });
 
     return {
       runId,
@@ -1400,15 +1589,16 @@ async function executeEnrichmentRollback({
       }
     };
   } catch (err) {
-    await adapter.updateRun(runId, {
-      status: RUN_STATUSES.FAILED,
-      updatedAt: clock(),
-      leaseOwner: null,
-      leaseExpiresAt: null,
-      errorSummary: String(err?.message || 'Rollback aborted').slice(0, 290),
-      rollbackCount,
-      rollbackConflictCount,
-      rollbackSkippedCount
+    await adapter.releaseRunLease(runId, {
+      executorId,
+      toStatus: RUN_STATUSES.FAILED,
+      patch: {
+        errorSummary: String(err?.message || 'Rollback aborted').slice(0, 290),
+        rollbackCount,
+        rollbackConflictCount,
+        rollbackSkippedCount
+      },
+      now: clock()
     });
     throw err;
   }

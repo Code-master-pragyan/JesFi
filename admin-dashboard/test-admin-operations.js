@@ -54,7 +54,7 @@ assertTest(shopsContent.includes("codPendingCollection"), 'overview calculates C
 const ordersPath = path.join(process.cwd(), '../backend/src/routes/orders.js');
 assertTest(fs.existsSync(ordersPath), 'backend/src/routes/orders.js exists');
 const ordersContent = fs.readFileSync(ordersPath, 'utf8');
-assertTest(ordersContent.includes("shop.isAcceptingOrders === false"), 'checkout verifies shop isAcceptingOrders');
+assertTest(ordersContent.includes("shop.isAcceptingOrders === false"), 'checkout verifies each shop isAcceptingOrders');
 
 // -----------------------------------------------------------------------------
 // 2. Frontend Services & UI Components
@@ -74,9 +74,9 @@ assertTest(apiShopsContent.includes('export async function getShopOverviewMetric
 const shopSettingsPath = path.join(process.cwd(), 'src/pages/shop/Settings.jsx');
 assertTest(fs.existsSync(shopSettingsPath), 'src/pages/shop/Settings.jsx exists');
 const shopSettingsContent = fs.readFileSync(shopSettingsPath, 'utf8');
-assertTest(shopSettingsContent.includes('Store Operating Status'), 'displays store operating status banner');
+assertTest(shopSettingsContent.includes('Town Hub Operating Status') || shopSettingsContent.includes('Store Operating Status'), 'displays hub/store operating status banner');
 assertTest(shopSettingsContent.includes('handleToggleOperatingStatus'), 'provides toggle handler for store open/closed');
-assertTest(shopSettingsContent.includes('Store Profile & Branding'), 'provides store profile editing form');
+assertTest(shopSettingsContent.includes('Commercial Hub Profile & Operations') || shopSettingsContent.includes('Store Profile & Branding'), 'provides hub/store profile editing form');
 assertTest(shopSettingsContent.includes('Daily Operating Hours'), 'provides operating hours fields');
 assertTest(shopSettingsContent.includes('Platform & District Parameters'), 'displays protected read-only Super Admin parameters');
 

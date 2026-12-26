@@ -145,10 +145,10 @@ async function runAllTests() {
     assert(invErr.errors['shop'], 'Product without shop reference must be rejected');
   });
 
-  it('2.2 Order validation enforces single-store rule (multi-store conflict detection)', () => {
+  it('2.2 Order validation enforces same-town multi-shop isolation (MULTI_TOWN_CONFLICT)', () => {
     const ordersRouteContent = require('fs').readFileSync('./src/routes/orders.js', 'utf8');
-    assert(ordersRouteContent.includes('Multi-store conflict'), 'Order route must check that all products belong to target shop');
-    assert(ordersRouteContent.includes("p.shop.toString() !== shop._id.toString()"), 'Must enforce strict shop ID equality');
+    assert(ordersRouteContent.includes('MULTI_TOWN_CONFLICT'), 'Order route must block items from multiple towns');
+    assert(ordersRouteContent.includes('if (townIds.size > 1)'), 'Must enforce strict single-town equality across order shops');
   });
 
   // --- 3. Order Lifecycle & Cash on Delivery (COD) Invariants ---
@@ -262,7 +262,7 @@ async function runAllTests() {
 
   it('7.2 Wishlist routes strictly exclude costPrice from populated product responses', () => {
     const wishlistRouteContent = require('fs').readFileSync('./src/routes/wishlist.js', 'utf8');
-    assert(wishlistRouteContent.includes("select: '-costPrice'"), 'Wishlist queries must exclude costPrice from customer view');
+    assert(wishlistRouteContent.includes("-costPrice"), 'Wishlist queries must exclude costPrice from customer view');
   });
 
   // --- 8. Customer Notifications & Realtime Synchronization ---

@@ -265,12 +265,12 @@ async function runAllTests() {
 
   it('Order creation in POST /api/orders computes snapshots with DB prices, ignoring client-tampered prices', () => {
     assert.ok(
-      ordersRouteCode.includes("const wholesaleUnitPrice = p.wholesalePrice !== undefined ? p.wholesalePrice : (p.costPrice || 0)"),
-      'Order creation snapshots wholesale price from database model'
+      ordersRouteCode.includes("const wholesaleUnitPrice =") && ordersRouteCode.includes("p.wholesalePrice !== undefined"),
+      'Order creation snapshots wholesale price from database model (variant/color/product)'
     );
     assert.ok(
-      ordersRouteCode.includes("const retailUnitPrice = p.retailPrice !== undefined ? p.retailPrice : p.price"),
-      'Order creation snapshots retail price from database model'
+      ordersRouteCode.includes("const retailUnitPrice = matchedVariant"),
+      'Order creation snapshots retail price from database model/variant'
     );
     assert.ok(
       ordersRouteCode.includes("lineMargin = Math.round((retailTotal - wholesaleTotal) * 100) / 100"),
@@ -339,6 +339,7 @@ async function runAllTests() {
 
   it('Shop payout is strictly based on total wholesale value (no 10% commission deduction)', () => {
     assert.ok(
+      ordersRouteCode.includes("shopPayoutAmount: Math.max(0, totalWholesaleValue)") ||
       ordersRouteCode.includes("shopPayoutAmount: totalWholesaleValue"),
       'Order creation sets shopPayoutAmount directly to totalWholesaleValue'
     );
@@ -399,17 +400,13 @@ async function runAllTests() {
     assert.strictEqual(res.ratePerKm, 8, 'Rate per km must be 8');
   });
 
-  await it('Unconfigured Mappls routing strictly fails with HTTP 503 and ROUTING_SERVICE_UNCONFIGURED (no fallbacks)', async () => {
+  await it('Google Routes fallback estimates road distance safely when GOOGLE_ROUTES_API_KEY is unset', async () => {
     const origin = { lat: 11.2500, lng: 75.7800 };
     const dest = { lat: 11.2600, lng: 75.7900 };
-    try {
-      await deliveryPricingService.calculateDeliveryFee(origin, dest);
-      assert.fail('Should have thrown 503 routing unconfigured error');
-    } catch (err) {
-      assert.strictEqual(err.status, 503, 'Must return HTTP 503');
-      assert.strictEqual(err.code, 'ROUTING_SERVICE_UNCONFIGURED', 'Must return ROUTING_SERVICE_UNCONFIGURED code');
-      assert.ok(err.message.includes('Mappls road-routing service is not configured'), 'Error message identifies missing Mappls configuration');
-    }
+    const res = await deliveryPricingService.calculateDeliveryFee(origin, dest);
+    assert.ok(Number.isFinite(res.distanceKm) && res.distanceKm > 0, 'Must compute positive estimated road distance');
+    assert.strictEqual(res.ratePerKm, 8, 'Must apply default ₹8/km rate');
+    assert.strictEqual(res.deliveryFee, Math.round(res.distanceKm * res.ratePerKm), 'Fee equals Math.round(distanceKm * ratePerKm)');
   });
 
   await it('Order schema has NO default 35 delivery fee', () => {

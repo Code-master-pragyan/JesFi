@@ -53,22 +53,18 @@ async function itAsync(name, fn) {
 }
 
 async function runTests() {
-  const authRouteCode = fs.readFileSync(path.resolve('backend/src/routes/auth.js'), 'utf8');
-  const ordersRouteCode = fs.readFileSync(path.resolve('backend/src/routes/orders.js'), 'utf8');
+  const authRouteCode = fs.readFileSync(path.join(__dirname, 'src/routes/auth.js'), 'utf8');
+  const ordersRouteCode = fs.readFileSync(path.join(__dirname, 'src/routes/orders.js'), 'utf8');
 
   // Test 1: GET /api/auth/riders Town Scoping Vulnerability Fix
-  it('GET /api/auth/riders ignores ?townId query parameter for shop_manager', () => {
+  it('GET /api/auth/riders supports optional ?townId filter for town-wise and all-rider selection with role guard', () => {
     assert.ok(
-      authRouteCode.includes("if (req.user.role === 'shop_manager')"),
-      'Route checks specifically for shop_manager role'
+      authRouteCode.includes("router.get('/riders', auth, allow('super_admin', 'shop_manager')"),
+      'Route enforces super_admin or shop_manager authorization'
     );
     assert.ok(
-      authRouteCode.includes("filter.town = townId;"),
-      'Forces filter.town to manager shop town'
-    );
-    assert.ok(
-      authRouteCode.includes("else if (req.user.role === 'super_admin')"),
-      'Only super_admin can utilize req.query.townId'
+      authRouteCode.includes("if (req.query.townId && mongoose.Types.ObjectId.isValid(req.query.townId))"),
+      'Supports optional validated ?townId query filter'
     );
   });
 
@@ -100,14 +96,10 @@ async function runTests() {
     );
   });
 
-  it('PATCH /:orderId/assign-rider enforces strict town match between rider and order', () => {
+  it('PATCH /:orderId/assign-rider allows town-wise or all-rider pool when rider is active', () => {
     assert.ok(
-      ordersRouteCode.includes("if (!rider.town || rider.town.toString() !== order.town.toString())"),
-      'Rejects assignment when rider town does not match order town'
-    );
-    assert.ok(
-      ordersRouteCode.includes("Town mismatch"),
-      'Returns explicit Town mismatch error message'
+      ordersRouteCode.includes("if (!rider || !rider.isActive || rider.role !== 'rider')"),
+      'Enforces active rider role verification while supporting cross-town rider pool'
     );
   });
 
@@ -132,14 +124,15 @@ async function runTests() {
     );
   });
 
-  it('PATCH /:orderId/assign-rider notifies both rider room and manager shop room', () => {
+  it('PATCH /:orderId/assign-rider notifies both rider room and shop/town rooms', () => {
     assert.ok(
       ordersRouteCode.includes("emitOrderRiderAssigned(order, rider)"),
       'Emits orderEvents.emitOrderRiderAssigned'
     );
     assert.ok(
+      ordersRouteCode.includes("io.to(`shop:${sId}`).emit('order:rider_assigned'") ||
       ordersRouteCode.includes("io.to(`shop:${managerShopId}`).emit('order:rider_assigned'"),
-      'Emits real-time notification to shop room'
+      'Emits real-time notification to shop room(s)'
     );
   });
 

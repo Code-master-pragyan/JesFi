@@ -1,0 +1,402 @@
+{
+  "fixtureVersion": "2026-12.3",
+  "description": "Independent unseen synthetic classification, negative-guard, and search retrieval evaluation dataset for Phase 3.2E (contains zero production IDs or merchant records).",
+  "classificationCases": [
+    {
+      "id": "C01",
+      "group": "contextual_roll",
+      "product": {
+        "name": "Special Chicken Roll",
+        "description": "Juicy spiced chicken tikka wrapped inside flaky lacha paratha with onion chutney",
+        "category": "Food",
+        "unit": "1 plate"
+      },
+      "expectedOutcome": "CLASSIFIED",
+      "expectedPrimaryTaxonomyId": "prepared_food.fast_food_noodles.rolls_wraps_shawarma",
+      "expectedContextualComponentIds": ["prepared_food.curries_breads.roti_paratha"]
+    },
+    {
+      "id": "C02",
+      "group": "contextual_thali",
+      "product": {
+        "name": "Deluxe Chicken Thali",
+        "description": "Steamed rice, two rotis, home style chicken curry, dal tadka and salad",
+        "category": "Food",
+        "unit": "1 thali"
+      },
+      "expectedOutcome": "CLASSIFIED",
+      "expectedPrimaryTaxonomyId": "prepared_food.rice_meals.thali_meals",
+      "expectedContextualComponentIds": ["prepared_food.curries_breads.curries_gravies", "prepared_food.curries_breads.roti_paratha"]
+    },
+    {
+      "id": "C03",
+      "group": "contextual_thali",
+      "product": {
+        "name": "Homestyle Fish Thali",
+        "description": "Comes with mustard fish curry, steamed rice, aloo bhaja and chutney",
+        "category": "Food",
+        "unit": "1 plate"
+      },
+      "expectedOutcome": "CLASSIFIED",
+      "expectedPrimaryTaxonomyId": "prepared_food.rice_meals.thali_meals",
+      "expectedContextualComponentIds": ["prepared_food.curries_breads.curries_gravies"]
+    },
+    {
+      "id": "C04",
+      "group": "contextual_combo_and_brand",
+      "product": {
+        "name": "Crispy Veg Burger Combo",
+        "description": "Herb veggie patty burger served with crispy fries and 250ml Coca-Cola",
+        "category": "Food",
+        "unit": "1 combo"
+      },
+      "expectedOutcome": "CLASSIFIED",
+      "expectedPrimaryTaxonomyId": "prepared_food.fast_food_noodles.burgers_sandwiches",
+      "expectedBrand": null,
+      "expectedContextualComponentIds": ["prepared_food.starters_snacks.fried_snacks"]
+    },
+    {
+      "id": "C05",
+      "group": "contextual_combo_and_brand",
+      "product": {
+        "name": "Double Chicken Burger Combo",
+        "description": "Twin patty chicken burger includes golden fries and chilled Coke",
+        "category": "Food",
+        "unit": "1 combo"
+      },
+      "expectedOutcome": "CLASSIFIED",
+      "expectedPrimaryTaxonomyId": "prepared_food.fast_food_noodles.burgers_sandwiches",
+      "expectedBrand": null,
+      "expectedContextualComponentIds": ["prepared_food.starters_snacks.fried_snacks"]
+    },
+    {
+      "id": "C06",
+      "group": "contextual_produce_culinary_use",
+      "product": {
+        "name": "Farm Fresh Orange Carrots",
+        "description": "Sweet crunchy carrots ideal for salads, soups, and stir fries",
+        "category": "Vegetables",
+        "unit": "500g"
+      },
+      "expectedOutcome": "CLASSIFIED",
+      "expectedPrimaryTaxonomyId": "fresh_produce.vegetables.root_vegetables",
+      "expectedSuggestedUseIds": ["prepared_food.starters_snacks.fried_snacks"]
+    },
+    {
+      "id": "C07",
+      "group": "contextual_produce_culinary_use",
+      "product": {
+        "name": "Purple Red Onions",
+        "description": "Crisp everyday cooking onions great for curries, salads, and fries",
+        "category": "Vegetables",
+        "unit": "1 kg"
+      },
+      "expectedOutcome": "CLASSIFIED",
+      "expectedPrimaryTaxonomyId": "fresh_produce.vegetables.root_vegetables",
+      "expectedSuggestedUseIds": ["prepared_food.starters_snacks.fried_snacks"]
+    },
+    {
+      "id": "C08",
+      "group": "contextual_handi_biryani",
+      "product": {
+        "name": "Royal Chicken Handi Dum Biryani",
+        "description": "Slow cooked earthen handi biryani layered with saffron basmati and spiced chicken",
+        "category": "Food",
+        "unit": "1 plate"
+      },
+      "expectedOutcome": "CLASSIFIED",
+      "expectedPrimaryTaxonomyId": "prepared_food.rice_meals.biryani_pulao"
+    },
+    {
+      "id": "C09",
+      "group": "negative_case_carrot_fries",
+      "product": {
+        "name": "Crispy Carrot Fries",
+        "description": "Seasoned baked carrot fries snack cup served with herb dip",
+        "category": "Food",
+        "unit": "1 pack"
+      },
+      "expectedOutcome": "CLASSIFIED",
+      "expectedPrimaryTaxonomyId": "prepared_food.starters_snacks.fried_snacks"
+    },
+    {
+      "id": "C10",
+      "group": "negative_case_onion_rings",
+      "product": {
+        "name": "Golden Onion Rings",
+        "description": "Batter fried crispy onion rings starter",
+        "category": "Food",
+        "unit": "1 plate"
+      },
+      "expectedOutcome": "CLASSIFIED",
+      "expectedPrimaryTaxonomyId": "prepared_food.starters_snacks.fried_snacks"
+    },
+    {
+      "id": "C11",
+      "group": "negative_case_standalone_curry",
+      "product": {
+        "name": "Homestyle Chicken Curry",
+        "description": "Slow simmered onion tomato chicken curry bowl",
+        "category": "Food",
+        "unit": "1 bowl"
+      },
+      "expectedOutcome": "CLASSIFIED",
+      "expectedPrimaryTaxonomyId": "prepared_food.curries_breads.curries_gravies"
+    },
+    {
+      "id": "C12",
+      "group": "negative_case_standalone_paratha",
+      "product": {
+        "name": "Flaky Plain Paratha",
+        "description": "Tawa roasted layered whole wheat flatbread",
+        "category": "Food",
+        "unit": "2 pcs"
+      },
+      "expectedOutcome": "CLASSIFIED",
+      "expectedPrimaryTaxonomyId": "prepared_food.curries_breads.roti_paratha"
+    },
+    {
+      "id": "C13",
+      "group": "negative_case_standalone_fries",
+      "product": {
+        "name": "Salted French Fries",
+        "description": "Hot golden crisp potato fries",
+        "category": "Food",
+        "unit": "1 medium"
+      },
+      "expectedOutcome": "CLASSIFIED",
+      "expectedPrimaryTaxonomyId": "prepared_food.starters_snacks.fried_snacks"
+    },
+    {
+      "id": "C14",
+      "group": "negative_case_genuine_contradiction",
+      "product": {
+        "name": "Fresh Red Tomatoes",
+        "description": "Herbal anti-dandruff shampoo bottle for shiny hair",
+        "category": "Vegetables",
+        "unit": "500g"
+      },
+      "expectedOutcome": "AMBIGUOUS",
+      "expectedPrimaryTaxonomyId": null
+    },
+    {
+      "id": "C15",
+      "group": "negative_case_genuine_contradiction",
+      "product": {
+        "name": "Plain Paratha",
+        "description": "Double cheese zinger burger served hot",
+        "category": "Food",
+        "unit": "1 pc"
+      },
+      "expectedOutcome": "AMBIGUOUS",
+      "expectedPrimaryTaxonomyId": null
+    },
+    {
+      "id": "C16",
+      "group": "spelling_variation",
+      "product": {
+        "name": "Hyderabadi Chicken Dum Briyani",
+        "description": "Spiced rice dish",
+        "category": "Food",
+        "unit": "1 plate"
+      },
+      "expectedOutcome": "CLASSIFIED",
+      "expectedPrimaryTaxonomyId": "prepared_food.rice_meals.biryani_pulao"
+    },
+    {
+      "id": "C17",
+      "group": "spelling_variation",
+      "product": {
+        "name": "Chicken Grilled Sabdwich",
+        "description": "Toasted bread slices with herb chicken filling",
+        "category": "Food",
+        "unit": "2 pcs"
+      },
+      "expectedOutcome": "CLASSIFIED",
+      "expectedPrimaryTaxonomyId": "prepared_food.fast_food_noodles.burgers_sandwiches"
+    },
+    {
+      "id": "C18",
+      "group": "spelling_variation",
+      "product": {
+        "name": "Hot Egg Magii",
+        "description": "Prepared street style masala noodles tossed with scrambled egg",
+        "category": "Food",
+        "unit": "1 plate"
+      },
+      "expectedOutcome": "CLASSIFIED",
+      "expectedPrimaryTaxonomyId": "prepared_food.fast_food_noodles.prepared_pasta_maggi"
+    },
+    {
+      "id": "C19",
+      "group": "spelling_variation",
+      "product": {
+        "name": "Red Masoor Dail",
+        "description": "Split red lentils staple pack",
+        "category": "Grocery",
+        "unit": "500g"
+      },
+      "expectedOutcome": "CLASSIFIED",
+      "expectedPrimaryTaxonomyId": "grocery.staples.pulses_legumes"
+    },
+    {
+      "id": "C20",
+      "group": "spelling_variation",
+      "product": {
+        "name": "Yellow Mong Dail",
+        "description": "Unpolished split yellow moong",
+        "category": "Grocery",
+        "unit": "500g"
+      },
+      "expectedOutcome": "CLASSIFIED",
+      "expectedPrimaryTaxonomyId": "grocery.staples.pulses_legumes"
+    },
+    {
+      "id": "C21",
+      "group": "spelling_variation_with_brand",
+      "product": {
+        "name": "Ashirwad Chakki Ata",
+        "description": "Whole wheat flour bag",
+        "category": "Grocery",
+        "unit": "5kg"
+      },
+      "expectedOutcome": "CLASSIFIED",
+      "expectedPrimaryTaxonomyId": "grocery.staples.flour_atta",
+      "expectedBrand": "Aashirvaad"
+    },
+    {
+      "id": "C22",
+      "group": "prepared_bread_vs_street_snack",
+      "product": {
+        "name": "Hot Puffed Poori",
+        "description": "Deep fried whole wheat Indian puffed bread",
+        "category": "Food",
+        "unit": "4 pcs"
+      },
+      "expectedOutcome": "CLASSIFIED",
+      "expectedPrimaryTaxonomyId": "prepared_food.curries_breads.roti_paratha"
+    },
+    {
+      "id": "C23",
+      "group": "supported_new_gap",
+      "product": {
+        "name": "Indo Chinese Veg Manchurian",
+        "description": "Crispy vegetable balls tossed in garlic soy glaze",
+        "category": "Food",
+        "unit": "1 plate"
+      },
+      "expectedOutcome": "CLASSIFIED",
+      "expectedPrimaryTaxonomyId": "prepared_food.starters_snacks.fried_snacks"
+    },
+    {
+      "id": "C24",
+      "group": "supported_new_gap",
+      "product": {
+        "name": "Spicy Chicken Chilly",
+        "description": "Wok tossed boneless chicken pieces with bell pepper and green chillies",
+        "category": "Food",
+        "unit": "1 plate"
+      },
+      "expectedOutcome": "CLASSIFIED",
+      "expectedPrimaryTaxonomyId": "prepared_food.curries_breads.curries_gravies"
+    },
+    {
+      "id": "C25",
+      "group": "supported_new_gap",
+      "product": {
+        "name": "Fresh Dressed Duck",
+        "description": "Cleaned raw duck curry cuts",
+        "category": "Fish And Meat",
+        "unit": "1kg"
+      },
+      "expectedOutcome": "CLASSIFIED",
+      "expectedPrimaryTaxonomyId": "grocery.meat_poultry.fresh_meat_fish"
+    },
+    {
+      "id": "C26",
+      "group": "honest_abstention_uncertain",
+      "product": {
+        "name": "Extension",
+        "description": "Standard piece",
+        "category": "Electronics",
+        "unit": "1 pc"
+      },
+      "expectedOutcome": "UNCLASSIFIED",
+      "expectedPrimaryTaxonomyId": "unclassified.unknown"
+    },
+    {
+      "id": "C27",
+      "group": "honest_abstention_uncertain",
+      "product": {
+        "name": "XR Model 99",
+        "description": "Standard pack",
+        "category": "Electronics",
+        "unit": "1 unit"
+      },
+      "expectedOutcome": "UNCLASSIFIED",
+      "expectedPrimaryTaxonomyId": "unclassified.unknown"
+    },
+    {
+      "id": "C28",
+      "group": "honest_abstention_ambiguous",
+      "product": {
+        "name": "Chiken Masala",
+        "description": "Special pack",
+        "category": "Food",
+        "unit": "1 pack"
+      },
+      "expectedOutcome": "AMBIGUOUS",
+      "expectedPrimaryTaxonomyId": null
+    },
+    {
+      "id": "C29",
+      "group": "honest_abstention_brand_only",
+      "product": {
+        "name": "Monster",
+        "description": "Chilled can",
+        "category": "Grocery",
+        "unit": "1 pc"
+      },
+      "expectedOutcome": "UNCLASSIFIED",
+      "expectedPrimaryTaxonomyId": "unclassified.unknown",
+      "expectedBrand": null
+    },
+    {
+      "id": "C30",
+      "group": "negative_token_guard",
+      "product": {
+        "name": "Daily Morning Ledger",
+        "description": "Everyday utility register",
+        "category": "Others",
+        "unit": "1 pc"
+      },
+      "expectedOutcome": "UNCLASSIFIED",
+      "expectedPrimaryTaxonomyId": "unclassified.unknown"
+    },
+    {
+      "id": "C31",
+      "group": "negative_token_guard",
+      "product": {
+        "name": "Bata Walking Sandal",
+        "description": "Light outdoor footwear",
+        "category": "Beauty & Fashion",
+        "unit": "1 pair"
+      },
+      "expectedOutcome": "UNCLASSIFIED",
+      "expectedPrimaryTaxonomyId": "unclassified.unknown"
+    },
+    {
+      "id": "C32",
+      "group": "genuine_description_brand_preserved",
+      "product": {
+        "name": "Purifying Neem Face Wash",
+        "description": "Authentic Himalaya soap free herbal gel cleanser",
+        "category": "Beauty & Fashion",
+        "unit": "100ml"
+      },
+      "expectedOutcome": "CLASSIFIED",
+      "expectedPrimaryTaxonomyId": "beauty.skin_care.face_wash",
+      "expectedBrand": "Himalaya"
+    }
+  ]
+}

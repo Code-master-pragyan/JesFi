@@ -1,14 +1,16 @@
+'use strict';
+
 /**
- * JesFi Version 2.0 — Mappls Routing API Diagnostic Verification Test Suite
+ * JesFi Version 2.0 — Google Routes & Delivery Pricing Diagnostic Verification Suite
+ * (Reconciled after migration from legacy Mappls routing to Google Routes API v2 + Haversine fallback)
  */
 
 const assert = require('assert');
 const path = require('path');
 const fs = require('fs');
 
-require(path.resolve(__dirname, 'node_modules/dotenv')).config({ path: path.resolve(__dirname, '.env') });
-
 const deliveryPricingService = require('./src/services/deliveryPricingService');
+const googleRoutesService = require('./src/services/googleRoutesService');
 
 let passed = 0;
 let failed = 0;
@@ -27,89 +29,99 @@ async function it(title, fn) {
 
 async function runTests() {
   console.log('==============================================================================');
-  console.log(' JesFi V2.0 — MAPPLS ROUTING API DIAGNOSTIC AUDIT TEST SUITE');
+  console.log(' JesFi V2.0 — GOOGLE ROUTES & PRICING DIAGNOSTIC TEST SUITE');
   console.log('==============================================================================\n');
 
-  console.log('--- Section 1: Environment Configuration & Credential Precedence ---');
-  await it('01. MAPPLS_REST_API_KEY is configured in backend/.env', () => {
-    const key = process.env.MAPPLS_REST_API_KEY;
-    assert.ok(key, 'MAPPLS_REST_API_KEY must be present');
-    assert.strictEqual(key.length, 36, 'Static Key length must be 36 characters');
+  const pricingSrc = fs.readFileSync(path.resolve(__dirname, 'src/services/deliveryPricingService.js'), 'utf8');
+  const googleSrc = fs.readFileSync(path.resolve(__dirname, 'src/services/googleRoutesService.js'), 'utf8');
+
+  await it('01. deliveryPricingService delegates road distance & tracking routes to googleRoutesService', () => {
+    assert.ok(pricingSrc.includes('getRoadDistanceAndDuration'));
+    assert.ok(pricingSrc.includes('getGoogleTrackingRoute'));
   });
 
-  await it('02. isMapplsConfigured() returns true with MAPPLS_REST_API_KEY', () => {
-    assert.strictEqual(deliveryPricingService.isMapplsConfigured(), true);
+  await it('02. googleRoutesService targets official Google Directions v2 computeRoutes with TRAFFIC_UNAWARE', () => {
+    assert.ok(googleSrc.includes('https://routes.googleapis.com/directions/v2:computeRoutes'));
+    assert.ok(googleSrc.includes('TRAFFIC_UNAWARE'));
+    assert.ok(googleSrc.includes("'X-Goog-Api-Key'"));
+    assert.ok(googleSrc.includes('routes.polyline.encodedPolyline'));
   });
 
-  console.log('\n--- Section 2: Endpoint Structure & Query Parameter Verification ---');
-  await it('03. deliveryPricingService targets official route.mappls.com endpoint', () => {
-    const code = fs.readFileSync(path.resolve(__dirname, 'src/services/deliveryPricingService.js'), 'utf8');
-    assert.ok(
-      code.includes('https://route.mappls.com/route/direction/route_adv/driving/'),
-      'Must target https://route.mappls.com/route/direction/route_adv/driving/'
+  await it('03. Daily quota cap & cache guard protect Google Routes API billing', () => {
+    assert.ok(googleSrc.includes('checkAndIncrementDailyQuota'));
+    assert.ok(googleSrc.includes('ROUTE_CACHE_TTL_MS'));
+    assert.ok(googleSrc.includes('DISTANCE_CACHE_TTL_MS'));
+  });
+
+  await it('04. Coordinate extraction parses GeoJSON [lng, lat] and { lat, lng } and rejects Null Island', () => {
+    assert.deepStrictEqual(
+      deliveryPricingService.extractCoordinates({ type: 'Point', coordinates: [91.775, 26.155] }),
+      { lat: 26.155, lng: 91.775 }
     );
-  });
-
-  await it('04. Static Key is passed as access_token query parameter, not embedded in path', () => {
-    const code = fs.readFileSync(path.resolve(__dirname, 'src/services/deliveryPricingService.js'), 'utf8');
-    assert.ok(
-      code.includes('access_token=${encodeURIComponent(restKey)}'),
-      'Static Key must be passed via access_token query parameter'
+    assert.deepStrictEqual(
+      deliveryPricingService.extractCoordinates({ lat: 26.185, lng: 91.745 }),
+      { lat: 26.185, lng: 91.745 }
     );
-    assert.ok(
-      !code.includes('advancedmaps/v1/${restKey}'),
-      'Must NOT embed Static Key in legacy advancedmaps/v1 path'
-    );
+    assert.strictEqual(deliveryPricingService.extractCoordinates({ lat: 0, lng: 0 }), null);
   });
 
-  await it('05. Coordinates are formatted in lng,lat;lng,lat order', () => {
-    const code = fs.readFileSync(path.resolve(__dirname, 'src/services/deliveryPricingService.js'), 'utf8');
-    assert.ok(
-      code.includes('${originCoords.lng},${originCoords.lat};${destCoords.lng},${destCoords.lat}'),
-      'Coordinate ordering must strictly be lng,lat;lng,lat'
-    );
+  await it('05. Mocked Google Routes computeRoutes response parses distanceKm, durationMinutes & polyline cleanly', async () => {
+    const origFetch = global.fetch;
+    const prevKey = process.env.GOOGLE_ROUTES_API_KEY;
+    process.env.GOOGLE_ROUTES_API_KEY = 'mock_google_routes_key_for_offline_test';
+    global.fetch = async (url, init) => {
+      assert.strictEqual(url, 'https://routes.googleapis.com/directions/v2:computeRoutes');
+      assert.strictEqual(init.headers['X-Goog-Api-Key'], 'mock_google_routes_key_for_offline_test');
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            routes: [{
+              distanceMeters: 4200,
+              duration: '540s',
+              polyline: { encodedPolyline: 'mock_poly_4200' }
+            }]
+          };
+        }
+      };
+    };
+
+    try {
+      const route = await googleRoutesService.getGoogleTrackingRoute(
+        { lat: 26.1851, lng: 91.7451 },
+        { lat: 26.1551, lng: 91.7751 }
+      );
+      assert.strictEqual(route.distanceMeters, 4200);
+      assert.strictEqual(route.distanceKm, 4.2);
+      assert.strictEqual(route.durationMinutes, 9);
+      assert.strictEqual(route.encodedPolyline, 'mock_poly_4200');
+      assert.strictEqual(route.provider, 'google_routes');
+    } finally {
+      global.fetch = origFetch;
+      if (prevKey === undefined) delete process.env.GOOGLE_ROUTES_API_KEY;
+      else process.env.GOOGLE_ROUTES_API_KEY = prevKey;
+    }
   });
 
-  await it('06. Request specifies rtype=1 for shortest road route and polyline geometry', () => {
-    const code = fs.readFileSync(path.resolve(__dirname, 'src/services/deliveryPricingService.js'), 'utf8');
-    assert.ok(code.includes('rtype=1'), 'Query must contain rtype=1');
-    assert.ok(code.includes('geometries=polyline'), 'Query must contain geometries=polyline');
-    assert.ok(code.includes('overview=full'), 'Query must contain overview=full');
-  });
-
-  console.log('\n--- Section 3: Diagnostic Logging & Credential Protection ---');
-  await it('07. Diagnostic logging never logs the secret key value or full URL', () => {
-    const code = fs.readFileSync(path.resolve(__dirname, 'src/services/deliveryPricingService.js'), 'utf8');
-    assert.ok(code.includes('[Mappls-Diagnostic]'), 'Must include [Mappls-Diagnostic] logging');
-    assert.ok(code.includes('<REDACTED_LEN_'), 'Must redact access_token in diagnostic logs');
-    assert.ok(code.includes('keyLength:'), 'Must log key length, not its value');
-  });
-
-  await it('08. Error handling safely captures sanitized error response body', () => {
-    const code = fs.readFileSync(path.resolve(__dirname, 'src/services/deliveryPricingService.js'), 'utf8');
-    assert.ok(code.includes('sanitizedErrorBody'), 'Must safely read and capture response text on error');
-  });
-
-  console.log('\n--- Section 4: Live Mappls Route Calculation ---');
-  await it('09. Live queryMapplsRoute successfully returns road distance without 401 Unauthorized', async () => {
-    const origin = { lat: 26.1850, lng: 91.7450 };
-    const dest = { lat: 26.1550, lng: 91.7750 };
-    const route = await deliveryPricingService.queryMapplsRoute(origin, dest);
-    assert.ok(route, 'Must receive route object');
-    assert.ok(typeof route.distanceMeters === 'number' && route.distanceMeters > 0, 'Must have positive distanceMeters');
-    assert.ok(typeof route.durationSeconds === 'number' && route.durationSeconds > 0, 'Must have positive durationSeconds');
-    assert.ok(typeof route.geometry === 'string' && route.geometry.length > 0, 'Must have geometry polyline string');
-  });
-
-  await it('10. Live calculateDeliveryFee applies exact ₹8/km policy without fallbacks', async () => {
-    const origin = { lat: 26.1850, lng: 91.7450 };
-    const dest = { lat: 26.1550, lng: 91.7750 };
-    const feeResult = await deliveryPricingService.calculateDeliveryFee(origin, dest);
-    assert.ok(feeResult.distanceKm > 0, 'Distance must be > 0');
-    assert.strictEqual(feeResult.ratePerKm, 8, 'Rate per km must strictly be ₹8');
-    const expectedFee = Math.round(feeResult.distanceKm * 8 * 100) / 100;
-    assert.strictEqual(feeResult.deliveryFee, expectedFee, `Delivery fee must equal distanceKm * 8 (${expectedFee})`);
-    assert.strictEqual(feeResult.provider, 'mappls_shortest_route');
+  await it('06. Unconfigured GOOGLE_ROUTES_API_KEY falls back offline to Haversine road estimate & exact ₹8/km rate', async () => {
+    const AppConfig = require('./src/models/AppConfig');
+    const origGetSetting = AppConfig.getSetting;
+    const prevKey = process.env.GOOGLE_ROUTES_API_KEY;
+    AppConfig.getSetting = async () => 8;
+    delete process.env.GOOGLE_ROUTES_API_KEY;
+    try {
+      const feeResult = await deliveryPricingService.calculateDeliveryFee(
+        { lat: 26.185, lng: 91.745 },
+        { lat: 26.155, lng: 91.775 }
+      );
+      assert.ok(feeResult.distanceKm > 0);
+      assert.strictEqual(feeResult.ratePerKm, 8);
+      assert.strictEqual(feeResult.deliveryFee, Math.round(feeResult.distanceKm * 8));
+    } finally {
+      AppConfig.getSetting = origGetSetting;
+      if (prevKey !== undefined) process.env.GOOGLE_ROUTES_API_KEY = prevKey;
+    }
   });
 
   console.log('\n==============================================================================');
@@ -119,7 +131,7 @@ async function runTests() {
   process.exit(failed === 0 ? 0 : 1);
 }
 
-runTests().catch(err => {
+runTests().catch((err) => {
   console.error('Fatal test runner error:', err);
   process.exit(1);
 });

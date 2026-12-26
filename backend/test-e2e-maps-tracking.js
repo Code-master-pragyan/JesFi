@@ -57,11 +57,14 @@ async function test(label, fn) {
 
 function invokeRouter(router, { method, url, headers = {}, body = {} }) {
   return new Promise((resolve, reject) => {
+    const responseHeaders = {};
     const req = {
       method: method.toUpperCase(),
       url,
       originalUrl: url,
       path: url.split('?')[0],
+      ip: '127.0.0.1',
+      app: { get: () => false },
       headers: Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v])),
       body,
       query: Object.fromEntries(new URLSearchParams(url.split('?')[1] || '').entries()),
@@ -71,6 +74,9 @@ function invokeRouter(router, { method, url, headers = {}, body = {} }) {
     const res = {
       statusCode: 200,
       headersSent: false,
+      setHeader(k, v) { responseHeaders[String(k).toLowerCase()] = v; },
+      getHeader(k) { return responseHeaders[String(k).toLowerCase()]; },
+      set(k, v) { this.setHeader(k, v); return this; },
       status(code) { this.statusCode = code; return this; },
       json(payload) { this.headersSent = true; resolve({ status: this.statusCode, body: payload }); return this; },
       send(payload) { this.headersSent = true; resolve({ status: this.statusCode, body: payload }); return this; }
@@ -152,6 +158,7 @@ async function run() {
 
   const origUserFindById = User.findById;
   const origOrderFindById = Order.findById;
+  const origOrderUpdateOne = Order.updateOne;
 
   const mockUsers = {
     [customerId.toString()]: { _id: customerId, role: 'customer', isActive: true, name: 'Pragyan Customer' },
@@ -169,10 +176,19 @@ async function run() {
   Order.findById = (id) => {
     const found = id?.toString() === orderId.toString() ? inMemoryOrder : null;
     const chain = {
+      select: () => chain,
       populate: () => chain,
+      lean: async () => found,
       then: (resolve) => resolve(found)
     };
     return chain;
+  };
+
+  Order.updateOne = async (filter, update) => {
+    if (String(filter._id) === orderId.toString() && update?.$set?.riderLocation) {
+      inMemoryOrder.riderLocation = update.$set.riderLocation;
+    }
+    return { matchedCount: 1, modifiedCount: 1 };
   };
 
   const riderToken = jwt.sign({ sub: riderId.toString(), role: 'rider' }, process.env.JWT_SECRET);
@@ -221,48 +237,53 @@ async function run() {
       assert.strictEqual(res.body.data.riderLocation.heading, 42);
     });
 
-    // 3. Rider & Customer Fetch Verified Optimal Road Route with Steps & Multi-Shop Waypoints
-    await test('3. GET /api/orders/:id/route returns Mappls legal road path, steps & multi-shop waypoints', async () => {
-      // Sample valid Mappls 5-decimal encoded polyline
+    // 3. Rider & Customer Fetch Verified Optimal Road Route with Google Routes & Multi-Shop Waypoints
+    await test('3. GET /api/orders/:id/route returns Google road polyline, distance, & multi-shop waypoints', async () => {
       const samplePolyline = '}`n~CojfoPmEeF_EeF';
-      global.__MAPPLS_ROUTE_MOCK__ = async (origin, dest) => ({
-        distanceMeters: 1640,
-        durationSeconds: 310,
-        geometry: samplePolyline,
-        steps: deliveryPricingService.normalizeRouteSteps([
-          { name: 'Narengi Main Rd', distance: 420, duration: 75, maneuver: { type: 'depart', location: [origin.lng, origin.lat] } },
-          { name: 'VIP Road', distance: 920, duration: 165, maneuver: { type: 'turn', modifier: 'right', location: [91.8365, 26.1865] } },
-          { name: 'By-Lane 4', distance: 300, duration: 70, maneuver: { type: 'turn', modifier: 'left', location: [91.8405, 26.1895] } },
-          { name: '', distance: 0, duration: 0, maneuver: { type: 'arrive', location: [dest.lng, dest.lat] } }
-        ])
+      const origFetch = global.fetch;
+      const prevKey = process.env.GOOGLE_ROUTES_API_KEY;
+      process.env.GOOGLE_ROUTES_API_KEY = 'test_mock_google_routes_key';
+      global.fetch = async () => ({
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            routes: [{
+              distanceMeters: 1640,
+              duration: '310s',
+              polyline: { encodedPolyline: samplePolyline }
+            }]
+          };
+        }
       });
 
-      const riderRouteRes = await invokeRouter(ordersRouter, {
-        method: 'GET',
-        url: `/${orderId}/route?lat=26.1820&lng=91.8330`,
-        headers: { Authorization: `Bearer ${riderToken}` }
-      });
+      try {
+        const riderRouteRes = await invokeRouter(ordersRouter, {
+          method: 'GET',
+          url: `/${orderId}/route?lat=26.1820&lng=91.8330`,
+          headers: { Authorization: `Bearer ${riderToken}` }
+        });
 
-      assert.strictEqual(riderRouteRes.status, 200);
-      const rData = riderRouteRes.body.data;
-      assert.strictEqual(rData.route.distanceKm, 1.64);
-      assert.strictEqual(rData.route.durationMinutes, 5);
-      assert.strictEqual(rData.route.geometry, samplePolyline);
-      assert.strictEqual(rData.route.steps.length, 4);
-      assert.strictEqual(rData.route.steps[1].instruction, 'Turn right onto VIP Road');
-      assert.strictEqual(rData.waypoints.shops.length, 2, 'Both same-town shops included in waypoints');
-      assert.deepStrictEqual(rData.waypoints.home, homeCoords);
+        assert.strictEqual(riderRouteRes.status, 200);
+        const rData = riderRouteRes.body.data;
+        assert.strictEqual(rData.route.distanceKm, 1.64);
+        assert.strictEqual(rData.route.durationMinutes, 5);
+        assert.strictEqual(rData.route.geometry, samplePolyline);
+        assert.strictEqual(rData.waypoints.shops.length, 2, 'Both same-town shops included in waypoints');
+        assert.deepStrictEqual(rData.waypoints.home, homeCoords);
 
-      // Customer requests the same order route
-      const custRouteRes = await invokeRouter(ordersRouter, {
-        method: 'GET',
-        url: `/${orderId}/route`,
-        headers: { Authorization: `Bearer ${customerToken}` }
-      });
-      assert.strictEqual(custRouteRes.status, 200);
-      assert.strictEqual(custRouteRes.body.data.route.geometry, samplePolyline);
-
-      delete global.__MAPPLS_ROUTE_MOCK__;
+        const custRouteRes = await invokeRouter(ordersRouter, {
+          method: 'GET',
+          url: `/${orderId}/route`,
+          headers: { Authorization: `Bearer ${customerToken}` }
+        });
+        assert.strictEqual(custRouteRes.status, 200);
+        assert.ok(custRouteRes.body.data.route.distanceKm > 0);
+      } finally {
+        global.fetch = origFetch;
+        if (prevKey === undefined) delete process.env.GOOGLE_ROUTES_API_KEY;
+        else process.env.GOOGLE_ROUTES_API_KEY = prevKey;
+      }
     });
 
     // 4. Polyline Decoding Consistency Across Customer & Rider Apps
@@ -315,31 +336,28 @@ async function run() {
       assert.strictEqual(inMemoryOrder.riderLocation.lng, 91.8401);
     });
 
-    // 6. Customer & Rider Frontend Feature Completeness Verification
-    await test('6. Customer App MapplsInAppMap includes Home pin, Bike pin, fitBounds, & smooth interpolation', () => {
-      const custMap = fs.readFileSync(path.join(__dirname, '../mobile-app/src/components/MapplsInAppMap.tsx'), 'utf8');
-      assert.ok(custMap.includes('name="home"'), 'Customer home marker uses Home icon');
-      assert.ok(custMap.includes('Your Home'), 'Customer home pin labeled Your Home');
-      assert.ok(custMap.includes('name="bicycle"'), 'Rider marker uses Bike icon');
-      assert.ok(custMap.includes('requestAnimationFrame'), 'Bike marker smoothly interpolates movement');
-      assert.ok(custMap.includes('fitBounds'), 'Camera supports auto-fit bounds covering bike & home');
-      assert.ok(custMap.includes('additionalShops'), 'Supports multi-shop same-town pickup pins');
-      assert.ok(custMap.includes('fallbackSegments'), 'Fallback projects real decoded polyline segments');
+    // 6. Customer & Rider Frontend Feature Completeness Verification (GoogleInAppMap)
+    await test('6. Customer App GoogleInAppMap includes Home pin, Bike pin, fitToCoordinates, & Polyline', () => {
+      const custMap = fs.readFileSync(path.join(__dirname, '../mobile-app/src/components/GoogleInAppMap.tsx'), 'utf8');
+      assert.ok(custMap.includes('PROVIDER_GOOGLE'), 'Customer map uses Google Maps provider');
+      assert.ok(custMap.includes('Your Home') || custMap.includes('name="home"'), 'Customer home pin rendered');
+      assert.ok(custMap.includes('name="bicycle"') || custMap.includes('riderMarker'), 'Rider marker rendered');
+      assert.ok(custMap.includes('fitToCoordinates'), 'Camera supports auto-fit bounds covering bike & home');
+      assert.ok(custMap.includes('<Polyline') && custMap.includes('decodePolyline'), 'Renders decoded road polyline');
     });
 
-    await test('7. Rider App RiderMapplsMap includes verified legal path polyline, Home/Shop/Bike pins & steps', () => {
-      const riderMap = fs.readFileSync(path.join(__dirname, '../rider-app/src/components/MapplsInAppMap.tsx'), 'utf8');
+    await test('7. Rider App GoogleInAppMap includes Home/Shop/Bike markers, Polyline, & pickup GPS seed', () => {
+      const riderMap = fs.readFileSync(path.join(__dirname, '../rider-app/src/components/GoogleInAppMap.tsx'), 'utf8');
       const riderDetails = fs.readFileSync(path.join(__dirname, '../rider-app/src/features/deliveries/DeliveryDetailsScreen.tsx'), 'utf8');
-      assert.ok(riderMap.includes('Verified Mappls Legal Path'), 'Displays verified legal path badge');
-      assert.ok(riderMap.includes('decodePolyline'), 'Decodes Mappls road polyline geometry');
-      assert.ok(riderMap.includes('Turn-by-Turn Legal Road Directions'), 'Includes expandable turn-by-turn steps drawer');
-      assert.ok(riderMap.includes('name="home"') && riderMap.includes('name="bicycle"'), 'Displays Home and Bike pins');
+      assert.ok(riderMap.includes('PROVIDER_GOOGLE') && riderMap.includes('decodePolyline'), 'Rider map uses Google Maps & decodes road polyline');
+      assert.ok(riderMap.includes('<Polyline') && riderMap.includes('<Marker'), 'Displays road polyline and Home/Shop/Bike markers');
       assert.ok(riderDetails.includes('fetchShortestRoute(orderId, activeCoords)'), 'Passes live GPS coords to route calculation');
       assert.ok(riderDetails.includes('confirmPickup(order.id, initialCoords)'), 'Seeds GPS immediately on pickup');
     });
   } finally {
     User.findById = origUserFindById;
     Order.findById = origOrderFindById;
+    Order.updateOne = origOrderUpdateOne;
     delete global.__MAPPLS_ROUTE_MOCK__;
   }
 

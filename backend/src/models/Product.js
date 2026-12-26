@@ -1,4 +1,139 @@
 const mongoose = require('mongoose');
+const { TAXONOMY_VERSION, isValidTaxonomyIdFormat, getTaxonomyNode } = require('../search/taxonomy/taxonomyService');
+
+const SEARCH_META_SOURCES = Object.freeze([
+  'deterministic_enrichment',
+  'merchant_provided',
+  'manual_review',
+  'ai_assisted'
+]);
+
+const searchAttributeSchema = new mongoose.Schema({
+  key: { type: String, required: true, trim: true, maxlength: 40 },
+  value: { type: String, required: true, trim: true, maxlength: 80 }
+}, { _id: false, id: false });
+
+const searchMetaSchema = new mongoose.Schema({
+  taxonomyIds: {
+    type: [{ type: String, trim: true, maxlength: 80 }],
+    default: undefined,
+    validate: {
+      validator: function(arr) {
+        if (arr === undefined || arr === null) return true;
+        if (!Array.isArray(arr) || arr.length > 8) return false;
+        const shouldCheckKnown = !this.taxonomyVersion || this.taxonomyVersion === TAXONOMY_VERSION;
+        const seen = new Set();
+        for (const id of arr) {
+          if (!isValidTaxonomyIdFormat(id) || seen.has(id)) return false;
+          seen.add(id);
+          if (shouldCheckKnown && !getTaxonomyNode(id)) return false;
+        }
+        if (arr.includes('unclassified.unknown') && arr.length > 1) return false;
+        return true;
+      },
+      message: 'searchMeta.taxonomyIds must contain at most 8 unique valid taxonomy identifiers.'
+    }
+  },
+  primaryTaxonomyId: {
+    type: String,
+    trim: true,
+    maxlength: 80,
+    validate: {
+      validator: function(v) {
+        if (v === undefined || v === null) return true;
+        if (!isValidTaxonomyIdFormat(v)) return false;
+        const shouldCheckKnown = !this.taxonomyVersion || this.taxonomyVersion === TAXONOMY_VERSION;
+        if (shouldCheckKnown && !getTaxonomyNode(v)) return false;
+        if (Array.isArray(this.taxonomyIds) && this.taxonomyIds.length > 0 && !this.taxonomyIds.includes(v)) {
+          return false;
+        }
+        return true;
+      },
+      message: 'searchMeta.primaryTaxonomyId must be a valid taxonomy identifier present in taxonomyIds.'
+    }
+  },
+  brand: {
+    type: String,
+    trim: true,
+    maxlength: 80
+  },
+  productType: {
+    type: String,
+    trim: true,
+    maxlength: 80
+  },
+  aliases: {
+    type: [{ type: String, trim: true, maxlength: 80 }],
+    default: undefined,
+    validate: {
+      validator: function(arr) {
+        return arr === undefined || arr === null || (Array.isArray(arr) && arr.length <= 20);
+      },
+      message: 'searchMeta.aliases cannot exceed 20 entries.'
+    }
+  },
+  tags: {
+    type: [{ type: String, trim: true, maxlength: 60 }],
+    default: undefined,
+    validate: {
+      validator: function(arr) {
+        return arr === undefined || arr === null || (Array.isArray(arr) && arr.length <= 20);
+      },
+      message: 'searchMeta.tags cannot exceed 20 entries.'
+    }
+  },
+  attributes: {
+    type: [searchAttributeSchema],
+    default: undefined,
+    validate: {
+      validator: function(arr) {
+        return arr === undefined || arr === null || (Array.isArray(arr) && arr.length <= 12);
+      },
+      message: 'searchMeta.attributes cannot exceed 12 entries.'
+    }
+  },
+  taxonomyVersion: {
+    type: String,
+    trim: true,
+    maxlength: 24
+  },
+  enrichmentVersion: {
+    type: String,
+    trim: true,
+    maxlength: 24
+  },
+  inputFingerprint: {
+    type: String,
+    trim: true,
+    maxlength: 80
+  },
+  source: {
+    type: String,
+    enum: SEARCH_META_SOURCES,
+    default: undefined
+  },
+  confidence: {
+    type: Number,
+    min: [0, 'searchMeta.confidence must be >= 0'],
+    max: [1, 'searchMeta.confidence must be <= 1']
+  },
+  isManuallyVerified: {
+    type: Boolean,
+    default: undefined
+  },
+  isStale: {
+    type: Boolean,
+    default: undefined
+  },
+  staleReason: {
+    type: String,
+    trim: true,
+    maxlength: 160
+  },
+  updatedAt: {
+    type: Date
+  }
+}, { _id: false, id: false });
 
 const productSchema = new mongoose.Schema({
   shop: { 
@@ -116,6 +251,15 @@ const productSchema = new mongoose.Schema({
     type: Boolean, 
     default: true, 
     index: true 
+  },
+  catalogSource: {
+    type: String,
+    enum: ['merchant_catalog', 'shopping_slip_internal'],
+    default: 'merchant_catalog'
+  },
+  searchMeta: {
+    type: searchMetaSchema,
+    default: undefined
   },
   openBoxDelivery: {
     type: Boolean,

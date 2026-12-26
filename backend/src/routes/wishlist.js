@@ -22,13 +22,14 @@ router.get('/', auth, async (req, res) => {
       .sort({ createdAt: -1 })
       .populate({
         path: 'product',
-        select: '-costPrice',
+        match: { catalogSource: { $ne: 'shopping_slip_internal' } },
+        select: '-costPrice -wholesalePrice -catalogSource -searchMeta',
         populate: {
           path: 'shop',
-          select: 'name address phone category location isActive'
+          select: 'name address phone category location isActive isAcceptingOrders'
         }
       })
-      .populate('shop', 'name address phone category location isActive')
+      .populate('shop', 'name address phone category location isActive isAcceptingOrders')
       .populate('town', 'name district state');
 
     // Filter out items where the underlying product was deleted
@@ -64,9 +65,9 @@ router.post('/', auth, async (req, res) => {
       return res.status(400).json({ message: 'Valid productId is required' });
     }
 
-    // Verify product existence
-    const product = await Product.findById(productId).select('-costPrice');
-    if (!product) {
+    // Verify product existence and block internal Shopping Slip provenance products
+    const product = await Product.findById(productId).select('-costPrice -wholesalePrice -searchMeta');
+    if (!product || product.catalogSource === 'shopping_slip_internal') {
       return res.status(404).json({ message: 'Product not found' });
     }
 
@@ -94,19 +95,28 @@ router.post('/', auth, async (req, res) => {
 
     await item.populate({
       path: 'product',
-      select: '-costPrice',
+      select: '-costPrice -wholesalePrice -catalogSource',
       populate: {
         path: 'shop',
-        select: 'name address phone category location isActive'
+        select: 'name address phone category location isActive isAcceptingOrders'
       }
     });
+
+    const cleanProduct = item.product && typeof item.product.toObject === 'function'
+      ? item.product.toObject()
+      : (item.product ? { ...item.product } : null);
+    if (cleanProduct) {
+      delete cleanProduct.catalogSource;
+      delete cleanProduct.wholesalePrice;
+      delete cleanProduct.costPrice;
+    }
 
     res.status(201).json({
       message: 'Product added to wishlist',
       wishlist: {
         _id: item._id,
         productId: product._id,
-        product: item.product,
+        product: cleanProduct,
         shop: item.shop,
         town: item.town,
         createdAt: item.createdAt

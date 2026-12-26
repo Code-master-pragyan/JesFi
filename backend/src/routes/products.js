@@ -7,6 +7,270 @@ const Review = require('../models/Review');
 const { auth, allow } = require('../middleware');
 const { isValidCoordinate, calculateDistanceKm } = require('../utils/geo');
 const { getRoadDistanceAndDuration } = require('../services/googleRoutesService');
+const {
+  SEARCH_RESOURCE_LIMITS,
+  SEARCH_CANDIDATE_PROJECTION,
+  SEARCH_PUBLIC_HYDRATION_SELECT,
+  SUGGESTIONS_HYDRATION_SELECT,
+  buildCompactRankEntry,
+  analyzeSearchQuery,
+  buildCandidateMongoFilter,
+  scoreProductMatch,
+  rankSearchResults,
+  normalizeText
+} = require('../services/productSearchService');
+const {
+  ADVANCED_RETRIEVAL_BUDGETS,
+  isAdvancedSearchEnabled,
+  shouldUseAdvancedSearchForRequest,
+  resolveClientSearchContract,
+  createRequestDeadline,
+  SearchBudgetExceededError,
+  SearchTemporarilyBusyError,
+  SearchClientAbortedError
+} = require('../search/retrieval/searchConfig');
+const { defaultSearchAdmissionController } = require('../search/retrieval/searchAdmissionController');
+const { defaultSearchTelemetry } = require('../search/retrieval/searchTelemetryService');
+const {
+  executeAdvancedProductSearch,
+  executeAdvancedSuggestions
+} = require('../search/retrieval/advancedSearchService');
+const { understandQuery } = require('../search/query/queryUnderstandingService');
+const {
+  prepareProductCreationMetadata,
+  prepareProductUpdateLifecycle,
+  executePostUpdateMetadataSync
+} = require('../search/enrichment/productMetadataLifecycleService');
+
+class SearchResourceBudgetError extends Error {
+  constructor(message, details = {}) {
+    super(message);
+    this.name = 'SearchResourceBudgetError';
+    this.status = 503;
+    this.code = 'SEARCH_RESOURCE_BUDGET_EXCEEDED';
+    this.details = details;
+  }
+}
+
+async function closeCursorSafely(cursor) {
+  if (!cursor || typeof cursor.close !== 'function') return;
+  try {
+    await cursor.close();
+  } catch {
+    // Best-effort cleanup; preserve primary execution outcome/error
+  }
+}
+
+function attachShopAndTownRefs(doc, shopMap = {}, townMap = {}) {
+  if (!doc || typeof doc !== 'object') return doc;
+  const sId = doc.shop?._id ? String(doc.shop._id) : (doc.shop ? String(doc.shop) : '');
+  const tId = doc.town?._id ? String(doc.town._id) : (doc.town ? String(doc.town) : '');
+  return {
+    ...doc,
+    shop: shopMap[sId] || doc.shop,
+    town: townMap[tId] || doc.town
+  };
+}
+
+function combineMongoFilters(baseFilter = {}, extraClause = {}) {
+  const cleanExtra = extraClause && typeof extraClause === 'object' ? extraClause : {};
+  const extraKeys = Object.keys(cleanExtra);
+  if (extraKeys.length === 0) return baseFilter;
+  const baseKeys = Object.keys(baseFilter);
+  const hasConflict = extraKeys.some((k) => k in baseFilter);
+  if (!hasConflict && !('catalogSource' in cleanExtra)) {
+    return { ...baseFilter, ...cleanExtra };
+  }
+  const existingAnd = Array.isArray(baseFilter.$and) ? [...baseFilter.$and] : [];
+  const baseRest = { ...baseFilter };
+  delete baseRest.$and;
+  const andParts = [];
+  if (baseKeys.length > 0 && Object.keys(baseRest).length > 0) andParts.push(baseRest);
+  andParts.push(...existingAnd, cleanExtra);
+  return { $and: andParts };
+}
+
+/**
+ * Streams lightweight search candidates deterministically via a bounded MongoDB cursor,
+ * scoring candidates incrementally per batch so full Product documents are never held in memory.
+ */
+async function streamScoredCandidates({
+  filter,
+  queryInfo,
+  allowFuzzy,
+  shopMap = {},
+  shopDistanceMap = {},
+  maxScanDocs = SEARCH_RESOURCE_LIMITS.PRIMARY_MAX_SCAN_DOCS,
+  cpuBudgetMs = SEARCH_RESOURCE_LIMITS.CPU_TIME_BUDGET_MS,
+  batchSize = SEARCH_RESOURCE_LIMITS.CANDIDATE_BATCH_SIZE,
+  maxTimeMS = SEARCH_RESOURCE_LIMITS.QUERY_MAX_TIME_MS,
+  deadline = null,
+  req = null,
+  res = null
+}) {
+  const scoredEntries = [];
+  let examinedCount = 0;
+  let clientAborted = Boolean(req?.aborted);
+  const startMs = Date.now();
+
+  const onClientClose = () => {
+    if (req?.aborted || (res && !res.writableEnded)) {
+      clientAborted = true;
+    }
+  };
+  if (res && typeof res.on === 'function') {
+    res.on('close', onClientClose);
+  }
+  if (req && typeof req.on === 'function') {
+    req.on('aborted', onClientClose);
+  }
+
+  let cursor = null;
+  try {
+    if (deadline) deadline.assertWithinBudget('legacy_cursor_open');
+    const mongoTimeoutMs = deadline
+      ? deadline.remainingMongoMs(25, maxTimeMS)
+      : maxTimeMS;
+    cursor = Product.find(filter)
+      .sort({ _id: 1 })
+      .select(SEARCH_CANDIDATE_PROJECTION)
+      .batchSize(batchSize)
+      .maxTimeMS(mongoTimeoutMs)
+      .lean()
+      .cursor({ batchSize });
+
+    while (true) {
+      if (clientAborted) break;
+
+      if (deadline && examinedCount > 0 && examinedCount % 25 === 0) {
+        deadline.assertWithinBudget('legacy_cursor_loop');
+      }
+
+      const doc = await cursor.next();
+      if (doc === null || doc === undefined) break;
+
+      examinedCount += 1;
+      if (examinedCount > maxScanDocs) {
+        throw new SearchResourceBudgetError(
+          'Search query exceeded maximum scan budget. Please use more specific search terms.',
+          { reason: 'scan_budget_exceeded', maxScanDocs, examinedCount }
+        );
+      }
+
+      if (examinedCount % 50 === 0 && Date.now() - startMs > cpuBudgetMs) {
+        throw new SearchResourceBudgetError(
+          'Search query exceeded processing time budget. Please refine your search terms.',
+          { reason: 'cpu_budget_exceeded', cpuBudgetMs, examinedCount }
+        );
+      }
+
+      const sId = doc.shop?._id ? String(doc.shop._id) : (doc.shop ? String(doc.shop) : '');
+      const shopMeta = shopMap[sId];
+      const scoringInput = shopMeta
+        ? { ...doc, shop: { _id: shopMeta._id, name: shopMeta.name, category: shopMeta.category } }
+        : doc;
+
+      const score = scoreProductMatch(scoringInput, queryInfo, { allowFuzzy });
+      if (score <= 0) continue;
+
+      const dist = shopDistanceMap[sId] !== undefined ? shopDistanceMap[sId] : null;
+      scoredEntries.push(buildCompactRankEntry(doc, score, dist));
+    }
+  } finally {
+    if (res && typeof res.removeListener === 'function') {
+      res.removeListener('close', onClientClose);
+    }
+    if (req && typeof req.removeListener === 'function') {
+      req.removeListener('aborted', onClientClose);
+    }
+    await closeCursorSafely(cursor);
+  }
+
+  return {
+    scoredEntries,
+    examinedCount,
+    clientAborted
+  };
+}
+
+const PUBLIC_CATALOG_ELIGIBILITY_CLAUSE = Object.freeze({
+  catalogSource: { $ne: 'shopping_slip_internal' }
+});
+
+const MAX_SEARCH_QUERY_LENGTH = 120;
+const MAX_SEARCH_TOKENS = 16;
+const MAX_CATEGORY_PARAM_LENGTH = 80;
+
+function applyPublicCatalogFilter(filter = {}) {
+  const base = filter && typeof filter === 'object' ? { ...filter } : {};
+  if ('catalogSource' in base || Array.isArray(base.$and)) {
+    const existingAnd = Array.isArray(base.$and) ? [...base.$and] : [];
+    delete base.$and;
+    existingAnd.push(PUBLIC_CATALOG_ELIGIBILITY_CLAUSE);
+    return { ...base, $and: existingAnd };
+  }
+  return { ...base, ...PUBLIC_CATALOG_ELIGIBILITY_CLAUSE };
+}
+
+function validateStringQueryParam(rawVal, paramName, maxLen = MAX_SEARCH_QUERY_LENGTH, maxTokens = null) {
+  if (rawVal === undefined || rawVal === null || rawVal === '') {
+    return { ok: true, value: '' };
+  }
+  if (typeof rawVal !== 'string') {
+    return { ok: false, status: 400, message: `Invalid ${paramName} parameter format.` };
+  }
+  const trimmed = rawVal.trim();
+  if (trimmed.length > maxLen) {
+    return {
+      ok: false,
+      status: 400,
+      message: `${paramName} parameter cannot exceed ${maxLen} characters.`
+    };
+  }
+  if (maxTokens && trimmed) {
+    const tokenCount = trimmed.split(/\s+/).filter(Boolean).length;
+    if (tokenCount > maxTokens) {
+      return {
+        ok: false,
+        status: 400,
+        message: `${paramName} parameter cannot exceed ${maxTokens} words.`
+      };
+    }
+  }
+  return { ok: true, value: trimmed };
+}
+
+const hasSearchableUnicodeContent = (str) => /[\p{L}\p{N}]/u.test(String(str || ''));
+
+function buildUnicodeLiteralFallbackFilter(rawQuery) {
+  const safe = String(rawQuery || '').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (!safe) return null;
+  const rx = new RegExp(safe, 'i');
+  return {
+    $or: [
+      { name: rx },
+      { category: rx },
+      { description: rx }
+    ]
+  };
+}
+
+function findMatchingShopIdsForQuery(shops, queryInfo) {
+  if (!Array.isArray(shops) || !queryInfo || !queryInfo.primaryVariants.length) return [];
+  const terms = [...queryInfo.primaryVariants];
+  if (queryInfo.normalizedPhrase) terms.push(queryInfo.normalizedPhrase);
+
+  return shops
+    .filter((s) => {
+      const hay = normalizeText(`${s.name || ''} ${s.category || ''}`);
+      if (!hay) return false;
+      return terms.some((t) => {
+        if (t.length <= 3) return ` ${hay} `.includes(` ${t} `) || hay.startsWith(`${t} `);
+        return hay.includes(t);
+      });
+    })
+    .map((s) => s._id);
+}
 
 function sanitizeVariantList(rawVariants, fallbackWholesale = 0) {
   if (!Array.isArray(rawVariants)) return [];
@@ -71,7 +335,8 @@ function sanitizeProduct(product, distanceKm = null) {
       name: product.shop.name,
       category: product.shop.category,
       address: product.shop.address,
-      location: product.shop.location
+      location: product.shop.location,
+      isAcceptingOrders: product.shop.isAcceptingOrders !== false
     }
     : {
       id: product.shop
@@ -189,20 +454,20 @@ router.get('/categories', async (req, res) => {
     const filter = { isAvailable: true, stock: { $gt: 0 } };
 
     if (townId) {
-      if (!mongoose.Types.ObjectId.isValid(townId)) {
+      if (typeof townId !== 'string' || !mongoose.Types.ObjectId.isValid(townId)) {
         return res.status(400).json({ success: false, message: 'Invalid town ID format.' });
       }
       filter.town = new mongoose.Types.ObjectId(townId);
     }
 
     if (shopId) {
-      if (!mongoose.Types.ObjectId.isValid(shopId)) {
+      if (typeof shopId !== 'string' || !mongoose.Types.ObjectId.isValid(shopId)) {
         return res.status(400).json({ success: false, message: 'Invalid shop ID format.' });
       }
       filter.shop = new mongoose.Types.ObjectId(shopId);
     }
 
-    const categories = await Product.distinct('category', filter);
+    const categories = await Product.distinct('category', applyPublicCatalogFilter(filter));
     const sorted = ['All', ...categories.filter(Boolean).sort((a, b) => a.localeCompare(b))];
 
     res.json({
@@ -225,19 +490,32 @@ router.get('/categories', async (req, res) => {
 router.get('/suggestions', async (req, res) => {
   try {
     const { q, townId, lat, lng, limit = 8 } = req.query;
-    if (!q || String(q).trim().length < 2) {
+    const qCheck = validateStringQueryParam(q, 'q', MAX_SEARCH_QUERY_LENGTH, MAX_SEARCH_TOKENS);
+    if (!qCheck.ok) {
+      return res.status(qCheck.status).json({ success: false, message: qCheck.message });
+    }
+    if (townId !== undefined && townId !== null && townId !== '' && typeof townId !== 'string') {
+      return res.status(400).json({ success: false, message: 'Invalid town ID format.' });
+    }
+
+    if (!qCheck.value || qCheck.value.length < 2) {
       return res.json({ success: true, data: [] });
     }
 
-    const safe = String(q).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const regex = new RegExp(safe, 'i');
-    const parsedLimit = Math.min(20, Math.max(1, parseInt(limit) || 8));
+    const rawLimitVal = Array.isArray(limit) || (limit && typeof limit === 'object') ? 8 : parseInt(limit, 10);
+    const parsedLimit = Math.min(20, Math.max(1, Number.isFinite(rawLimitVal) ? rawLimitVal : 8));
 
     // Validate coordinates if provided
     let customerLat = null;
     let customerLng = null;
     let hasCoords = false;
-    if (lat !== undefined && lng !== undefined && isValidCoordinate(lat, lng)) {
+    if (
+      typeof lat !== 'object' &&
+      typeof lng !== 'object' &&
+      lat !== undefined &&
+      lng !== undefined &&
+      isValidCoordinate(lat, lng)
+    ) {
       hasCoords = true;
       customerLat = Number(lat);
       customerLng = Number(lng);
@@ -245,7 +523,7 @@ router.get('/suggestions', async (req, res) => {
 
     // Resolve active towns
     const activeTownQuery = { isActive: true };
-    if (townId && mongoose.Types.ObjectId.isValid(townId)) {
+    if (townId && typeof townId === 'string' && mongoose.Types.ObjectId.isValid(townId)) {
       activeTownQuery._id = new mongoose.Types.ObjectId(townId);
     }
     const activeTowns = await Town.find(activeTownQuery).select('_id').lean();
@@ -259,76 +537,352 @@ router.get('/suggestions', async (req, res) => {
     const activeShops = await Shop.find({
       town: { $in: activeTownIds },
       isActive: true
-    }).select('_id name location').lean();
+    }).select('_id name category location isAcceptingOrders').lean();
 
     const activeShopIds = activeShops.map(s => s._id);
     if (activeShopIds.length === 0) {
       return res.json({ success: true, data: [] });
     }
 
-    // Distance map
+    // Distance & shop lookup maps
     const shopDistanceMap = {};
-    if (hasCoords) {
-      for (const s of activeShops) {
-        if (s.location && Array.isArray(s.location.coordinates)) {
-          const sLng = s.location.coordinates[0];
-          const sLat = s.location.coordinates[1];
-          shopDistanceMap[s._id.toString()] = calculateDistanceKm(customerLat, customerLng, sLat, sLng);
-        }
+    const shopMap = {};
+    for (const s of activeShops) {
+      shopMap[s._id.toString()] = s;
+      if (hasCoords && s.location && Array.isArray(s.location.coordinates)) {
+        const sLng = s.location.coordinates[0];
+        const sLat = s.location.coordinates[1];
+        shopDistanceMap[s._id.toString()] = calculateDistanceKm(customerLat, customerLng, sLat, sLng);
       }
     }
 
-    // Find products matching query prefix/substring
-    const filter = {
+    // Pure punctuation/symbols (no letters or digits in any script) must return empty without catalog scan
+    if (!hasSearchableUnicodeContent(qCheck.value)) {
+      return res.json({ success: true, data: [] });
+    }
+
+    const baseFilter = applyPublicCatalogFilter({
       shop: { $in: activeShopIds },
       town: { $in: activeTownIds },
       isAvailable: true,
-      stock: { $gt: 0 },
-      $or: [
-        { name: { $regex: regex } },
-        { category: { $regex: regex } }
-      ]
-    };
-
-    const products = await Product.find(filter)
-      .populate('shop', 'name location')
-      .select('name category image imageUrl price unit shop')
-      .limit(parsedLimit * 3)
-      .lean();
-
-    // Group / deduplicate suggestions by product title
-    const seenNames = new Set();
-    const suggestions = [];
-
-    for (const p of products) {
-      const cleanName = p.name ? p.name.trim() : '';
-      if (!cleanName) continue;
-      const key = cleanName.toLowerCase();
-      if (seenNames.has(key)) continue;
-      seenNames.add(key);
-
-      const sId = p.shop?._id ? p.shop._id.toString() : (p.shop ? p.shop.toString() : '');
-      const dist = shopDistanceMap[sId] !== undefined ? shopDistanceMap[sId] : null;
-
-      suggestions.push({
-        id: p._id.toString(),
-        name: cleanName,
-        category: p.category,
-        image: p.imageUrl || p.image || '',
-        price: p.price,
-        unit: p.unit || '',
-        shopName: p.shop?.name || '',
-        distanceKm: dist
-      });
-
-      if (suggestions.length >= parsedLimit) break;
-    }
-
-    res.json({
-      success: true,
-      data: suggestions
+      stock: { $gt: 0 }
     });
+
+    const suggStartMs = Date.now();
+    const contractVersion = resolveClientSearchContract(req);
+    const useAdvancedSuggestions = shouldUseAdvancedSearchForRequest(req);
+    const suggSurface = useAdvancedSuggestions ? 'suggestions_v2' : 'suggestions_legacy';
+    let suggTelemetryRecorded = false;
+
+    try {
+      await defaultSearchAdmissionController.withAdmission('suggestions', { req, res }, async () => {
+        const suggDeadline = createRequestDeadline(ADVANCED_RETRIEVAL_BUDGETS.SUGGESTIONS_DEADLINE_MS);
+
+        if (useAdvancedSuggestions) {
+          try {
+            const advSugg = await executeAdvancedSuggestions({
+              ProductModel: Product,
+              ShopModel: Shop,
+              TownModel: Town,
+              applyPublicCatalogFilter,
+              suggestionsSelect: SUGGESTIONS_HYDRATION_SELECT,
+              activeShopIds,
+              activeTownIds,
+              shopMap,
+              shopDistanceMap,
+              baseFilter,
+              rawQuery: qCheck.value,
+              parsedLimit,
+              deadline: suggDeadline,
+              req,
+              res
+            });
+            if (advSugg.clientAborted) {
+              suggTelemetryRecorded = true;
+              defaultSearchTelemetry.recordSearchOutcome({
+                surface: 'suggestions_v2',
+                contractVersion,
+                status: 'aborted',
+                durationMs: Date.now() - suggStartMs
+              });
+              return;
+            }
+            suggTelemetryRecorded = true;
+            defaultSearchTelemetry.recordSearchOutcome({
+              surface: 'suggestions_v2',
+              contractVersion,
+              status: 'completed',
+              resultCount: advSugg.data.length,
+              intentType: advSugg.frame?.intentType,
+              activeChannels: advSugg.diagnostics?.activeChannels,
+              examinedCount: advSugg.diagnostics?.examinedCount,
+              metadataRecomputedCount: advSugg.diagnostics?.metadataRecomputedCount,
+              staleMetaIgnoredCount: advSugg.diagnostics?.staleMetaIgnoredCount,
+              durationMs: Date.now() - suggStartMs
+            });
+            res.json({ success: true, data: advSugg.data });
+            return;
+          } catch (advSuggErr) {
+            if (
+              advSuggErr instanceof SearchClientAbortedError ||
+              advSuggErr instanceof SearchTemporarilyBusyError ||
+              advSuggErr instanceof SearchBudgetExceededError
+            ) {
+              throw advSuggErr;
+            }
+            let frame = null;
+            try { frame = understandQuery(qCheck.value); } catch { frame = null; }
+            const hasConstrainedSugg = Boolean(
+              frame && (
+                frame.priceConstraint ||
+                frame.quantityConstraint ||
+                (frame.brandTargets && frame.brandTargets.length > 0) ||
+                (frame.productLineTargets && frame.productLineTargets.length > 0) ||
+                (frame.requiredAttributes && frame.requiredAttributes.length > 0) ||
+                (frame.negativeConstraints && frame.negativeConstraints.length > 0) ||
+                (frame.excludedTerms && frame.excludedTerms.length > 0)
+              )
+            );
+            if (hasConstrainedSugg || !frame) {
+              suggTelemetryRecorded = true;
+              defaultSearchTelemetry.recordSearchOutcome({
+                surface: 'suggestions_v2',
+                contractVersion,
+                status: 'error',
+                durationMs: Date.now() - suggStartMs
+              });
+              res.status(500).json({
+                success: false,
+                message: 'Failed to retrieve constrained search suggestions.'
+              });
+              return;
+            }
+          }
+        }
+
+        // Legacy query analysis & candidate retrieval (bounded by shared admission & deadline)
+        const queryInfo = analyzeSearchQuery(qCheck.value);
+        if (!queryInfo.normalizedPhrase) {
+          suggDeadline.assertWithinBudget('legacy_suggestions_unicode');
+          const unicodeClause = buildUnicodeLiteralFallbackFilter(qCheck.value);
+          const unicodeMatches = await Product.find(applyPublicCatalogFilter(combineMongoFilters(baseFilter, unicodeClause)))
+            .sort({ _id: 1 })
+            .select(SUGGESTIONS_HYDRATION_SELECT)
+            .maxTimeMS(suggDeadline.remainingMongoMs(25, SEARCH_RESOURCE_LIMITS.QUERY_MAX_TIME_MS))
+            .limit(parsedLimit)
+            .lean();
+          const uData = unicodeMatches.map((p) => {
+            const sId = p.shop?._id ? p.shop._id.toString() : (p.shop ? p.shop.toString() : '');
+            const sMeta = shopMap[sId];
+            const resolvedPrice = p.retailPrice !== undefined ? p.retailPrice : p.price;
+            return {
+              id: p._id.toString(),
+              name: (p.name || '').trim(),
+              category: p.category,
+              image: p.imageUrl || p.image || '',
+              price: resolvedPrice,
+              unit: p.unit || '',
+              shopName: sMeta?.name || p.shop?.name || '',
+              shopIsAcceptingOrders: (sMeta ? sMeta.isAcceptingOrders : p.shop?.isAcceptingOrders) !== false,
+              distanceKm: shopDistanceMap[sId] !== undefined ? shopDistanceMap[sId] : null
+            };
+          });
+          suggTelemetryRecorded = true;
+          defaultSearchTelemetry.recordSearchOutcome({
+            surface: 'suggestions_legacy',
+            contractVersion,
+            status: 'completed',
+            resultCount: uData.length,
+            durationMs: Date.now() - suggStartMs
+          });
+          res.json({ success: true, data: uData });
+          return;
+        }
+
+        const matchingShopIds = findMatchingShopIdsForQuery(activeShops, queryInfo);
+        const candidateClause = buildCandidateMongoFilter(queryInfo, matchingShopIds);
+
+        const primaryStream = await streamScoredCandidates({
+          filter: applyPublicCatalogFilter(combineMongoFilters(baseFilter, candidateClause)),
+          queryInfo,
+          allowFuzzy: false,
+          shopMap,
+          shopDistanceMap,
+          maxScanDocs: SEARCH_RESOURCE_LIMITS.PRIMARY_MAX_SCAN_DOCS,
+          deadline: suggDeadline,
+          req,
+          res
+        });
+        if (primaryStream.clientAborted) {
+          suggTelemetryRecorded = true;
+          defaultSearchTelemetry.recordSearchOutcome({
+            surface: 'suggestions_legacy',
+            contractVersion,
+            status: 'aborted',
+            examinedCount: primaryStream.examinedCount,
+            durationMs: Date.now() - suggStartMs
+          });
+          return;
+        }
+
+        let totalExamined = primaryStream.examinedCount;
+        let scoredEntries = primaryStream.scoredEntries;
+        if (primaryStream.examinedCount === 0 && queryInfo.normalizedPhrase.length >= 4) {
+          const fuzzyStream = await streamScoredCandidates({
+            filter: baseFilter,
+            queryInfo,
+            allowFuzzy: true,
+            shopMap,
+            shopDistanceMap,
+            maxScanDocs: SEARCH_RESOURCE_LIMITS.FUZZY_MAX_SCAN_DOCS,
+            deadline: suggDeadline,
+            req,
+            res
+          });
+          totalExamined += fuzzyStream.examinedCount;
+          if (fuzzyStream.clientAborted) {
+            suggTelemetryRecorded = true;
+            defaultSearchTelemetry.recordSearchOutcome({
+              surface: 'suggestions_legacy',
+              contractVersion,
+              status: 'aborted',
+              examinedCount: totalExamined,
+              durationMs: Date.now() - suggStartMs
+            });
+            return;
+          }
+          scoredEntries = fuzzyStream.scoredEntries;
+        }
+
+        const rankedEntries = rankSearchResults(scoredEntries, 'distance_asc');
+        const seenNames = new Set();
+        const winningEntries = [];
+        for (const entry of rankedEntries) {
+          const cleanName = entry.product.name ? entry.product.name.trim() : '';
+          if (!cleanName) continue;
+          const key = cleanName.toLowerCase();
+          if (seenNames.has(key)) continue;
+          seenNames.add(key);
+          winningEntries.push(entry);
+          if (winningEntries.length >= parsedLimit) break;
+        }
+
+        if (winningEntries.length === 0) {
+          suggTelemetryRecorded = true;
+          defaultSearchTelemetry.recordSearchOutcome({
+            surface: 'suggestions_legacy',
+            contractVersion,
+            status: 'completed',
+            resultCount: 0,
+            examinedCount: totalExamined,
+            durationMs: Date.now() - suggStartMs
+          });
+          res.json({ success: true, data: [] });
+          return;
+        }
+
+        suggDeadline.assertWithinBudget('legacy_suggestions_hydration');
+        const winnerIds = winningEntries.map((e) => e.product._id);
+        const hydratedWinners = await Product.find(
+          applyPublicCatalogFilter({
+            _id: { $in: winnerIds },
+            shop: { $in: activeShopIds },
+            town: { $in: activeTownIds },
+            isAvailable: true,
+            stock: { $gt: 0 }
+          })
+        )
+          .select(SUGGESTIONS_HYDRATION_SELECT)
+          .maxTimeMS(suggDeadline.remainingMongoMs(25, SEARCH_RESOURCE_LIMITS.QUERY_MAX_TIME_MS))
+          .limit(winnerIds.length)
+          .lean();
+
+        const hydratedById = new Map(hydratedWinners.map((doc) => [String(doc._id), doc]));
+        const suggestions = [];
+
+        for (const entry of winningEntries) {
+          const p = hydratedById.get(entry.idStr);
+          if (!p) continue;
+          const cleanName = p.name ? p.name.trim() : '';
+          if (!cleanName) continue;
+          const sId = p.shop?._id ? p.shop._id.toString() : (p.shop ? p.shop.toString() : '');
+          const sMeta = shopMap[sId];
+          const resolvedPrice = p.retailPrice !== undefined ? p.retailPrice : p.price;
+
+          suggestions.push({
+            id: p._id.toString(),
+            name: cleanName,
+            category: p.category,
+            image: p.imageUrl || p.image || '',
+            price: resolvedPrice,
+            unit: p.unit || '',
+            shopName: sMeta?.name || p.shop?.name || '',
+            shopIsAcceptingOrders: (sMeta ? sMeta.isAcceptingOrders : p.shop?.isAcceptingOrders) !== false,
+            distanceKm: entry.distanceKm
+          });
+        }
+
+        suggTelemetryRecorded = true;
+        defaultSearchTelemetry.recordSearchOutcome({
+          surface: 'suggestions_legacy',
+          contractVersion,
+          status: 'completed',
+          resultCount: suggestions.length,
+          examinedCount: totalExamined,
+          durationMs: Date.now() - suggStartMs
+        });
+        res.json({ success: true, data: suggestions });
+      });
+      return;
+    } catch (suggPipeErr) {
+      if (!suggTelemetryRecorded) {
+        if (suggPipeErr instanceof SearchClientAbortedError) {
+          defaultSearchTelemetry.recordSearchOutcome({
+            surface: suggSurface,
+            contractVersion,
+            status: 'aborted',
+            durationMs: Date.now() - suggStartMs
+          });
+        } else if (suggPipeErr instanceof SearchTemporarilyBusyError) {
+          defaultSearchTelemetry.recordSearchOutcome({
+            surface: suggSurface,
+            contractVersion,
+            status: 'busy_rejected',
+            busyReason: suggPipeErr.details?.reason,
+            durationMs: Date.now() - suggStartMs
+          });
+        } else if (suggPipeErr instanceof SearchBudgetExceededError || suggPipeErr instanceof SearchResourceBudgetError) {
+          defaultSearchTelemetry.recordSearchOutcome({
+            surface: suggSurface,
+            contractVersion,
+            status: 'budget_exceeded',
+            durationMs: Date.now() - suggStartMs
+          });
+        } else {
+          defaultSearchTelemetry.recordSearchOutcome({
+            surface: suggSurface,
+            contractVersion,
+            status: 'error',
+            durationMs: Date.now() - suggStartMs
+          });
+        }
+      }
+      throw suggPipeErr;
+    }
   } catch (err) {
+    if (err instanceof SearchClientAbortedError) {
+      return;
+    }
+    if (err instanceof SearchResourceBudgetError || err instanceof SearchBudgetExceededError || err instanceof SearchTemporarilyBusyError) {
+      if (typeof res.set === 'function') {
+        res.set('Retry-After', String(err.retryAfterSeconds || 2));
+      }
+      return res.status(err.status).json({
+        success: false,
+        code: err.code,
+        message: err.message
+      });
+    }
     res.status(500).json({
       success: false,
       message: 'Failed to retrieve search suggestions.'
@@ -355,6 +909,20 @@ router.get('/', async (req, res) => {
       sort = 'name_asc'
     } = req.query;
 
+    const searchCheck = validateStringQueryParam(search, 'search', MAX_SEARCH_QUERY_LENGTH, MAX_SEARCH_TOKENS);
+    if (!searchCheck.ok) {
+      return res.status(searchCheck.status).json({ success: false, message: searchCheck.message });
+    }
+    const categoryCheck = validateStringQueryParam(category, 'category', MAX_CATEGORY_PARAM_LENGTH);
+    if (!categoryCheck.ok) {
+      return res.status(categoryCheck.status).json({ success: false, message: categoryCheck.message });
+    }
+    const sortCheck = validateStringQueryParam(sort, 'sort', 32);
+    if (!sortCheck.ok) {
+      return res.status(sortCheck.status).json({ success: false, message: sortCheck.message });
+    }
+    const cleanSort = sortCheck.value || 'name_asc';
+
     // Validate coordinates if supplied
     const hasLat = lat !== undefined && lat !== null && lat !== '';
     const hasLng = lng !== undefined && lng !== null && lng !== '';
@@ -371,7 +939,7 @@ router.get('/', async (req, res) => {
     let customerLng = null;
 
     if (hasLat && hasLng) {
-      if (!isValidCoordinate(lat, lng)) {
+      if (typeof lat === 'object' || typeof lng === 'object' || !isValidCoordinate(lat, lng)) {
         return res.status(400).json({
           success: false,
           message: 'Invalid coordinate values. Latitude must be between -90 and 90; longitude between -180 and 180.'
@@ -385,7 +953,7 @@ router.get('/', async (req, res) => {
     // Multi-store tenancy validation
     let targetTownId = null;
     if (townId) {
-      if (!mongoose.Types.ObjectId.isValid(townId)) {
+      if (typeof townId !== 'string' || !mongoose.Types.ObjectId.isValid(townId)) {
         return res.status(400).json({
           success: false,
           message: 'Invalid town ID format.'
@@ -403,7 +971,7 @@ router.get('/', async (req, res) => {
 
     let targetShopId = null;
     if (shopId) {
-      if (!mongoose.Types.ObjectId.isValid(shopId)) {
+      if (typeof shopId !== 'string' || !mongoose.Types.ObjectId.isValid(shopId)) {
         return res.status(400).json({
           success: false,
           message: 'Invalid shop ID format.'
@@ -459,7 +1027,7 @@ router.get('/', async (req, res) => {
       activeShopQuery._id = targetShopId;
     }
     const activeShops = await Shop.find(activeShopQuery)
-      .select('_id name category address location town')
+      .select('_id name category address location town isAcceptingOrders')
       .lean();
     const activeShopIds = activeShops.map(s => s._id);
 
@@ -476,9 +1044,13 @@ router.get('/', async (req, res) => {
       });
     }
 
-    // Build distance lookup map for active shops
+    // Build distance and town lookup maps for active shops
     const shopDistanceMap = {};
     const shopMap = {};
+    const townMap = {};
+    for (const t of activeTowns) {
+      townMap[t._id.toString()] = t;
+    }
     for (const s of activeShops) {
       shopMap[s._id.toString()] = s;
       if (hasCoords && s.location && Array.isArray(s.location.coordinates)) {
@@ -488,16 +1060,16 @@ router.get('/', async (req, res) => {
       }
     }
 
-    // Construct Product Query Filter
-    const productFilter = {
+    // Construct Product Query Filter (excludes internal Shopping Slip generated products)
+    const productFilter = applyPublicCatalogFilter({
       shop: { $in: activeShopIds },
       town: { $in: activeTownIds },
       isAvailable: true,
       stock: { $gt: 0 }
-    };
+    });
 
-    if (category && category !== 'All') {
-      const catTrim = String(category).trim();
+    if (categoryCheck.value && categoryCheck.value !== 'All') {
+      const catTrim = categoryCheck.value;
       if (/fish.*meat|meat.*fish/i.test(catTrim)) {
         productFilter.category = { $regex: 'fish|meat', $options: 'i' };
       } else if (/beauty.*fashion|fashion.*beauty/i.test(catTrim)) {
@@ -523,27 +1095,353 @@ router.get('/', async (req, res) => {
       }
     }
 
-    if (search && String(search).trim()) {
-      const safe = String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      productFilter.$or = [
-        { name: { $regex: safe, $options: 'i' } },
-        { description: { $regex: safe, $options: 'i' } }
-      ];
+    // Pagination numbers (reject object/array & protect against deep numeric overflow)
+    const rawPageVal = typeof page === 'object' ? 1 : parseInt(page, 10);
+    const rawLimitVal = typeof limit === 'object' ? 20 : parseInt(limit, 10);
+    const parsedPage = Number.isFinite(rawPageVal) && rawPageVal >= 1
+      ? Math.min(Number.MAX_SAFE_INTEGER, rawPageVal)
+      : 1;
+    const parsedLimit = Math.min(100, Math.max(1, Number.isFinite(rawLimitVal) ? rawLimitVal : 20));
+    const safeSkipOffset = (parsedPage - 1) * parsedLimit;
+    const isOffsetSafe = Number.isSafeInteger(safeSkipOffset) && safeSkipOffset >= 0;
+
+    if (searchCheck.value) {
+      if (!hasSearchableUnicodeContent(searchCheck.value)) {
+        return res.json({
+          success: true,
+          data: [],
+          pagination: {
+            page: parsedPage,
+            limit: parsedLimit,
+            total: 0,
+            totalPages: 0
+          }
+        });
+      }
+
+      const searchStartMs = Date.now();
+      const contractVersion = resolveClientSearchContract(req);
+      const useAdvancedSearch = shouldUseAdvancedSearchForRequest(req);
+      const searchSurface = useAdvancedSearch ? 'search_v2' : 'search_legacy';
+      let searchTelemetryRecorded = false;
+
+      try {
+        await defaultSearchAdmissionController.withAdmission('search', { req, res }, async () => {
+          const searchDeadline = createRequestDeadline(ADVANCED_RETRIEVAL_BUDGETS.REQUEST_DEADLINE_MS);
+
+          if (useAdvancedSearch) {
+            try {
+              const advResult = await executeAdvancedProductSearch({
+                ProductModel: Product,
+                ShopModel: Shop,
+                TownModel: Town,
+                applyPublicCatalogFilter,
+                attachShopAndTownRefs,
+                sanitizeProduct,
+                hydrationSelect: SEARCH_PUBLIC_HYDRATION_SELECT,
+                activeShopIds,
+                activeTownIds,
+                shopMap,
+                townMap,
+                shopDistanceMap,
+                productFilter,
+                rawSearch: searchCheck.value,
+                cleanSort,
+                parsedPage,
+                parsedLimit,
+                deadline: searchDeadline,
+                clientSearchContract: contractVersion,
+                req,
+                res
+              });
+              if (advResult.clientAborted) {
+                searchTelemetryRecorded = true;
+                defaultSearchTelemetry.recordSearchOutcome({
+                  surface: 'search_v2',
+                  contractVersion,
+                  status: 'aborted',
+                  durationMs: Date.now() - searchStartMs
+                });
+                return;
+              }
+              searchTelemetryRecorded = true;
+              defaultSearchTelemetry.recordSearchOutcome({
+                surface: 'search_v2',
+                contractVersion,
+                status: 'completed',
+                resultCount: advResult.data.length,
+                intentType: advResult.frame?.intentType,
+                activeChannels: advResult.diagnostics?.activeChannels,
+                examinedCount: advResult.diagnostics?.examinedCount,
+                metadataRecomputedCount: advResult.diagnostics?.metadataRecomputedCount,
+                staleMetaIgnoredCount: advResult.diagnostics?.staleMetaIgnoredCount,
+                parentEligibilityDroppedCount: advResult.diagnostics?.parentEligibilityDroppedCount,
+                durationMs: Date.now() - searchStartMs
+              });
+              res.json({
+                success: true,
+                data: advResult.data,
+                pagination: advResult.pagination
+              });
+              return;
+            } catch (advErr) {
+              if (
+                advErr instanceof SearchClientAbortedError ||
+                advErr instanceof SearchTemporarilyBusyError ||
+                advErr instanceof SearchBudgetExceededError
+              ) {
+                throw advErr;
+              }
+              let parsedFrame = null;
+              try { parsedFrame = understandQuery(searchCheck.value); } catch { parsedFrame = null; }
+              const hasHardConstraints = Boolean(
+                parsedFrame && (
+                  parsedFrame.priceConstraint ||
+                  parsedFrame.quantityConstraint ||
+                  (parsedFrame.brandTargets && parsedFrame.brandTargets.length > 0) ||
+                  (parsedFrame.productLineTargets && parsedFrame.productLineTargets.length > 0) ||
+                  (parsedFrame.requiredAttributes && parsedFrame.requiredAttributes.length > 0) ||
+                  (parsedFrame.negativeConstraints && parsedFrame.negativeConstraints.length > 0) ||
+                  (parsedFrame.excludedTerms && parsedFrame.excludedTerms.length > 0)
+                )
+              );
+              if (hasHardConstraints || !parsedFrame) {
+                searchTelemetryRecorded = true;
+                defaultSearchTelemetry.recordSearchOutcome({
+                  surface: 'search_v2',
+                  contractVersion,
+                  status: 'error',
+                  durationMs: Date.now() - searchStartMs
+                });
+                res.status(500).json({
+                  success: false,
+                  message: 'Failed to safely satisfy constrained product search.'
+                });
+                return;
+              }
+            }
+          }
+
+          // Legacy search execution (bounded by shared admission & end-to-end deadline)
+          const queryInfo = analyzeSearchQuery(searchCheck.value);
+          if (!queryInfo.normalizedPhrase) {
+            searchDeadline.assertWithinBudget('legacy_search_unicode');
+            const unicodeClause = buildUnicodeLiteralFallbackFilter(searchCheck.value);
+            const unicodeFilter = applyPublicCatalogFilter(combineMongoFilters(productFilter, unicodeClause));
+            const uTotal = await Product.countDocuments(unicodeFilter);
+            const uDocs = isOffsetSafe
+              ? await Product.find(unicodeFilter)
+                  .sort({ _id: 1 })
+                  .select(SEARCH_PUBLIC_HYDRATION_SELECT)
+                  .maxTimeMS(searchDeadline.remainingMongoMs(25, SEARCH_RESOURCE_LIMITS.QUERY_MAX_TIME_MS))
+                  .skip(safeSkipOffset)
+                  .limit(parsedLimit)
+                  .lean()
+              : [];
+            searchTelemetryRecorded = true;
+            defaultSearchTelemetry.recordSearchOutcome({
+              surface: 'search_legacy',
+              contractVersion,
+              status: 'completed',
+              resultCount: uDocs.length,
+              durationMs: Date.now() - searchStartMs
+            });
+            res.json({
+              success: true,
+              data: uDocs.map((p) => {
+                const enriched = attachShopAndTownRefs(p, shopMap, townMap);
+                const sId = p.shop?._id ? p.shop._id.toString() : (p.shop ? p.shop.toString() : '');
+                return sanitizeProduct(enriched, shopDistanceMap[sId] !== undefined ? shopDistanceMap[sId] : null);
+              }),
+              pagination: {
+                page: parsedPage,
+                limit: parsedLimit,
+                total: uTotal,
+                totalPages: Math.ceil(uTotal / parsedLimit)
+              }
+            });
+            return;
+          }
+
+          const matchingShopIds = findMatchingShopIdsForQuery(activeShops, queryInfo);
+          const candidateClause = buildCandidateMongoFilter(queryInfo, matchingShopIds);
+          const primaryFilter = applyPublicCatalogFilter(combineMongoFilters(productFilter, candidateClause));
+
+          const primaryStream = await streamScoredCandidates({
+            filter: primaryFilter,
+            queryInfo,
+            allowFuzzy: false,
+            shopMap,
+            shopDistanceMap,
+            maxScanDocs: SEARCH_RESOURCE_LIMITS.PRIMARY_MAX_SCAN_DOCS,
+            deadline: searchDeadline,
+            req,
+            res
+          });
+          if (primaryStream.clientAborted) {
+            searchTelemetryRecorded = true;
+            defaultSearchTelemetry.recordSearchOutcome({
+              surface: 'search_legacy',
+              contractVersion,
+              status: 'aborted',
+              examinedCount: primaryStream.examinedCount,
+              durationMs: Date.now() - searchStartMs
+            });
+            return;
+          }
+
+          let totalExamined = primaryStream.examinedCount;
+          let scoredEntries = primaryStream.scoredEntries;
+          if (primaryStream.examinedCount === 0 && queryInfo.normalizedPhrase.length >= 4) {
+            const fuzzyStream = await streamScoredCandidates({
+              filter: productFilter,
+              queryInfo,
+              allowFuzzy: true,
+              shopMap,
+              shopDistanceMap,
+              maxScanDocs: SEARCH_RESOURCE_LIMITS.FUZZY_MAX_SCAN_DOCS,
+              deadline: searchDeadline,
+              req,
+              res
+            });
+            totalExamined += fuzzyStream.examinedCount;
+            if (fuzzyStream.clientAborted) {
+              searchTelemetryRecorded = true;
+              defaultSearchTelemetry.recordSearchOutcome({
+                surface: 'search_legacy',
+                contractVersion,
+                status: 'aborted',
+                examinedCount: totalExamined,
+                durationMs: Date.now() - searchStartMs
+              });
+              return;
+            }
+            scoredEntries = fuzzyStream.scoredEntries;
+          }
+
+          const ranked = rankSearchResults(scoredEntries, cleanSort);
+          const total = ranked.length;
+          const totalPages = Math.ceil(total / parsedLimit);
+
+          if (!isOffsetSafe || safeSkipOffset >= total) {
+            searchTelemetryRecorded = true;
+            defaultSearchTelemetry.recordSearchOutcome({
+              surface: 'search_legacy',
+              contractVersion,
+              status: 'completed',
+              resultCount: 0,
+              examinedCount: totalExamined,
+              durationMs: Date.now() - searchStartMs
+            });
+            res.json({
+              success: true,
+              data: [],
+              pagination: {
+                page: parsedPage,
+                limit: parsedLimit,
+                total,
+                totalPages
+              }
+            });
+            return;
+          }
+
+          searchDeadline.assertWithinBudget('legacy_search_hydration');
+          const pageEntries = ranked.slice(safeSkipOffset, safeSkipOffset + parsedLimit);
+          const pageIds = pageEntries.map((e) => e.product._id);
+
+          const hydratedDocs = pageIds.length > 0
+            ? await Product.find(
+                applyPublicCatalogFilter({
+                  _id: { $in: pageIds },
+                  shop: { $in: activeShopIds },
+                  town: { $in: activeTownIds },
+                  isAvailable: true,
+                  stock: { $gt: 0 }
+                })
+              )
+                .select(SEARCH_PUBLIC_HYDRATION_SELECT)
+                .maxTimeMS(searchDeadline.remainingMongoMs(25, SEARCH_RESOURCE_LIMITS.QUERY_MAX_TIME_MS))
+                .limit(pageIds.length)
+                .lean()
+            : [];
+
+          const hydratedById = new Map(hydratedDocs.map((doc) => [String(doc._id), doc]));
+          const data = [];
+          for (const entry of pageEntries) {
+            const hydrated = hydratedById.get(entry.idStr);
+            if (!hydrated) continue;
+            const enriched = attachShopAndTownRefs(hydrated, shopMap, townMap);
+            data.push(sanitizeProduct(enriched, entry.distanceKm));
+          }
+
+          searchTelemetryRecorded = true;
+          defaultSearchTelemetry.recordSearchOutcome({
+            surface: 'search_legacy',
+            contractVersion,
+            status: 'completed',
+            resultCount: data.length,
+            examinedCount: totalExamined,
+            durationMs: Date.now() - searchStartMs
+          });
+          res.json({
+            success: true,
+            data,
+            pagination: {
+              page: parsedPage,
+              limit: parsedLimit,
+              total,
+              totalPages
+            }
+          });
+        });
+        return;
+      } catch (searchPipeErr) {
+        if (!searchTelemetryRecorded) {
+          if (searchPipeErr instanceof SearchClientAbortedError) {
+            defaultSearchTelemetry.recordSearchOutcome({
+              surface: searchSurface,
+              contractVersion,
+              status: 'aborted',
+              durationMs: Date.now() - searchStartMs
+            });
+          } else if (searchPipeErr instanceof SearchTemporarilyBusyError) {
+            defaultSearchTelemetry.recordSearchOutcome({
+              surface: searchSurface,
+              contractVersion,
+              status: 'busy_rejected',
+              busyReason: searchPipeErr.details?.reason,
+              durationMs: Date.now() - searchStartMs
+            });
+          } else if (searchPipeErr instanceof SearchBudgetExceededError || searchPipeErr instanceof SearchResourceBudgetError) {
+            defaultSearchTelemetry.recordSearchOutcome({
+              surface: searchSurface,
+              contractVersion,
+              status: 'budget_exceeded',
+              durationMs: Date.now() - searchStartMs
+            });
+          } else {
+            defaultSearchTelemetry.recordSearchOutcome({
+              surface: searchSurface,
+              contractVersion,
+              status: 'error',
+              durationMs: Date.now() - searchStartMs
+            });
+          }
+        }
+        throw searchPipeErr;
+      }
     }
 
-    // Pagination numbers
-    const parsedPage = Math.max(1, parseInt(page) || 1);
-    const parsedLimit = Math.min(100, Math.max(1, parseInt(limit) || 20));
-
     // Handle distance-based sorting
-    const isDistanceSort = sort === 'distance_asc' || sort === 'distance';
+    const isDistanceSort = cleanSort === 'distance_asc' || cleanSort === 'distance';
 
     if (isDistanceSort && hasCoords) {
       // For distance sort across shops: retrieve matching products, enrich with distance, and paginate in memory
       const matchingProducts = await Product.find(productFilter)
-        .populate('shop', 'name category address location')
+        .populate('shop', 'name category address location isAcceptingOrders')
         .populate('town', 'name district')
-        .select('-costPrice -__v')
+        .select('-costPrice -wholesalePrice -catalogSource -searchMeta -__v')
         .lean();
 
       const enriched = matchingProducts.map(p => {
@@ -583,23 +1481,23 @@ router.get('/', async (req, res) => {
 
     // Standard database-level sorting
     let sortObj = { name: 1 };
-    if (sort === 'price_asc') {
+    if (cleanSort === 'price_asc') {
       sortObj = { price: 1, name: 1 };
-    } else if (sort === 'price_desc') {
+    } else if (cleanSort === 'price_desc') {
       sortObj = { price: -1, name: 1 };
     }
 
-    const [total, products] = await Promise.all([
-      Product.countDocuments(productFilter),
-      Product.find(productFilter)
-        .populate('shop', 'name category address location')
-        .populate('town', 'name district')
-        .select('-costPrice -__v')
-        .sort(sortObj)
-        .skip((parsedPage - 1) * parsedLimit)
-        .limit(parsedLimit)
-        .lean()
-    ]);
+    const total = await Product.countDocuments(productFilter);
+    const products = isOffsetSafe
+      ? await Product.find(productFilter)
+          .populate('shop', 'name category address location isAcceptingOrders')
+          .populate('town', 'name district')
+          .select('-costPrice -wholesalePrice -catalogSource -searchMeta -__v')
+          .sort(sortObj)
+          .skip(safeSkipOffset)
+          .limit(parsedLimit)
+          .lean()
+      : [];
 
     const totalPages = Math.ceil(total / parsedLimit);
 
@@ -620,11 +1518,32 @@ router.get('/', async (req, res) => {
       }
     });
   } catch (err) {
+    if (err instanceof SearchClientAbortedError) {
+      return;
+    }
+    if (err instanceof SearchResourceBudgetError || err instanceof SearchBudgetExceededError || err instanceof SearchTemporarilyBusyError) {
+      if (typeof res.set === 'function') {
+        res.set('Retry-After', String(err.retryAfterSeconds || 2));
+      }
+      return res.status(err.status).json({
+        success: false,
+        code: err.code,
+        message: err.message
+      });
+    }
     res.status(500).json({
       success: false,
       message: 'Failed to retrieve products.'
     });
   }
+});
+
+// Internal Super-Admin Search Telemetry Snapshot (aggregate counters & latency buckets only; zero PII/raw queries)
+router.get('/search-telemetry', auth, allow('super_admin'), (req, res) => {
+  res.json({
+    success: true,
+    data: defaultSearchTelemetry.getSnapshot(defaultSearchAdmissionController)
+  });
 });
 
 /**
@@ -861,10 +1780,10 @@ router.get('/:id', async (req, res) => {
       });
     }
 
-    const product = await Product.findOne({ _id: id, isAvailable: true })
-      .populate('shop', 'name category address location isActive')
+    const product = await Product.findOne(applyPublicCatalogFilter({ _id: id, isAvailable: true }))
+      .populate('shop', 'name category address location isActive isAcceptingOrders')
       .populate('town', 'name district isActive')
-      .select('-costPrice -__v')
+      .select('-costPrice -wholesalePrice -catalogSource -searchMeta -__v')
       .lean();
 
     if (!product || !product.shop || !product.shop.isActive || !product.town || !product.town.isActive) {
@@ -917,6 +1836,36 @@ router.get('/:id', async (req, res) => {
     });
   }
 });
+
+function stripProtectedProductWriteFields(input, options = {}) {
+  const { stripOwnership = false } = options;
+  if (!input || typeof input !== 'object') return {};
+  const blockedTop = new Set(['searchMeta', 'catalogSource']);
+  if (stripOwnership) {
+    blockedTop.add('shop');
+    blockedTop.add('town');
+  }
+
+  const cleanObject = (obj) => {
+    if (!obj || typeof obj !== 'object') return obj;
+    if (Array.isArray(obj)) return obj.map(cleanObject);
+    const out = {};
+    for (const [k, v] of Object.entries(obj)) {
+      if (
+        k.startsWith('$') ||
+        blockedTop.has(k) ||
+        k.startsWith('searchMeta.') ||
+        k.startsWith('catalogSource.')
+      ) {
+        continue;
+      }
+      out[k] = v && typeof v === 'object' ? cleanObject(v) : v;
+    }
+    return out;
+  };
+
+  return cleanObject(input);
+}
 
 /**
  * POST /api/products
@@ -1000,8 +1949,10 @@ router.post('/', auth, allow('super_admin', 'shop_manager'), async (req, res) =>
     const sanitizedVariants = sanitizeVariantList(req.body.variants, numWholesale);
     const sanitizedColorVariants = sanitizeColorVariantList(req.body.colorVariants, numWholesale);
 
+    const safeBody = stripProtectedProductWriteFields(req.body, { stripOwnership: false });
     const productData = {
-      ...req.body,
+      ...safeBody,
+      catalogSource: 'merchant_catalog',
       image: primaryImage,
       images: sanitizedImages,
       variants: sanitizedVariants,
@@ -1014,6 +1965,10 @@ router.post('/', auth, allow('super_admin', 'shop_manager'), async (req, res) =>
       shop: shop._id,
       town: shop.town
     };
+
+    prepareProductCreationMetadata(productData, {
+      logger: { warn: (...args) => console.warn(...args), info: () => {} }
+    });
 
     const product = await Product.create(productData);
     res.status(201).json({
@@ -1131,11 +2086,25 @@ router.patch('/:id', auth, allow('super_admin', 'shop_manager'), async (req, res
       req.body.isReturnable = Boolean(req.body.isReturnable);
     }
 
-    // Do not allow reassigning shop or town via PATCH
-    delete req.body.shop;
-    delete req.body.town;
+    // Do not allow reassigning shop, town, internal provenance, or arbitrary searchMeta via PATCH (nested or operator forms)
+    const safeUpdatePayload = stripProtectedProductWriteFields(req.body, { stripOwnership: true });
+    const lifecyclePrep = prepareProductUpdateLifecycle({
+      existingProduct: product,
+      updatePayload: safeUpdatePayload
+    });
 
-    const updated = await Product.findByIdAndUpdate(id, req.body, { new: true, runValidators: true });
+    const updated = await Product.findByIdAndUpdate(id, lifecyclePrep.operationalPatch, { new: true, runValidators: true });
+    if (lifecyclePrep.requiresPostSync && updated) {
+      try {
+        await executePostUpdateMetadataSync({
+          ProductModel: Product,
+          persistedProduct: updated,
+          options: { logger: { warn: (...args) => console.warn(...args), info: () => {} } }
+        });
+      } catch (syncErr) {
+        console.warn('[ProductMetadataLifecycle] Post-update sync skipped:', syncErr?.message || 'Unknown error');
+      }
+    }
     res.json({
       success: true,
       data: formatMerchantProduct(updated)

@@ -592,6 +592,7 @@ router.post('/:id/accept', auth, allow('customer'), async (req, res) => {
               costPrice: wholesaleUnitPrice,
               stock: 999,
               isAvailable: true,
+              catalogSource: 'shopping_slip_internal',
               unit: item.unit || '1 unit'
             }], { session });
             existingProduct = createdP;
@@ -754,7 +755,11 @@ router.post('/:id/confirm', auth, allow('super_admin', 'shop_manager'), async (r
     const deliveryFee = Math.round(Number(feeResult.deliveryFee) || 0);
     const totalAmount = Math.round(itemsSubtotal + deliveryFee);
 
-    let placeholderProduct = await Product.findOne({ shop: targetShop._id, name: 'Shopping Slip Order' });
+    let placeholderProduct = await Product.findOne({
+      shop: targetShop._id,
+      name: 'Shopping Slip Order',
+      catalogSource: 'shopping_slip_internal'
+    });
     if (!placeholderProduct) {
       placeholderProduct = await Product.create({
         shop: targetShop._id,
@@ -767,6 +772,7 @@ router.post('/:id/confirm', auth, allow('super_admin', 'shop_manager'), async (r
         costPrice: itemsSubtotal,
         stock: 999,
         isAvailable: true,
+        catalogSource: 'shopping_slip_internal',
         unit: '1 slip',
         images: slip.imageUrl ? [slip.imageUrl] : []
       });

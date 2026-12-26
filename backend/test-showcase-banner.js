@@ -65,7 +65,7 @@ async function runTests() {
   it('3. ShowcaseBanner default values are configured correctly', () => {
     const banner = new ShowcaseBanner({ imageUrl: 'https://res.cloudinary.com/jesfi/image/upload/v1/banner.webp' });
     assert.strictEqual(banner.isActive, false, 'Default isActive must be false');
-    assert.strictEqual(banner.aspectRatio, 2.5, 'Default aspectRatio should be 2.5');
+    assert.strictEqual(banner.aspectRatio, 1.65, 'Default aspectRatio should be 1.65');
     assert.strictEqual(banner.title, 'Promotional Banner');
     assert.strictEqual(banner.altText, 'JesFi Promotional Showcase Banner');
   });

@@ -44,7 +44,7 @@ function it(name, fn) {
 }
 
 async function runTests() {
-  const slipsRouteCode = fs.readFileSync(path.resolve('backend/src/routes/slips.js'), 'utf8');
+  const slipsRouteCode = fs.readFileSync(path.join(__dirname, 'src/routes/slips.js'), 'utf8');
 
   // Test 1: GET /api/slips Role Scoping
   it('GET /api/slips permits both super_admin and shop_manager', () => {

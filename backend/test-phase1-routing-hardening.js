@@ -42,75 +42,44 @@ async function run() {
   console.log('====================================================================\n');
 
   const pricingSrc = fs.readFileSync(path.join(__dirname, 'src/services/deliveryPricingService.js'), 'utf8');
+  const googleRoutesSrc = fs.readFileSync(path.join(__dirname, 'src/services/googleRoutesService.js'), 'utf8');
   const ordersSrc = fs.readFileSync(path.join(__dirname, 'src/routes/orders.js'), 'utf8');
   const socketSrc = fs.readFileSync(path.join(__dirname, 'src/socket.js'), 'utf8');
 
-  // 1. Service & Step Normalization Tests
-  await test('1. queryMapplsRoute requests steps=true alongside rtype=1 and polyline geometry', () => {
-    assert.ok(pricingSrc.includes('steps=true'), 'Mappls route query must include steps=true');
-    assert.ok(pricingSrc.includes('rtype=1'), 'Mappls route query must include rtype=1');
-    assert.ok(pricingSrc.includes('geometries=polyline'), 'Mappls route query must include geometries=polyline');
-    assert.ok(pricingSrc.includes('overview=full'), 'Mappls route query must include overview=full');
+  // 1. Service & Google Routes Contract Tests
+  await test('1. Google Routes service targets Directions v2 computeRoutes with polyline geometry and rate cap', () => {
+    assert.ok(googleRoutesSrc.includes('routes.googleapis.com/directions/v2:computeRoutes'), 'Must target Google Routes API v2');
+    assert.ok(googleRoutesSrc.includes('TRAFFIC_UNAWARE'), 'Must use Essentials TRAFFIC_UNAWARE routing');
+    assert.ok(googleRoutesSrc.includes('encodedPolyline'), 'Requests encodedPolyline field mask');
+    assert.ok(pricingSrc.includes('getGoogleTrackingRoute'), 'deliveryPricingService integrates Google tracking route');
   });
 
-  await test('2. normalizeRouteSteps formats Mappls/OSRM maneuvers cleanly', () => {
-    const raw = [
-      {
-        name: 'Narengi Tiniali Rd',
-        distance: 142.6,
-        duration: 21.4,
-        maneuver: { type: 'depart', location: [91.8322, 26.1811] }
-      },
-      {
-        name: 'VIP Road',
-        distance: 450.2,
-        duration: 55.8,
-        maneuver: { type: 'turn', modifier: 'right', location: [91.8350, 26.1830] }
-      },
-      {
-        name: '',
-        distance: 0,
-        duration: 0,
-        maneuver: { type: 'arrive', location: [91.8400, 26.1860] }
-      }
-    ];
-
-    const steps = deliveryPricingService.normalizeRouteSteps(raw);
-    assert.strictEqual(steps.length, 3);
-    assert.strictEqual(steps[0].instruction, 'Head along Narengi Tiniali Rd');
-    assert.strictEqual(steps[0].distanceMeters, 143);
-    assert.deepStrictEqual(steps[0].location, { lat: 26.1811, lng: 91.8322 });
-    assert.strictEqual(steps[1].instruction, 'Turn right onto VIP Road');
-    assert.strictEqual(steps[1].maneuverModifier, 'right');
-    assert.strictEqual(steps[2].instruction, 'Arrive at customer destination');
-  });
-
-  await test('3. Mocked queryMapplsRoute returns normalized steps through getShortestRoute', async () => {
-    global.__MAPPLS_ROUTE_MOCK__ = async () => ({
-      distanceMeters: 2450,
-      durationSeconds: 420,
-      geometry: '_p~iF~ps|U_ulLnnqC_mqNvxq`@',
-      steps: deliveryPricingService.normalizeRouteSteps([
-        {
-          name: 'GS Road',
-          distance: 1200,
-          duration: 180,
-          maneuver: { type: 'turn', modifier: 'left', location: [91.833, 26.182] }
-        }
-      ])
-    });
-
-    const route = await deliveryPricingService.getShortestRoute(
-      { lat: 26.1811, lng: 91.8322 },
+  await test('2. deliveryPricingService extracts coordinates from GeoJSON and lat/lng shapes safely', () => {
+    assert.deepStrictEqual(
+      deliveryPricingService.extractCoordinates({ coordinates: [91.8322, 26.1811] }),
+      { lat: 26.1811, lng: 91.8322 }
+    );
+    assert.deepStrictEqual(
+      deliveryPricingService.extractCoordinates({ lat: 26.1911, lng: 91.8422 }),
       { lat: 26.1911, lng: 91.8422 }
     );
+    assert.strictEqual(deliveryPricingService.extractCoordinates({ lat: 0, lng: 0 }), null);
+  });
 
-    assert.strictEqual(route.distanceKm, 2.45);
-    assert.strictEqual(route.durationMinutes, 7);
-    assert.ok(route.geometry.length > 0);
-    assert.strictEqual(route.steps.length, 1);
-    assert.strictEqual(route.steps[0].instruction, 'Turn left onto GS Road');
-    delete global.__MAPPLS_ROUTE_MOCK__;
+  await test('3. getShortestRoute falls back cleanly to Haversine road estimate when GOOGLE_ROUTES_API_KEY is unset', async () => {
+    const prevKey = process.env.GOOGLE_ROUTES_API_KEY;
+    delete process.env.GOOGLE_ROUTES_API_KEY;
+    try {
+      const route = await deliveryPricingService.getShortestRoute(
+        { lat: 26.1811, lng: 91.8322 },
+        { lat: 26.1911, lng: 91.8422 }
+      );
+      assert.ok(Number.isFinite(route.distanceKm) && route.distanceKm > 0);
+      assert.ok(Number.isFinite(route.durationMinutes) && route.durationMinutes > 0);
+      assert.strictEqual(route.isConfigured, true);
+    } finally {
+      if (prevKey !== undefined) process.env.GOOGLE_ROUTES_API_KEY = prevKey;
+    }
   });
 
   // 2. Contract & Hardening Checks
@@ -130,7 +99,7 @@ async function run() {
 
   await test('6. PATCH /:orderId/pickup captures optional initial rider GPS and populates shops', () => {
     const pickupIdx = ordersSrc.indexOf("router.patch('/:orderId/pickup'");
-    const pickupBlock = ordersSrc.slice(pickupIdx, pickupIdx + 2200);
+    const pickupBlock = ordersSrc.slice(pickupIdx, pickupIdx + 3600);
     assert.ok(pickupBlock.includes('hasInitialGps'), 'Pickup route must support initial rider GPS');
     assert.ok(pickupBlock.includes('emitRiderLocationUpdated'), 'Pickup route emits rider location when provided');
     assert.ok(pickupBlock.includes("populate('shops'"), 'Pickup route populates shops');
@@ -145,11 +114,14 @@ async function run() {
   // Helper to invoke Express app in-process without opening network ports
   function invokeRouter(router, { method, url, headers = {}, body = {} }) {
     return new Promise((resolve, reject) => {
+      const responseHeaders = {};
       const req = {
         method: method.toUpperCase(),
         url,
         originalUrl: url,
         path: url.split('?')[0],
+        ip: '127.0.0.1',
+        app: { get: () => false },
         headers: Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v])),
         body,
         query: Object.fromEntries(new URLSearchParams(url.split('?')[1] || '').entries()),
@@ -160,6 +132,9 @@ async function run() {
       const res = {
         statusCode: 200,
         headersSent: false,
+        setHeader(k, v) { responseHeaders[String(k).toLowerCase()] = v; },
+        getHeader(k) { return responseHeaders[String(k).toLowerCase()]; },
+        set(k, v) { this.setHeader(k, v); return this; },
         status(code) { this.statusCode = code; return this; },
         json(payload) {
           this.headersSent = true;
@@ -228,7 +203,7 @@ async function run() {
     }
   });
 
-  await test('9. GET /api/orders/:orderId/route returns normalized steps and waypoints', async () => {
+  await test('9. GET /api/orders/:orderId/route returns Google Routes distance/duration/polyline & multi-shop waypoints', async () => {
     const customerId = new mongoose.Types.ObjectId();
     const riderId = new mongoose.Types.ObjectId();
     const shopId = new mongoose.Types.ObjectId();
@@ -237,6 +212,8 @@ async function run() {
 
     const origUserFindById = User.findById;
     const origOrderFindById = Order.findById;
+    const origFetch = global.fetch;
+    const prevKey = process.env.GOOGLE_ROUTES_API_KEY;
 
     User.findById = () => ({
       select: () => ({
@@ -264,14 +241,19 @@ async function run() {
       })
     });
 
-    global.__MAPPLS_ROUTE_MOCK__ = async () => ({
-      distanceMeters: 1580,
-      durationSeconds: 300,
-      geometry: 'encoded_polyline_abc',
-      steps: deliveryPricingService.normalizeRouteSteps([
-        { name: 'VIP Road', distance: 800, duration: 150, maneuver: { type: 'depart', location: [91.8350, 26.1840] } },
-        { name: '', distance: 0, duration: 0, maneuver: { type: 'arrive', location: [91.8422, 26.1911] } }
-      ])
+    process.env.GOOGLE_ROUTES_API_KEY = 'test_mock_google_routes_key';
+    global.fetch = async () => ({
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          routes: [{
+            distanceMeters: 1580,
+            duration: '300s',
+            polyline: { encodedPolyline: 'encoded_polyline_abc' }
+          }]
+        };
+      }
     });
 
     const token = jwt.sign({ sub: riderId.toString(), role: 'rider' }, process.env.JWT_SECRET);
@@ -287,13 +269,14 @@ async function run() {
       assert.strictEqual(res.body.data.route.distanceKm, 1.58);
       assert.strictEqual(res.body.data.route.durationMinutes, 5);
       assert.strictEqual(res.body.data.route.geometry, 'encoded_polyline_abc');
-      assert.strictEqual(res.body.data.route.steps.length, 2);
       assert.strictEqual(res.body.data.waypoints.shops.length, 1);
       assert.deepStrictEqual(res.body.data.waypoints.home, { lat: 26.1911, lng: 91.8422 });
     } finally {
       User.findById = origUserFindById;
       Order.findById = origOrderFindById;
-      delete global.__MAPPLS_ROUTE_MOCK__;
+      global.fetch = origFetch;
+      if (prevKey === undefined) delete process.env.GOOGLE_ROUTES_API_KEY;
+      else process.env.GOOGLE_ROUTES_API_KEY = prevKey;
     }
   });
 

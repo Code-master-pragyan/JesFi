@@ -19,7 +19,8 @@ app.use(helmet({
 }));
 app.use(cors({
   origin: createCorsOriginValidator(allowedOrigins),
-  credentials: true
+  credentials: true,
+  exposedHeaders: ['Retry-After']
 }));
 // Mount Razorpay webhooks BEFORE global express.json() so raw request bytes are preserved for HMAC verification
 app.use('/api/webhooks', require('./routes/webhooks'));

@@ -126,10 +126,12 @@ runTest('backend/src/server.js binds to 0.0.0.0 on configurable PORT', () => {
 
 runTest('backend/src/server.js parses comma-separated CLIENT_ORIGIN for CORS and Socket.IO', () => {
   const serverPath = path.join(rootDir, 'backend', 'src', 'server.js');
-  const content = fs.readFileSync(serverPath, 'utf8');
-  assert(content.includes('allowedOrigins'), 'server.js must compute allowedOrigins');
-  assert(content.includes("split(',')"), 'server.js must support comma-separated origins');
-  assert(content.includes("require('./socket').init(server, allowedOrigins)"), 'Socket.IO must use matching allowedOrigins');
+  const corsConfigPath = path.join(rootDir, 'backend', 'src', 'utils', 'corsConfig.js');
+  const serverContent = fs.readFileSync(serverPath, 'utf8');
+  const corsContent = fs.existsSync(corsConfigPath) ? fs.readFileSync(corsConfigPath, 'utf8') : '';
+  assert(serverContent.includes('allowedOrigins'), 'server.js must compute allowedOrigins');
+  assert(serverContent.includes('parseAllowedOrigins') || corsContent.includes("split(',')"), 'corsConfig must support comma-separated origins');
+  assert(serverContent.includes("socketModule.init(server, allowedOrigins)") || serverContent.includes("require('./socket').init(server, allowedOrigins)"), 'Socket.IO must use matching allowedOrigins');
 });
 
   runTest('/api/health endpoint reports service status without leaking credentials', () => {
@@ -169,8 +171,8 @@ runTest('backend/src/server.js parses comma-separated CLIENT_ORIGIN for CORS and
     const authRoutePath = path.join(rootDir, 'backend', 'src', 'routes', 'auth.js');
     const content = fs.readFileSync(authRoutePath, 'utf8');
     assert(content.includes("process.env.NODE_ENV === 'production'"), 'Must branch on production NODE_ENV');
-    assert(content.includes('SMS_API_KEY'), 'Must verify SMS gateway configuration in production');
-    assert(content.includes('productionOtpStore'), 'Must use secure OTP verification in production');
+    assert(content.includes('otpService') || content.includes('WHATSAPP') || content.includes('emailService'), 'Must delegate production OTP via configured messaging gateway');
+    assert(!content.includes("demoCode: '123456'"), 'Must not hardcode static demoCode in production response');
   });
 
   runTest('Production mode returns HTTP 503 when SMS_API_KEY is unconfigured and does not leak demoCode', () => {
@@ -268,24 +270,28 @@ runTest('Notification service safely handles missing socket or unconfigured push
 // -----------------------------------------------------------------------------
 console.log('\nSuite 5: Frontend Environment Variable Resolution & Port Isolation');
 
-runTest('mobile-app resolves API_URL and SOCKET_URL from EXPO_PUBLIC_* variables', () => {
+runTest('mobile-app resolves API_URL and SOCKET_URL via centralized networkConfig (EXPO_PUBLIC_* + production fallback)', () => {
   const apiFile = fs.readFileSync(path.join(rootDir, 'mobile-app', 'src', 'services', 'api.js'), 'utf8');
-  assert(apiFile.includes('process.env.EXPO_PUBLIC_API_URL'), 'mobile-app must read EXPO_PUBLIC_API_URL');
-  assert(apiFile.includes('process.env.EXPO_PUBLIC_SOCKET_URL'), 'mobile-app must read EXPO_PUBLIC_SOCKET_URL');
+  const netFile = fs.readFileSync(path.join(rootDir, 'mobile-app', 'src', 'config', 'networkConfig.ts'), 'utf8');
+  assert(apiFile.includes('networkConfig'), 'mobile-app api.js must use networkConfig');
+  assert(netFile.includes('process.env.EXPO_PUBLIC_API_URL'), 'mobile-app networkConfig must read EXPO_PUBLIC_API_URL');
+  assert(netFile.includes('process.env.EXPO_PUBLIC_SOCKET_URL'), 'mobile-app networkConfig must read EXPO_PUBLIC_SOCKET_URL');
   assert(apiFile.includes('checkBackendHealth'), 'mobile-app must export checkBackendHealth');
 });
 
-runTest('rider-app resolves apiBaseUrl and socketUrl from EXPO_PUBLIC_* variables', () => {
+runTest('rider-app resolves apiBaseUrl and socketUrl via centralized networkConfig (EXPO_PUBLIC_* + production fallback)', () => {
   const envFile = fs.readFileSync(path.join(rootDir, 'rider-app', 'src', 'config', 'env.ts'), 'utf8');
-  assert(envFile.includes('process.env.EXPO_PUBLIC_API_URL'), 'rider-app must read EXPO_PUBLIC_API_URL');
-  assert(envFile.includes('process.env.EXPO_PUBLIC_SOCKET_URL'), 'rider-app must read EXPO_PUBLIC_SOCKET_URL');
+  const netFile = fs.readFileSync(path.join(rootDir, 'rider-app', 'src', 'config', 'networkConfig.ts'), 'utf8');
+  assert(envFile.includes('networkConfig'), 'rider-app env.ts must use networkConfig');
+  assert(netFile.includes('process.env.EXPO_PUBLIC_API_URL'), 'rider-app networkConfig must read EXPO_PUBLIC_API_URL');
+  assert(netFile.includes('process.env.EXPO_PUBLIC_SOCKET_URL'), 'rider-app networkConfig must read EXPO_PUBLIC_SOCKET_URL');
 });
 
 runTest('admin-dashboard resolves API and Socket URLs from import.meta.env.VITE_*', () => {
   const clientFile = fs.readFileSync(path.join(rootDir, 'admin-dashboard', 'src', 'api', 'client.js'), 'utf8');
   const socketFile = fs.readFileSync(path.join(rootDir, 'admin-dashboard', 'src', 'api', 'socket.js'), 'utf8');
-  assert(clientFile.includes('import.meta.env.VITE_API_URL'), 'client.js must read VITE_API_URL');
-  assert(socketFile.includes('import.meta.env.VITE_SOCKET_URL'), 'socket.js must read VITE_SOCKET_URL');
+  assert(clientFile.includes('VITE_API_URL'), 'client.js must read VITE_API_URL');
+  assert(clientFile.includes('VITE_SOCKET_URL') || socketFile.includes('VITE_SOCKET_URL'), 'dashboard config must read VITE_SOCKET_URL');
 });
 
 runTest('mobile-app and rider-app documentation specifies separate ports for concurrent Expo dev servers', () => {

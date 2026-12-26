@@ -61,9 +61,9 @@ const ProductModel = require('./src/models/Product');
 // =============================================================================
 console.log('--- SCENARIO 1: Valid Order Lifecycle Transitions ---');
 
-test('Order model schema defines canonical 7-stage lifecycle with default pending', () => {
+test('Order model schema defines canonical lifecycle including awaiting_payment and 7 core fulfillment stages with default pending', () => {
   const schemaEnum = OrderModel.schema.path('status').enumValues;
-  const expected = ['pending', 'confirmed', 'preparing', 'ready_for_pickup', 'out_for_delivery', 'delivered', 'cancelled'];
+  const expected = ['awaiting_payment', 'pending', 'confirmed', 'preparing', 'ready_for_pickup', 'out_for_delivery', 'delivered', 'cancelled'];
   assert.deepStrictEqual(schemaEnum.sort(), expected.sort());
   assert.strictEqual(OrderModel.schema.path('status').defaultValue, 'pending');
 });
@@ -91,9 +91,12 @@ test('PATCH /pickup validates status is strictly ready_for_pickup before transit
   assert.ok(ordersRouteCode.includes("order.status = 'out_for_delivery'"), 'Transitions status to out_for_delivery');
 });
 
-test('PATCH /delivered validates status is out_for_delivery and COD is collected before transitioning to delivered', () => {
+test('PATCH /delivered validates status is out_for_delivery and COD/UPI payment is verified before transitioning to delivered', () => {
   assert.ok(ordersRouteCode.includes("order.status !== 'out_for_delivery'"), 'Checks order is out_for_delivery');
-  assert.ok(ordersRouteCode.includes("order.payment?.status !== 'collected'"), 'Enforces collected COD before delivery');
+  assert.ok(
+    ordersRouteCode.includes("if (payMethod === 'COD' && !['collected', 'paid'].includes(payStatus))"),
+    'Enforces collected cash or verified UPI payment before delivery completion'
+  );
   assert.ok(ordersRouteCode.includes("order.status = 'delivered'"), 'Transitions status to delivered');
 });
 
@@ -161,7 +164,7 @@ test('Confirmed order cancellation triggers atomic stock restoration', () => {
 console.log('\n--- SCENARIO 5: Cancellation During Preparation ---');
 
 test('Cancellation in preparing status restores reserved inventory', () => {
-  assert.ok(ordersRouteCode.includes("['confirmed', 'preparing', 'ready_for_pickup'].includes(initialOrder.status)"), 'Preparing included in stock restoration criteria');
+  assert.ok(ordersRouteCode.includes("'confirmed', 'preparing', 'ready_for_pickup'"), 'Preparing included in stock restoration criteria');
   assert.ok(ordersRouteCode.includes("shouldRestoreStock ? ' Reserved inventory has been restored.' : ''"), 'Returns confirmation of stock restoration in response');
 });
 
@@ -287,7 +290,10 @@ console.log('\n--- SCENARIO 16: COD Collection Restrictions ---');
 test('COD can only be collected when order is out_for_delivery by assigned rider', () => {
   assert.ok(ordersRouteCode.includes("order.status !== 'out_for_delivery'"), 'Rejects COD if not out_for_delivery');
   assert.ok(ordersRouteCode.includes("!order.rider || !order.rider.equals(req.user._id)"), 'Restricts to assigned rider');
-  assert.ok(ordersRouteCode.includes("order.payment.depositStatus = 'held_by_rider'"), 'Sets depositStatus to held_by_rider');
+  assert.ok(
+    ordersRouteCode.includes("'payment.depositStatus': 'held_by_rider'") || ordersRouteCode.includes("order.payment.depositStatus = 'held_by_rider'"),
+    'Sets depositStatus to held_by_rider'
+  );
 });
 
 // =============================================================================
@@ -295,9 +301,15 @@ test('COD can only be collected when order is out_for_delivery by assigned rider
 // =============================================================================
 console.log('\n--- SCENARIO 17: Duplicate COD Collection Prevention ---');
 
-test('Duplicate COD collection attempt is rejected with HTTP 400', () => {
-  assert.ok(ordersRouteCode.includes("order.payment?.status === 'collected'"), 'Checks if already collected');
-  assert.ok(ordersRouteCode.includes("COD payment has already been collected for this order"), 'Returns 400 on duplicate collection');
+test('Duplicate COD collection attempt is rejected atomically with HTTP 400', () => {
+  assert.ok(
+    ordersRouteCode.includes("'payment.status': { $in: ['pending', 'qr_created', 'expired'] }"),
+    'Guards against duplicate collection atomically via explicit uncollected status filter'
+  );
+  assert.ok(
+    ordersRouteCode.includes('Payment has already been completed for this order.'),
+    'Returns 400 on duplicate collection'
+  );
 });
 
 // =============================================================================

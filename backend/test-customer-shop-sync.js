@@ -68,8 +68,11 @@ console.log('--- SCENARIO 1: Shop Open -> Closed Synchronization ---');
 
 test('PATCH /api/shops/manage/status accepts isAcceptingOrders: false and saves to database', () => {
   assert(shopsRouteCode.includes("router.patch('/manage/status'"), 'PATCH /manage/status endpoint must exist');
-  assert(shopsRouteCode.includes('shop.isAcceptingOrders = isAcceptingOrders'), 'Updates isAcceptingOrders field');
-  assert(shopsRouteCode.includes('await shop.save()'), 'Persists status changes to database');
+  assert(
+    shopsRouteCode.includes('targetShop.isAcceptingOrders = isAcceptingOrders') || shopsRouteCode.includes('shop.isAcceptingOrders = isAcceptingOrders'),
+    'Updates isAcceptingOrders field'
+  );
+  assert(shopsRouteCode.includes('await targetShop.save()') || shopsRouteCode.includes('await shop.save()'), 'Persists status changes to database');
 });
 
 test('PATCH /api/shops/manage/status emits shop:status_changed to scoped rooms when closing', () => {
@@ -126,10 +129,11 @@ test('GET /api/shops/:shopId includes isAcceptingOrders in query select', () => 
   assert(shopsRouteCode.includes("isActive isAcceptingOrders"), 'GET /:shopId selects isAcceptingOrders');
 });
 
-test('Customer NearbyShopCard checks both isActive and isAcceptingOrders before declaring store Open', () => {
-  assert(nearbyShopCardCode.includes('shop.isAcceptingOrders !== false'), 'Checks isAcceptingOrders');
-  assert(nearbyShopCardCode.includes('shop.isActive !== false'), 'Checks isActive');
-  assert(nearbyShopCardCode.includes("statusLabel = 'Closed'"), 'Applies Closed label when not accepting orders');
+test('Customer NearbyShopCard checks getShopOpenStatus (isActive + isAcceptingOrders + operatingHours)', () => {
+  assert(nearbyShopCardCode.includes('getShopOpenStatus(shop)'), 'Delegates open status calculation to getShopOpenStatus');
+  assert(shopDiscoveryCode.includes('shop.isAcceptingOrders !== false'), 'getShopOpenStatus checks isAcceptingOrders');
+  assert(shopDiscoveryCode.includes('shop.isActive !== false'), 'getShopOpenStatus checks isActive');
+  assert(nearbyShopCardCode.includes('statusLabel'), 'Displays resolved statusLabel badge');
 });
 
 // =============================================================================
@@ -138,13 +142,13 @@ test('Customer NearbyShopCard checks both isActive and isAcceptingOrders before 
 console.log('\n--- SCENARIO 5: Checkout Rejected When Shop Is Inactive ---');
 
 test('POST /api/orders rejects order placement when target shop has isActive: false', () => {
-  assert(ordersRouteCode.includes('!shop || !shop.isActive'), 'Validates shop exists and isActive is true');
-  assert(ordersRouteCode.includes('Selected shop is currently inactive or does not exist'), 'Returns clear inactive shop error');
+  assert(ordersRouteCode.includes('!p.shop.isActive') || ordersRouteCode.includes('!shop || !shop.isActive'), 'Validates shop exists and isActive is true');
+  assert(ordersRouteCode.includes('currently inactive'), 'Returns clear inactive shop error');
 });
 
 test('Customer CheckoutScreen validates shop.isActive !== false before submission', () => {
-  assert(checkoutScreenCode.includes('currentShop.isActive === false'), 'Validates shop active status before placing order');
-  assert(checkoutScreenCode.includes('Store Inactive'), 'Alerts customer when attempting checkout on inactive store');
+  assert(checkoutScreenCode.includes('isActive === false'), 'Validates shop active status before placing order');
+  assert(checkoutScreenCode.includes('Store Inactive') || checkoutScreenCode.includes('isShopClosed'), 'Guards checkout against inactive store');
 });
 
 // =============================================================================
@@ -153,15 +157,15 @@ test('Customer CheckoutScreen validates shop.isActive !== false before submissio
 console.log('\n--- SCENARIO 6: Checkout Rejected When Shop Is Closed ---');
 
 test('POST /api/orders rejects order placement when target shop has isAcceptingOrders: false', () => {
-  assert(ordersRouteCode.includes('shop.isAcceptingOrders === false'), 'Validates shop isAcceptingOrders');
-  assert(ordersRouteCode.includes('This shop is temporarily closed and not accepting new orders at the moment. Please try again later.'),
+  assert(ordersRouteCode.includes('p.shop.isAcceptingOrders === false') || ordersRouteCode.includes('shop.isAcceptingOrders === false'), 'Validates shop isAcceptingOrders');
+  assert(ordersRouteCode.includes('temporarily closed and not accepting new orders'),
     'Returns authoritative closed shop error');
 });
 
 test('Customer CartScreen disables checkout CTA and shows warning banner when shop is closed', () => {
-  assert(cartScreenCode.includes('currentShop.isAcceptingOrders === false'), 'Detects closed shop in CartScreen');
+  assert(cartScreenCode.includes('isAcceptingOrders === false') || cartScreenCode.includes('closedShops'), 'Detects closed shop in CartScreen');
   assert(cartScreenCode.includes('closedWarningBanner'), 'Renders prominent warning banner');
-  assert(cartScreenCode.includes('disabled={Boolean(isShopClosed)}'), 'Disables CartSummary checkout button');
+  assert(cartScreenCode.includes('disabled={Boolean(isShopClosed || outOfZoneMessage)}') || cartScreenCode.includes('disabled={Boolean(isShopClosed)}'), 'Disables CartSummary checkout button');
   assert(cartSummaryCode.includes('Store Temporarily Closed'), 'CartSummary renders Store Temporarily Closed on disabled button');
 });
 

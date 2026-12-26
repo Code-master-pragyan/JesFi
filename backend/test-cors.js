@@ -64,13 +64,19 @@ async function runTests() {
     assert.strictEqual(res.allowed, true);
   });
 
-  await test('6. Unconfigured CLIENT_ORIGIN in production never falls back to wildcard', async () => {
+  await test('6. Unconfigured CLIENT_ORIGIN in production keeps portal allowlist and never falls back to wildcard', async () => {
     const emptyProd = parseAllowedOrigins(undefined, 'production');
     const emptyValidator = createCorsOriginValidator(emptyProd, 'production');
-    const browserRes = await checkOrigin(emptyValidator, 'https://admin.jesfi.in');
+    assert.notStrictEqual(emptyProd, '*', 'Unconfigured CLIENT_ORIGIN must NEVER fall back to wildcard');
+    assert.ok(Array.isArray(emptyProd) && emptyProd.includes('https://admin.jesfi.in'));
+
+    const portalRes = await checkOrigin(emptyValidator, 'https://admin.jesfi.in');
+    const unknownRes = await checkOrigin(emptyValidator, 'https://untrusted.example.com');
     const mobileRes = await checkOrigin(emptyValidator, undefined);
-    assert.ok(browserRes.err instanceof Error);
-    assert.strictEqual(browserRes.allowed, false);
+    assert.strictEqual(portalRes.err, null);
+    assert.strictEqual(portalRes.allowed, true);
+    assert.ok(unknownRes.err instanceof Error, 'Unrecognized browser origins remain blocked');
+    assert.strictEqual(unknownRes.allowed, false);
     assert.strictEqual(mobileRes.err, null);
     assert.strictEqual(mobileRes.allowed, true);
   });
@@ -106,6 +112,40 @@ async function runTests() {
 
     const mobileRes = await runMiddleware(undefined);
     assert.strictEqual(mobileRes.err, null);
+
+    // Preflight OPTIONS carrying X-JesFi-Search-Contract reflects allowed headers & exposes Retry-After
+    const preflightRes = await new Promise((resolve) => {
+      const preHeaders = {};
+      const preReq = {
+        method: 'OPTIONS',
+        headers: {
+          origin: 'https://admin.jesfi.in',
+          'access-control-request-method': 'GET',
+          'access-control-request-headers': 'authorization,content-type,x-jesfi-search-contract'
+        }
+      };
+      const preResObj = {
+        statusCode: 204,
+        setHeader: (k, v) => { preHeaders[k.toLowerCase()] = v; },
+        getHeader: (k) => preHeaders[k.toLowerCase()],
+        end: () => resolve({ headers: preHeaders })
+      };
+      const preMiddleware = cors({
+        origin: prodValidator,
+        credentials: true,
+        exposedHeaders: ['Retry-After']
+      });
+      preMiddleware(preReq, preResObj, () => resolve({ headers: preHeaders }));
+    });
+    assert.strictEqual(preflightRes.headers['access-control-allow-origin'], 'https://admin.jesfi.in');
+    assert.ok(
+      String(preflightRes.headers['access-control-allow-headers'] || '').toLowerCase().includes('x-jesfi-search-contract'),
+      'Preflight must permit X-JesFi-Search-Contract capability header'
+    );
+    assert.ok(
+      String(preflightRes.headers['access-control-expose-headers'] || '').toLowerCase().includes('retry-after'),
+      'CORS must expose Retry-After header for 503 overload recovery'
+    );
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed`);

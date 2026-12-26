@@ -1,0 +1,174 @@
+{
+  "fixtureVersion": "2026-12.1",
+  "description": "Synthetic offline acceptance fixtures for Section 13 Joint Variant & Price Binding (milk 1L under 80 and edge cases). Not used in live Phase 2B.3 routes.",
+  "cases": [
+    {
+      "caseId": "JV-01",
+      "name": "Matching size and price in the SAME purchasable variant (PASS)",
+      "query": "milk 1L under 80",
+      "product": {
+        "_id": "65f000000000000000000101",
+        "name": "Amul Taaza Toned Milk",
+        "isAvailable": true,
+        "stock": 20,
+        "price": 74,
+        "retailPrice": 74,
+        "defaultColorName": "",
+        "variants": [
+          { "label": "500ml", "price": 32, "stock": 12 },
+          { "label": "1L", "price": 74, "stock": 8 }
+        ],
+        "colorVariants": []
+      },
+      "expectedEligibleMatch": true,
+      "expectedMatchedVariantLabel": "1L",
+      "expectedMatchedUnitPrice": 74,
+      "reason": "1L variant is in stock (stock=8) and costs Rs.74 (< 80)"
+    },
+    {
+      "caseId": "JV-02",
+      "name": "Matching size in Variant B (1L = 90) and matching price in Variant A (500ml = 35) — MUST NOT cross-match (FAIL)",
+      "query": "milk 1L under 80",
+      "product": {
+        "_id": "65f000000000000000000102",
+        "name": "Gold Full Cream Fresh Dairy Milk",
+        "isAvailable": true,
+        "stock": 15,
+        "price": 35,
+        "retailPrice": 35,
+        "defaultColorName": "",
+        "variants": [
+          { "label": "500ml", "price": 35, "stock": 10 },
+          { "label": "1L", "price": 90, "stock": 5 }
+        ],
+        "colorVariants": []
+      },
+      "expectedEligibleMatch": false,
+      "expectedMatchedVariantLabel": null,
+      "expectedMatchedUnitPrice": null,
+      "reason": "Only 500ml satisfies <80 and only 1L satisfies 1L; neither purchasable variant satisfies BOTH"
+    },
+    {
+      "caseId": "JV-03",
+      "name": "Matching 1L variant under 80 is OUT OF STOCK even though 500ml has stock (FAIL)",
+      "query": "milk 1L under 80",
+      "product": {
+        "_id": "65f000000000000000000103",
+        "name": "Purabi Dairy Milk",
+        "isAvailable": true,
+        "stock": 9,
+        "price": 75,
+        "retailPrice": 75,
+        "defaultColorName": "",
+        "variants": [
+          { "label": "500ml", "price": 38, "stock": 9 },
+          { "label": "1L", "price": 75, "stock": 0 }
+        ],
+        "colorVariants": []
+      },
+      "expectedEligibleMatch": false,
+      "expectedMatchedVariantLabel": null,
+      "expectedMatchedUnitPrice": null,
+      "reason": "1L variant costs 75 (<80) but has stock=0; must not treat as purchasable match"
+    },
+    {
+      "caseId": "JV-04",
+      "name": "Base product without variants matching base unit and base retailPrice (PASS)",
+      "query": "milk 1L under 80",
+      "product": {
+        "_id": "65f000000000000000000104",
+        "name": "Village Cow Milk Pouch",
+        "unit": "1L",
+        "isAvailable": true,
+        "stock": 14,
+        "price": 68,
+        "retailPrice": 68,
+        "defaultColorName": "",
+        "variants": [],
+        "colorVariants": []
+      },
+      "expectedEligibleMatch": true,
+      "expectedMatchedVariantLabel": "base:1L",
+      "expectedMatchedUnitPrice": 68,
+      "reason": "No variants array; base unit 1L and base retailPrice 68 (<80) with stock=14"
+    },
+    {
+      "caseId": "JV-05",
+      "name": "ColorVariant nested variants precedence: matching White color variant 1L = 78 vs Bottle 1L = 95 (PASS)",
+      "query": "sunscreen 50ml under 250",
+      "product": {
+        "_id": "65f000000000000000000105",
+        "name": "Minimalist Sunscreen SPF 50",
+        "isAvailable": true,
+        "stock": 10,
+        "price": 299,
+        "retailPrice": 299,
+        "defaultColorName": "Regular",
+        "variants": [
+          { "label": "50ml", "price": 299, "stock": 6 }
+        ],
+        "colorVariants": [
+          {
+            "colorName": "Travel Edition",
+            "price": 230,
+            "stock": 4,
+            "variants": [
+              { "label": "50ml", "price": 230, "stock": 4 }
+            ]
+          }
+        ]
+      },
+      "expectedEligibleMatch": true,
+      "expectedMatchedVariantLabel": "Travel Edition / 50ml",
+      "expectedMatchedUnitPrice": 230,
+      "reason": "ColorVariant sub-variant offers 50ml at 230 (<250) with stock=4"
+    },
+    {
+      "caseId": "JV-06",
+      "name": "Multiple valid purchasable combinations on same product (pick cheapest qualifying variant)",
+      "query": "rice 5kg under 400",
+      "product": {
+        "_id": "65f000000000000000000106",
+        "name": "Fortune Everyday Basmati Rice",
+        "isAvailable": true,
+        "stock": 30,
+        "price": 450,
+        "retailPrice": 450,
+        "defaultColorName": "",
+        "variants": [
+          { "label": "5 kg Promo Pack", "price": 360, "stock": 6 },
+          { "label": "5kg Standard", "price": 395, "stock": 10 },
+          { "label": "10kg", "price": 760, "stock": 14 }
+        ],
+        "colorVariants": []
+      },
+      "expectedEligibleMatch": true,
+      "expectedMatchedVariantLabel": "5 kg Promo Pack",
+      "expectedMatchedUnitPrice": 360,
+      "reason": "Both 5kg variants satisfy 5000g and <400; Promo Pack (360) is cheapest eligible match"
+    },
+    {
+      "caseId": "JV-07",
+      "name": "Ambiguous or non-canonical variant label ('Jumbo Pack' without explicit size) cannot satisfy strict 1L bound (FAIL)",
+      "query": "milk 1L under 80",
+      "product": {
+        "_id": "65f000000000000000000107",
+        "name": "Farm Fresh Milk",
+        "unit": "",
+        "isAvailable": true,
+        "stock": 10,
+        "price": 60,
+        "retailPrice": 60,
+        "defaultColorName": "",
+        "variants": [
+          { "label": "Jumbo Pack", "price": 60, "stock": 10 }
+        ],
+        "colorVariants": []
+      },
+      "expectedEligibleMatch": false,
+      "expectedMatchedVariantLabel": null,
+      "expectedMatchedUnitPrice": null,
+      "reason": "Variant label lacks parseable 1L unit; cannot falsely assert 1L compliance"
+    }
+  ]
+}

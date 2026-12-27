@@ -26,13 +26,21 @@ const passwordChangeLimiter = rateLimit({
   message: { message: 'Too many password change attempts. Please try again after 15 minutes.' }
 });
 
-// Strict rate-limiting for SMS OTP requests (max 10 requests per 10 min per IP)
+// Strict rate-limiting for OTP requests (max 10 requests per 10 min per IP, plus 25 per hour per IP)
 const otpRequestLimiter = rateLimit({
   windowMs: 10 * 60 * 1000,
   max: 10,
   standardHeaders: true,
   legacyHeaders: false,
   message: { success: false, message: 'Too many OTP requests from this IP. Please wait a few minutes before trying again.' }
+});
+
+const otpHourlyIpLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 25,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, code: 'HOURLY_IP_LIMIT', message: 'Too many OTP requests from this IP this hour. Please try again later.' }
 });
 
 // Strict rate-limiting for OTP verification to defend against brute-force attacks (15 attempts per 10 min per IP)
@@ -44,8 +52,10 @@ const otpVerifyLimiter = rateLimit({
   message: { success: false, message: 'Too many verification attempts from this IP. Please wait a few minutes before trying again.' }
 });
 
+const Otp = require('../models/Otp');
 const otpService = require('../services/otpService');
 const emailService = require('../services/emailService');
+const whatsappOtpService = require('../../services/whatsappOtpService');
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -244,16 +254,16 @@ router.post('/logout', (_req, res) => {
  * Enforces server-side 60s resend cooldown, generates crypto-secure 6-digit code,
  * and stores SHA-256 hash.
  */
-router.post('/otp/request', otpRequestLimiter, async (req, res) => {
+router.post('/otp/request', otpRequestLimiter, otpHourlyIpLimiter, async (req, res) => {
   try {
-    const { phone, identifier, type = 'phone', channel } = req.body;
-    const resolvedChannel = channel || (type === 'email' ? 'email' : 'whatsapp');
+    const { phone, email, identifier, type = 'phone', channel } = req.body;
+    const requestedChannel = channel ? String(channel).trim().toLowerCase() : '';
     const targetIdentifier = identifier || phone;
 
     if (
-      (type === 'phone' || resolvedChannel === 'whatsapp') &&
-      process.env.NODE_ENV === 'production' &&
-      process.env.WHATSAPP_AUTH_ENABLED !== 'true'
+      (type === 'phone' || requestedChannel === 'whatsapp') &&
+      process.env.WHATSAPP_AUTH_ENABLED === 'false' &&
+      requestedChannel !== 'email'
     ) {
       return res.status(403).json({
         success: false,
@@ -277,8 +287,14 @@ router.post('/otp/request', otpRequestLimiter, async (req, res) => {
       });
     }
 
+    let normPhone = type === 'phone' ? normId : '';
+    let normEmail = type === 'email' ? normId : otpService.normalizeIdentifier(email || '', 'email');
+    if (normEmail && !otpService.isValidIdentifier(normEmail, 'email')) {
+      normEmail = '';
+    }
+
     if (type === 'email') {
-      const normPhone = otpService.normalizeIdentifier(phone, 'phone');
+      normPhone = otpService.normalizeIdentifier(phone, 'phone');
       if (!otpService.isValidIdentifier(normPhone, 'phone')) {
         return res.status(400).json({
           success: false,
@@ -311,68 +327,148 @@ router.post('/otp/request', otpRequestLimiter, async (req, res) => {
         const now = Date.now();
         return res.json({
           success: true,
+          channel: 'email',
           message: `Verification code dispatched to ${normId}.`,
           expiresAt: new Date(now + 5 * 60 * 1000).toISOString(),
-          resendAvailableAt: new Date(now + 60 * 1000).toISOString()
+          resendAvailableAt: new Date(now + 30 * 1000).toISOString()
         });
+      }
+    } else if (!normEmail && normPhone) {
+      const existingUser = await User.findOne({
+        $or: [{ phone: normPhone }, { phone: `+91${normPhone}` }, { phone: `+91 ${normPhone}` }]
+      }).select('email');
+      if (existingUser?.email && otpService.isValidIdentifier(existingUser.email, 'email')) {
+        normEmail = otpService.normalizeIdentifier(existingUser.email, 'email');
       }
     }
 
-    // Create persistent, hashed OTP in MongoDB with 60s cooldown enforcement
-    const otpResult = await otpService.createOtp({
-      identifier: normId,
-      type,
-      channel: resolvedChannel,
-      purpose: 'authentication',
-      metadata: {
-        ip: req.ip || req.connection?.remoteAddress,
-        userAgent: req.headers['user-agent']
-      }
-    });
+    const requestMeta = {
+      ip: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
+    };
+    const isProd = process.env.NODE_ENV === 'production';
+    const canTryWhatsApp =
+      type !== 'email' &&
+      requestedChannel !== 'email' &&
+      otpService.isValidIdentifier(normPhone, 'phone') &&
+      whatsappOtpService.isConfigured() &&
+      process.env.WHATSAPP_AUTH_ENABLED !== 'false';
 
-    if (type === 'email') {
-      if (process.env.BREVO_API_KEY && process.env.BREVO_API_KEY !== 'your_brevo_api_key') {
+    let otpResult = null;
+    let whatsappFailure = null;
+
+    // 1. Primary Channel: WhatsApp OTP
+    if (canTryWhatsApp) {
+      otpResult = await otpService.createOtp({
+        identifier: normPhone,
+        type: 'phone',
+        channel: 'whatsapp',
+        purpose: 'authentication',
+        metadata: requestMeta
+      });
+
+      const waRes = await whatsappOtpService.sendWhatsAppOtp({
+        phone: normPhone,
+        otp: otpResult.rawOtp
+      });
+
+      if (waRes.success) {
+        const payload = {
+          success: true,
+          channel: 'whatsapp',
+          message: 'OTP sent on WhatsApp',
+          expiresAt: otpResult.expiresAt,
+          resendAvailableAt: otpResult.resendAvailableAt
+        };
+        if (!isProd) payload.demoCode = otpResult.rawOtp;
+        return res.json(payload);
+      }
+
+      whatsappFailure = waRes;
+      console.warn(`[auth/otp/request] WhatsApp OTP delivery failed (code=${waRes.errorCode}); checking email backup.`);
+    }
+
+    // 2. Automatic Backup Channel: Email OTP
+    if (normEmail && emailService.isConfigured()) {
+      if (!otpResult) {
+        otpResult = await otpService.createOtp({
+          identifier: type === 'email' ? normEmail : normPhone,
+          type: type === 'email' ? 'email' : 'phone',
+          channel: 'email',
+          purpose: 'authentication',
+          metadata: requestMeta
+        });
+      } else {
+        await Otp.updateOne({ _id: otpResult.otpId }, { $set: { channel: 'email' } }).catch(() => {});
+      }
+
+      try {
         await emailService.sendOtpEmail({
-          to: normId,
+          to: normEmail,
           code: otpResult.rawOtp,
           expiryMinutes: 5
         });
-      } else if (process.env.NODE_ENV === 'production') {
-        return res.status(503).json({
+
+        const payload = {
+          success: true,
+          channel: 'email',
+          message: 'OTP sent to email',
+          expiresAt: otpResult.expiresAt,
+          resendAvailableAt: otpResult.resendAvailableAt
+        };
+        if (!isProd) payload.demoCode = otpResult.rawOtp;
+        return res.json(payload);
+      } catch (emailErr) {
+        console.error('[auth/otp/request] Backup Email OTP delivery failed:', emailErr?.message);
+        await otpService.invalidateOtp(otpResult.identifier, type === 'email' ? 'email' : 'phone', 'authentication').catch(() => {});
+        return res.status(502).json({
           success: false,
-          message:
-            process.env.WHATSAPP_AUTH_ENABLED === 'true'
-              ? 'Email OTP service is currently unavailable. Please try WhatsApp login.'
-              : 'Email OTP service is currently unavailable. Please try again later.'
+          code: 'OTP_DELIVERY_FAILED',
+          requiresEmailBackup: true,
+          message: 'Unable to send OTP via WhatsApp or Email. Please verify your email address and try again.'
         });
-      } else {
-        console.warn(`[auth/otp/request] BREVO_API_KEY not configured in dev; skipping email dispatch for ${normId}`);
       }
     }
 
-    // In production, dispatch via delivery provider; never expose raw code
-    if (process.env.NODE_ENV === 'production') {
+    // 3. Development Demo Mode (only when not in production and no live provider succeeded)
+    if (!isProd) {
+      if (!otpResult) {
+        otpResult = await otpService.createOtp({
+          identifier: normId,
+          type,
+          channel: requestedChannel || (type === 'email' ? 'email' : 'whatsapp'),
+          purpose: 'authentication',
+          metadata: requestMeta
+        });
+      }
       return res.json({
         success: true,
-        message: type === 'phone' ? `Verification code dispatched to +91 ${normId}.` : `Verification code dispatched to ${normId}.`,
+        channel: otpResult.channel,
+        message: `Verification code sent to ${type === 'phone' ? '+91 ' + normId : normId}. (Demo Code: ${otpResult.rawOtp})`,
+        demoCode: otpResult.rawOtp,
         expiresAt: otpResult.expiresAt,
         resendAvailableAt: otpResult.resendAvailableAt
       });
     }
 
-    // In development & testing environments, return code in response for rapid testing
-    res.json({
-      success: true,
-      message: `Verification code sent to ${type === 'phone' ? '+91 ' + normId : normId}. (Demo Code: ${otpResult.rawOtp})`,
-      demoCode: otpResult.rawOtp,
-      expiresAt: otpResult.expiresAt,
-      resendAvailableAt: otpResult.resendAvailableAt
+    // 4. Production Failure: Clean up unused OTP and prompt UI for backup email
+    if (otpResult) {
+      await otpService.invalidateOtp(otpResult.identifier, type === 'email' ? 'email' : 'phone', 'authentication').catch(() => {});
+    }
+    const statusCode = whatsappFailure ? 502 : 400;
+    return res.status(statusCode).json({
+      success: false,
+      code: 'EMAIL_BACKUP_REQUIRED',
+      requiresEmailBackup: true,
+      message: normEmail
+        ? 'Email OTP service is currently unavailable. Please try again later.'
+        : 'WhatsApp OTP could not be delivered. Please provide an email address for backup OTP.'
     });
   } catch (err) {
-    if (err.code === 'COOLDOWN_ACTIVE') {
+    if (err.code === 'COOLDOWN_ACTIVE' || err.code === 'HOURLY_LIMIT_EXCEEDED') {
       return res.status(429).json({
         success: false,
-        code: 'COOLDOWN_ACTIVE',
+        code: err.code,
         message: err.message,
         remainingSeconds: err.remainingSeconds
       });
@@ -398,8 +494,7 @@ router.post('/otp/verify', otpVerifyLimiter, async (req, res) => {
 
     if (
       type === 'phone' &&
-      process.env.NODE_ENV === 'production' &&
-      process.env.WHATSAPP_AUTH_ENABLED !== 'true'
+      process.env.WHATSAPP_AUTH_ENABLED === 'false'
     ) {
       return res.status(403).json({
         success: false,

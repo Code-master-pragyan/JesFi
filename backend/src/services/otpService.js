@@ -21,8 +21,42 @@ const Otp = require('../models/Otp');
  */
 
 const DEFAULT_EXPIRY_MINUTES = 5;
-const DEFAULT_COOLDOWN_SECONDS = 60;
+const DEFAULT_COOLDOWN_SECONDS = 30;
 const DEFAULT_MAX_ATTEMPTS = 5;
+const DEFAULT_HOURLY_LIMIT = Number(process.env.OTP_HOURLY_LIMIT) > 0 ? Number(process.env.OTP_HOURLY_LIMIT) : 6;
+const HOURLY_WINDOW_MS = 60 * 60 * 1000;
+const MAX_TRACKED_IDENTIFIERS = 5000;
+
+const hourlyRequestWindow = new Map();
+
+function enforceHourlyLimit(identifier, type = 'phone', now = Date.now()) {
+  const normId = normalizeIdentifier(identifier, type);
+  if (!normId) return { allowed: true, retryAfterSeconds: 0 };
+  const key = `${type}:${normId}`;
+  const cutoff = now - HOURLY_WINDOW_MS;
+  const existing = (hourlyRequestWindow.get(key) || []).filter((ts) => ts > cutoff);
+
+  if (existing.length >= DEFAULT_HOURLY_LIMIT) {
+    const oldest = existing[0];
+    const retryAfterSeconds = Math.max(1, Math.ceil((oldest + HOURLY_WINDOW_MS - now) / 1000));
+    hourlyRequestWindow.set(key, existing);
+    return { allowed: false, retryAfterSeconds };
+  }
+
+  existing.push(now);
+  if (hourlyRequestWindow.has(key)) {
+    hourlyRequestWindow.delete(key);
+  }
+  hourlyRequestWindow.set(key, existing);
+
+  while (hourlyRequestWindow.size > MAX_TRACKED_IDENTIFIERS) {
+    const oldestKey = hourlyRequestWindow.keys().next().value;
+    if (oldestKey === undefined) break;
+    hourlyRequestWindow.delete(oldestKey);
+  }
+
+  return { allowed: true, retryAfterSeconds: 0 };
+}
 
 /**
  * Normalizes a phone or email identifier into canonical storage format.
@@ -195,6 +229,16 @@ async function createOtp({
     const err = new Error(`Please wait ${cooldown.remainingSeconds} second(s) before requesting a new code.`);
     err.code = 'COOLDOWN_ACTIVE';
     err.remainingSeconds = cooldown.remainingSeconds;
+    err.status = 429;
+    throw err;
+  }
+
+  // 1b. Enforce Per-Identifier Hourly Rate Limit
+  const hourly = enforceHourlyLimit(normId, type);
+  if (!hourly.allowed) {
+    const err = new Error('Hourly OTP limit reached for this number. Please try again later.');
+    err.code = 'HOURLY_LIMIT_EXCEEDED';
+    err.remainingSeconds = hourly.retryAfterSeconds;
     err.status = 429;
     throw err;
   }
@@ -441,11 +485,13 @@ module.exports = {
   normalizeIdentifier,
   isValidIdentifier,
   enforceResendCooldown,
+  enforceHourlyLimit,
   enforceAttemptLimit,
   createOtp,
   verifyOtp,
   invalidateOtp,
   DEFAULT_EXPIRY_MINUTES,
   DEFAULT_COOLDOWN_SECONDS,
-  DEFAULT_MAX_ATTEMPTS
+  DEFAULT_MAX_ATTEMPTS,
+  DEFAULT_HOURLY_LIMIT
 };

@@ -619,10 +619,12 @@ router.post('/', auth, allow('customer'), checkoutLimiter, async (req, res) => {
       }
     }
 
-    // Calculate authoritative road delivery fee via Google Routes Essentials (with Haversine fallback)
+    // Calculate authoritative road delivery fee (honoring category fixed delivery fee if enabled)
     let feeResult;
     try {
-      feeResult = await deliveryPricingService.calculateDeliveryFee(primaryShop.location, finalLocation);
+      feeResult = await deliveryPricingService.calculateDeliveryFee(primaryShop.location, finalLocation, {
+        category: primaryShop.category
+      });
     } catch (feeErr) {
       if (feeErr.code === 'OUT_OF_DELIVERY_RANGE' || feeErr.status === 400) {
         return res.status(400).json({
@@ -1099,7 +1101,11 @@ router.get('/delivery-fee', async (req, res) => {
       }
     }
 
-    const feeResult = await deliveryPricingService.calculateDeliveryFee(shop.location, { lat: customerLat, lng: customerLng });
+    const feeResult = await deliveryPricingService.calculateDeliveryFee(
+      shop.location,
+      { lat: customerLat, lng: customerLng },
+      { category: shop.category }
+    );
 
     // Dynamic Town Geofence Cap: uses town.serviceRadiusKm (defaults to 20km if unset)
     if (feeResult.distanceKm > maxDeliveryRadiusKm) {
@@ -1122,6 +1128,8 @@ router.get('/delivery-fee', async (req, res) => {
         durationMinutes: feeResult.durationMinutes,
         ratePerKm: feeResult.ratePerKm,
         deliveryFee: Math.round(feeResult.deliveryFee),
+        isFixedDeliveryFee: Boolean(feeResult.isFixedDeliveryFee),
+        fixedFeeCategory: feeResult.fixedFeeCategory || null,
         isConfigured: feeResult.isConfigured,
         provider: feeResult.provider
       }
@@ -1131,6 +1139,51 @@ router.get('/delivery-fee', async (req, res) => {
       success: false,
       code: err.code || 'ROUTING_SERVICE_UNAVAILABLE',
       message: err.message || 'Failed to calculate delivery fee.'
+    });
+  }
+});
+
+/**
+ * GET /api/orders/reconcile-idempotency?key=<idempotencyKey>
+ * Safely checks whether an order with the given client Idempotency-Key was already
+ * committed on the server after a weak-network timeout or dropped response.
+ */
+router.get('/reconcile-idempotency', auth, allow('customer'), async (req, res) => {
+  try {
+    const rawKey = typeof req.query.key === 'string' ? req.query.key.trim().slice(0, 128) : '';
+    if (!rawKey) {
+      return res.status(400).json({
+        success: false,
+        message: 'Idempotency key is required.'
+      });
+    }
+
+    const existingOrder = await Order.findOne({
+      customer: req.user._id,
+      idempotencyKey: rawKey
+    })
+      .populate('shop', 'name category address phone location')
+      .populate('town', 'name district')
+      .populate('rider', 'name phone')
+      .lean();
+
+    if (!existingOrder) {
+      return res.json({
+        success: true,
+        found: false,
+        data: null
+      });
+    }
+
+    return res.json({
+      success: true,
+      found: true,
+      data: formatOrderResponse(existingOrder)
+    });
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to check order idempotency status.'
     });
   }
 });

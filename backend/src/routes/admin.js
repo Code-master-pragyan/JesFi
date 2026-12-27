@@ -2644,6 +2644,56 @@ router.put('/settings/delivery-rate', async (req, res) => {
   }
 });
 
+/**
+ * GET /api/admin/settings/category-delivery-fees
+ * Returns per-category fixed delivery fee overrides (OFF/ON + fixed ₹ amount).
+ */
+router.get('/settings/category-delivery-fees', async (_req, res) => {
+  try {
+    const fees = await deliveryPricingService.getCategoryFixedDeliveryFees();
+    res.json({
+      success: true,
+      data: {
+        categories: deliveryPricingService.DELIVERY_CATEGORIES,
+        fees
+      }
+    });
+  } catch (err) {
+    res.status(500).json({
+      success: false,
+      message: err.message || 'Failed to fetch category fixed delivery fees.'
+    });
+  }
+});
+
+/**
+ * PUT /api/admin/settings/category-delivery-fees
+ * Updates per-category fixed delivery fee overrides (OFF/ON + fixed ₹ amount).
+ */
+router.put('/settings/category-delivery-fees', async (req, res) => {
+  try {
+    const payload = req.body?.fees || req.body;
+    const fees = await deliveryPricingService.setCategoryFixedDeliveryFees(
+      payload,
+      req.user._id
+    );
+    res.json({
+      success: true,
+      message: 'Category fixed delivery fee settings updated across the platform.',
+      data: {
+        categories: deliveryPricingService.DELIVERY_CATEGORIES,
+        fees
+      }
+    });
+  } catch (err) {
+    const statusCode = err?.statusCode || 500;
+    res.status(statusCode).json({
+      success: false,
+      message: err.message || 'Failed to update category fixed delivery fees.'
+    });
+  }
+});
+
 // ============================================================================
 // 13. COUPON CODE MANAGEMENT (SUPER ADMIN)
 // ============================================================================

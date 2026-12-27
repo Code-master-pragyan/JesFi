@@ -468,9 +468,11 @@ router.patch('/:id/quote', auth, allow('super_admin', 'shop_manager'), async (re
     // Authoritative road-distance delivery fee calculation (Google Routes Essentials / Haversine fallback)
     let feeResult;
     try {
-      const populatedShop = await Shop.findById(slip.shop).select('location');
+      const populatedShop = await Shop.findById(slip.shop).select('location category');
       const shopLoc = populatedShop ? populatedShop.location : null;
-      feeResult = await deliveryPricingService.calculateDeliveryFee(shopLoc, slip.deliveryAddress);
+      feeResult = await deliveryPricingService.calculateDeliveryFee(shopLoc, slip.deliveryAddress, {
+        category: populatedShop?.category
+      });
     } catch (feeErr) {
       return res.status(feeErr.status || 503).json({
         code: feeErr.code || 'ROUTING_SERVICE_UNAVAILABLE',

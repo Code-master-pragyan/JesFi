@@ -9,6 +9,7 @@ import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
 import OrderSuccessAudioSettingsCard from '../../components/settings/OrderSuccessAudioSettingsCard';
 import DeliveryRateSettingsCard from '../../components/settings/DeliveryRateSettingsCard';
+import CategoryFixedDeliveryCard from '../../components/settings/CategoryFixedDeliveryCard';
 
 import {
   Shield,
@@ -250,6 +251,7 @@ export default function AdminSettings() {
         <div className="lg:col-span-7 space-y-6">
           {/* Dynamic Per-KM Delivery Fee Configuration */}
           <DeliveryRateSettingsCard />
+          <CategoryFixedDeliveryCard />
 
           {/* Order Completion Celebration Music Configuration */}
           <OrderSuccessAudioSettingsCard />

@@ -22,11 +22,63 @@ const {
 const DEFAULT_DELIVERY_RATE_PER_KM = 8;
 const DELIVERY_RATE_PER_KM = DEFAULT_DELIVERY_RATE_PER_KM;
 const DELIVERY_RATE_CONFIG_KEY = 'delivery_rate_per_km';
+const CATEGORY_FIXED_DELIVERY_KEY = 'category_fixed_delivery_fees';
 const RATE_CACHE_TTL_MS = 30 * 1000;
+const MAX_FIXED_DELIVERY_FEE = 1000;
+
+const DELIVERY_CATEGORIES = Object.freeze([
+  'Food',
+  'Grocery',
+  'Vegetables',
+  'Fish And Meat',
+  'Fruits',
+  'Pharmacy',
+  'Beauty & Fashion',
+  'Electronics',
+  'Furniture',
+  'Gift & Cake',
+  'Others'
+]);
 
 let cachedRatePerKm = null;
 let cachedRateFetchedAt = 0;
 let inFlightRatePromise = null;
+
+let cachedCategoryFees = null;
+let cachedCategoryFeesFetchedAt = 0;
+let inFlightCategoryFeesPromise = null;
+
+function buildDefaultCategoryFixedFees() {
+  const out = {};
+  for (const cat of DELIVERY_CATEGORIES) {
+    out[cat] = { enabled: false, fixedFee: 0 };
+  }
+  return out;
+}
+
+function normalizeCategoryFixedFees(raw) {
+  const base = buildDefaultCategoryFixedFees();
+  if (!raw || typeof raw !== 'object') return base;
+  for (const cat of DELIVERY_CATEGORIES) {
+    const entry = raw[cat];
+    if (entry && typeof entry === 'object') {
+      const enabled = Boolean(entry.enabled);
+      const parsedFee = Number(entry.fixedFee);
+      const safeFee = Number.isFinite(parsedFee) && parsedFee >= 0 && parsedFee <= MAX_FIXED_DELIVERY_FEE
+        ? Math.round(parsedFee * 100) / 100
+        : 0;
+      base[cat] = { enabled, fixedFee: safeFee };
+    }
+  }
+  return base;
+}
+
+function clearDeliveryPricingCache() {
+  cachedRatePerKm = null;
+  cachedRateFetchedAt = 0;
+  cachedCategoryFees = null;
+  cachedCategoryFeesFetchedAt = 0;
+}
 
 /**
  * Retrieves the active delivery fee rate (₹/km) from AppConfig with a 30s
@@ -88,6 +140,75 @@ async function setDeliveryRatePerKm(ratePerKm, userId = null) {
   cachedRatePerKm = normalized;
   cachedRateFetchedAt = Date.now();
   return normalized;
+}
+
+/**
+ * Retrieves per-category fixed delivery fee overrides from AppConfig (30s cache + coalescing).
+ */
+async function getCategoryFixedDeliveryFees() {
+  const now = Date.now();
+  if (cachedCategoryFees !== null && now - cachedCategoryFeesFetchedAt < RATE_CACHE_TTL_MS) {
+    return cachedCategoryFees;
+  }
+  if (inFlightCategoryFeesPromise) {
+    return inFlightCategoryFeesPromise;
+  }
+  inFlightCategoryFeesPromise = (async () => {
+    try {
+      const raw = await AppConfig.getSetting(CATEGORY_FIXED_DELIVERY_KEY, {});
+      const normalized = normalizeCategoryFixedFees(raw);
+      cachedCategoryFees = normalized;
+      cachedCategoryFeesFetchedAt = Date.now();
+      return normalized;
+    } catch (err) {
+      console.warn('[DeliveryPricing] Failed to load category fixed fees, using defaults:', err.message);
+      return cachedCategoryFees !== null ? cachedCategoryFees : buildDefaultCategoryFixedFees();
+    }
+  })();
+
+  try {
+    return await inFlightCategoryFeesPromise;
+  } finally {
+    inFlightCategoryFeesPromise = null;
+  }
+}
+
+/**
+ * Updates per-category fixed delivery fee overrides in AppConfig and refreshes cache immediately.
+ */
+async function setCategoryFixedDeliveryFees(feesInput, userId = null) {
+  if (!feesInput || typeof feesInput !== 'object' || Array.isArray(feesInput)) {
+    const err = new Error('Category fixed delivery fees must be an object keyed by category.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const next = buildDefaultCategoryFixedFees();
+  for (const cat of DELIVERY_CATEGORIES) {
+    const entry = feesInput[cat];
+    if (!entry || typeof entry !== 'object') continue;
+    const enabled = Boolean(entry.enabled);
+    const parsedFee = Number(entry.fixedFee ?? 0);
+    if (!Number.isFinite(parsedFee) || parsedFee < 0 || parsedFee > MAX_FIXED_DELIVERY_FEE) {
+      const err = new Error(`Fixed delivery fee for "${cat}" must be between ₹0 and ₹${MAX_FIXED_DELIVERY_FEE}.`);
+      err.statusCode = 400;
+      throw err;
+    }
+    next[cat] = {
+      enabled,
+      fixedFee: Math.round(parsedFee * 100) / 100
+    };
+  }
+
+  await AppConfig.setSetting(
+    CATEGORY_FIXED_DELIVERY_KEY,
+    next,
+    userId,
+    'Per-category fixed delivery fee overrides (OFF/ON + fixed ₹ amount)'
+  );
+  cachedCategoryFees = next;
+  cachedCategoryFeesFetchedAt = Date.now();
+  return next;
 }
 
 // In-memory route distance cache (15-minute TTL to unify shop browsing, cart, and checkout distances)
@@ -200,16 +321,24 @@ async function getRoadDistanceKm(origin, destination) {
 /**
  * Calculates authoritative delivery fee for an order.
  * Policy:
- *   deliveryFee = oneWayRoadDistanceInKm * ₹ratePerKm
+ *   If category fixed delivery fee is enabled for `options.category`:
+ *     deliveryFee = fixedFee
+ *   Otherwise:
+ *     deliveryFee = oneWayRoadDistanceInKm * ₹ratePerKm
  */
-async function calculateDeliveryFee(origin, destination) {
-  const [route, ratePerKm] = await Promise.all([
+async function calculateDeliveryFee(origin, destination, options = {}) {
+  const [route, ratePerKm, categoryFees] = await Promise.all([
     getRoadDistanceKm(origin, destination),
-    getDeliveryRatePerKm()
+    getDeliveryRatePerKm(),
+    getCategoryFixedDeliveryFees()
   ]);
   const distanceKm = route.distanceKm;
 
-  const rawFee = distanceKm * ratePerKm;
+  const shopCategory = typeof options?.category === 'string' ? options.category.trim() : '';
+  const fixedEntry = shopCategory && categoryFees[shopCategory] ? categoryFees[shopCategory] : null;
+  const isFixedDeliveryFee = Boolean(fixedEntry && fixedEntry.enabled);
+
+  const rawFee = isFixedDeliveryFee ? Number(fixedEntry.fixedFee) : distanceKm * ratePerKm;
   const deliveryFee = Math.round(rawFee);
 
   return {
@@ -217,6 +346,8 @@ async function calculateDeliveryFee(origin, destination) {
     durationMinutes: route.durationMinutes,
     ratePerKm,
     deliveryFee,
+    isFixedDeliveryFee,
+    fixedFeeCategory: isFixedDeliveryFee ? shopCategory : null,
     provider: route.provider,
     isConfigured: true,
     geometry: route.geometry
@@ -241,8 +372,12 @@ async function getShortestRoute(riderCoords, destinationCoords) {
 module.exports = {
   DELIVERY_RATE_PER_KM,
   DEFAULT_DELIVERY_RATE_PER_KM,
+  DELIVERY_CATEGORIES,
   getDeliveryRatePerKm,
   setDeliveryRatePerKm,
+  getCategoryFixedDeliveryFees,
+  setCategoryFixedDeliveryFees,
+  clearDeliveryPricingCache,
   extractCoordinates,
   getRoadDistanceKm,
   calculateDeliveryFee,

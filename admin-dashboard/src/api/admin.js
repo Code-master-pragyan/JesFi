@@ -390,3 +390,14 @@ export async function updateAdminDeliveryRate(ratePerKm) {
     body: JSON.stringify({ ratePerKm })
   });
 }
+
+export async function getAdminCategoryDeliveryFees() {
+  return apiClient('/admin/settings/category-delivery-fees');
+}
+
+export async function updateAdminCategoryDeliveryFees(fees) {
+  return apiClient('/admin/settings/category-delivery-fees', {
+    method: 'PUT',
+    body: JSON.stringify({ fees })
+  });
+}

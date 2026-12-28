@@ -170,6 +170,46 @@ router.post('/', auth, allow('customer'), async (req, res) => {
       }
     );
 
+    // Persist in-app notifications for the town's manager(s) (non-blocking)
+    (async () => {
+      const User = require('../models/User');
+      const Town = require('../models/Town');
+      const slipTownId = slip.town?._id || slip.town;
+      const slipShopId = slip.shop?._id || slip.shop;
+      const orConditions = [];
+      if (slipTownId && mongoose.Types.ObjectId.isValid(slipTownId)) {
+        orConditions.push({ town: slipTownId });
+        const townDoc = await Town.findById(slipTownId).select('manager').lean();
+        if (townDoc?.manager && mongoose.Types.ObjectId.isValid(townDoc.manager)) {
+          orConditions.push({ _id: townDoc.manager });
+        }
+      }
+      if (slipShopId && mongoose.Types.ObjectId.isValid(slipShopId)) {
+        orConditions.push({ shop: slipShopId });
+      }
+      if (orConditions.length === 0) return;
+
+      const managers = await User.find({
+        role: 'shop_manager',
+        isActive: true,
+        $or: orConditions
+      }).select('_id').lean();
+
+      await Promise.all(
+        managers.map((m) =>
+          notificationService.createNotification({
+            recipient: m._id,
+            type: 'slip',
+            event: 'slip_submitted_manager',
+            title: `New Shopping Slip #${slip._id.toString().slice(-6).toUpperCase()}`,
+            message: `${req.user.name} submitted a shopping slip for ${resolvedShopDoc?.name || slip.shop?.name || 'a store'} (${deliveryAddress.address}).`,
+            data: { slipId: slip._id, shopId: slipShopId, townId: slipTownId, type: 'slip' },
+            eventId: `slip_${slip._id.toString()}_manager_${m._id.toString()}`
+          })
+        )
+      );
+    })().catch((e) => console.warn('[slips] manager notification failed:', e.message));
+
     emitScopedSlipChanged(slip, {
       slipId: slip._id,
       event: 'submitted',

@@ -4,6 +4,7 @@ const notificationService = require('./notificationService');
 const webPushService = require('./webPushService');
 const User = require('../models/User');
 const Shop = require('../models/Shop');
+const Town = require('../models/Town');
 
 /**
  * Safely executes a callback with the active Socket.IO server instance.
@@ -83,6 +84,10 @@ async function notifyManagersWebPush(order, pushPayload) {
     const managerOrConditions = [];
     if (townObjectId && mongoose.Types.ObjectId.isValid(townObjectId)) {
       managerOrConditions.push({ town: townObjectId });
+      const townDoc = await Town.findById(townObjectId).select('manager').lean();
+      if (townDoc?.manager && mongoose.Types.ObjectId.isValid(townDoc.manager)) {
+        managerOrConditions.push({ _id: townDoc.manager });
+      }
     }
     if (targetShopIds.length > 0) {
       managerOrConditions.push({ shop: { $in: targetShopIds } });

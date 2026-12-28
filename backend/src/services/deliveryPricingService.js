@@ -19,7 +19,7 @@ const {
 } = require('./googleRoutesService');
 
 // Default Official Delivery Pricing Policy Rate: ₹8 per kilometer (overridable via AppConfig)
-const DEFAULT_DELIVERY_RATE_PER_KM = 8;
+const DEFAULT_DELIVERY_RATE_PER_KM = 10;
 const DELIVERY_RATE_PER_KM = DEFAULT_DELIVERY_RATE_PER_KM;
 const DELIVERY_RATE_CONFIG_KEY = 'delivery_rate_per_km';
 const CATEGORY_FIXED_DELIVERY_KEY = 'category_fixed_delivery_fees';
@@ -99,7 +99,7 @@ async function getDeliveryRatePerKm() {
       const raw = await AppConfig.getSetting(DELIVERY_RATE_CONFIG_KEY, DEFAULT_DELIVERY_RATE_PER_KM);
       const parsed = Number(raw);
       const validRate =
-        Number.isFinite(parsed) && parsed >= 0 && parsed <= 100
+        Number.isFinite(parsed) && parsed >= 0 && parsed <= MAX_FIXED_DELIVERY_FEE
           ? Math.round(parsed * 100) / 100
           : DEFAULT_DELIVERY_RATE_PER_KM;
       cachedRatePerKm = validRate;
@@ -124,8 +124,8 @@ async function getDeliveryRatePerKm() {
  */
 async function setDeliveryRatePerKm(ratePerKm, userId = null) {
   const parsed = Number(ratePerKm);
-  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
-    const err = new Error('Delivery rate per km must be a valid number between ₹0 and ₹100.');
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > MAX_FIXED_DELIVERY_FEE) {
+    const err = new Error(`Default fixed delivery charge must be a valid number between ₹0 and ₹${MAX_FIXED_DELIVERY_FEE}.`);
     err.statusCode = 400;
     throw err;
   }
@@ -135,7 +135,7 @@ async function setDeliveryRatePerKm(ratePerKm, userId = null) {
     DELIVERY_RATE_CONFIG_KEY,
     normalized,
     userId,
-    `Platform delivery fee per km (₹${normalized}/km)`
+    `Platform default fixed delivery charge (₹${normalized})`
   );
   cachedRatePerKm = normalized;
   cachedRateFetchedAt = Date.now();
@@ -321,13 +321,13 @@ async function getRoadDistanceKm(origin, destination) {
 /**
  * Calculates authoritative delivery fee for an order.
  * Policy:
- *   If category fixed delivery fee is enabled for `options.category`:
- *     deliveryFee = fixedFee
- *   Otherwise:
- *     deliveryFee = oneWayRoadDistanceInKm * ₹ratePerKm
+ *   - If `options.category` has its override enabled (ON):
+ *       - For `'Others'` (Godown): uses fixed ₹ amount (`entry.fixedFee`)
+ *       - For all other categories: calculates per-KM (`distanceKm * entry.fixedFee`)
+ *   - Otherwise (OFF / default): uses the global Default Fixed Delivery Charge (`defaultFixedFee`).
  */
 async function calculateDeliveryFee(origin, destination, options = {}) {
-  const [route, ratePerKm, categoryFees] = await Promise.all([
+  const [route, defaultFixedFee, categoryFees] = await Promise.all([
     getRoadDistanceKm(origin, destination),
     getDeliveryRatePerKm(),
     getCategoryFixedDeliveryFees()
@@ -335,19 +335,41 @@ async function calculateDeliveryFee(origin, destination, options = {}) {
   const distanceKm = route.distanceKm;
 
   const shopCategory = typeof options?.category === 'string' ? options.category.trim() : '';
-  const fixedEntry = shopCategory && categoryFees[shopCategory] ? categoryFees[shopCategory] : null;
-  const isFixedDeliveryFee = Boolean(fixedEntry && fixedEntry.enabled);
+  const overrideEntry = shopCategory && categoryFees[shopCategory] ? categoryFees[shopCategory] : null;
+  const isOverrideEnabled = Boolean(overrideEntry && overrideEntry.enabled);
 
-  const rawFee = isFixedDeliveryFee ? Number(fixedEntry.fixedFee) : distanceKm * ratePerKm;
+  let isFixedDeliveryFee = true;
+  let effectiveRatePerKm = 0;
+  let rawFee = Number(defaultFixedFee) || 0;
+  let fixedFeeCategory = shopCategory || null;
+
+  if (isOverrideEnabled) {
+    const overrideValue = Number(overrideEntry.fixedFee) || 0;
+    if (shopCategory === 'Others') {
+      isFixedDeliveryFee = true;
+      effectiveRatePerKm = 0;
+      rawFee = overrideValue;
+      fixedFeeCategory = 'Others';
+    } else {
+      isFixedDeliveryFee = false;
+      effectiveRatePerKm = overrideValue;
+      rawFee = distanceKm * overrideValue;
+      fixedFeeCategory = null;
+    }
+  }
+
   const deliveryFee = Math.round(rawFee);
 
   return {
     distanceKm,
     durationMinutes: route.durationMinutes,
-    ratePerKm,
+    ratePerKm: effectiveRatePerKm,
+    defaultFixedFee: Math.round(Number(defaultFixedFee) || 0),
     deliveryFee,
     isFixedDeliveryFee,
-    fixedFeeCategory: isFixedDeliveryFee ? shopCategory : null,
+    pricingMode: isFixedDeliveryFee ? 'fixed' : 'per_km',
+    fixedFeeCategory,
+    perKmCategory: !isFixedDeliveryFee ? shopCategory : null,
     provider: route.provider,
     isConfigured: true,
     geometry: route.geometry

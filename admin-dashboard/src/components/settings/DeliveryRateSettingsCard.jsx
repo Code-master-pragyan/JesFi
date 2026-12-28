@@ -4,16 +4,22 @@ import Card from '../common/Card';
 import Button from '../common/Button';
 import { getAdminDeliveryRate, updateAdminDeliveryRate } from '../../api/admin';
 
-const PRESET_RATES = [
-  { label: 'Free (₹0/km)', value: 0 },
-  { label: 'Offer (₹5/km)', value: 5 },
-  { label: 'Standard (₹8/km)', value: 8 },
-  { label: 'Peak (₹10/km)', value: 10 },
+const PRESET_FIXED_FEES = [
+  { label: 'Free (₹0)', value: 0 },
+  { label: '₹10 Fixed', value: 10 },
+  { label: '₹20 Fixed', value: 20 },
+  { label: '₹30 Fixed', value: 30 },
 ];
 
+function sanitizeNumericText(raw) {
+  return String(raw || '')
+    .replace(/[^0-9.]/g, '')
+    .replace(/(\..*)\./g, '$1');
+}
+
 export default function DeliveryRateSettingsCard() {
-  const [rateInput, setRateInput] = useState('8');
-  const [activeRate, setActiveRate] = useState(8);
+  const [feeInput, setFeeInput] = useState('10');
+  const [activeFee, setActiveFee] = useState(10);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -24,14 +30,14 @@ export default function DeliveryRateSettingsCard() {
     (async () => {
       try {
         const res = await getAdminDeliveryRate();
-        const rate = Number(res?.data?.ratePerKm);
-        if (mounted && Number.isFinite(rate)) {
-          setActiveRate(rate);
-          setRateInput(String(rate));
+        const fee = Number(res?.data?.defaultFixedFee ?? res?.data?.ratePerKm);
+        if (mounted && Number.isFinite(fee)) {
+          setActiveFee(fee);
+          setFeeInput(String(fee));
         }
       } catch (err) {
         if (mounted) {
-          setError(err?.message || 'Failed to load current delivery rate.');
+          setError(err?.message || 'Failed to load default fixed delivery charge.');
         }
       } finally {
         if (mounted) setLoading(false);
@@ -47,33 +53,39 @@ export default function DeliveryRateSettingsCard() {
     setError('');
     setSuccess('');
 
-    const parsed = Number(rateInput);
-    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
-      setError('Please enter a valid rate between ₹0 and ₹100 per km.');
+    const cleaned = sanitizeNumericText(feeInput);
+    if (cleaned === '' || cleaned === '.') {
+      setError('Please enter a valid fixed delivery charge between ₹0 and ₹1000.');
+      return;
+    }
+
+    const parsed = Number(cleaned);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1000) {
+      setError('Please enter a valid fixed delivery charge between ₹0 and ₹1000.');
       return;
     }
 
     setSaving(true);
     try {
       const res = await updateAdminDeliveryRate(parsed);
-      const updated = Number(res?.data?.ratePerKm);
-      const finalRate = Number.isFinite(updated) ? updated : parsed;
-      setActiveRate(finalRate);
-      setRateInput(String(finalRate));
-      setSuccess(`Delivery rate updated to ₹${finalRate}/km. All new carts and checkouts will use this rate immediately.`);
+      const updated = Number(res?.data?.defaultFixedFee ?? res?.data?.ratePerKm);
+      const finalFee = Number.isFinite(updated) ? updated : parsed;
+      setActiveFee(finalFee);
+      setFeeInput(String(finalFee));
+      setSuccess(`Default fixed delivery charge updated to ₹${finalFee}. Every category with per-KM OFF will use ₹${finalFee} immediately.`);
     } catch (err) {
-      setError(err?.message || 'Failed to update delivery rate.');
+      setError(err?.message || 'Failed to update default fixed delivery charge.');
     } finally {
       setSaving(false);
     }
   };
 
-  const previewRate = Number.isFinite(Number(rateInput)) && Number(rateInput) >= 0 ? Number(rateInput) : activeRate;
+  const previewFee = Number.isFinite(Number(feeInput)) && feeInput !== '' ? Number(feeInput) : activeFee;
 
   return (
     <Card
-      title="Delivery Fee Rate (₹ per km)"
-      subtitle="Dynamically adjust the per-kilometer delivery fee for offers or standard pricing."
+      title="Default Fixed Delivery Charge (₹)"
+      subtitle="Flat delivery charge applied to every category where per-KM pricing is turned OFF."
     >
       <form onSubmit={handleSave} className="space-y-4">
         {error && (
@@ -96,32 +108,32 @@ export default function DeliveryRateSettingsCard() {
               <Truck size={20} />
             </div>
             <div>
-              <div className="text-xs font-bold text-slate-500 uppercase tracking-wider">Current Active Rate</div>
+              <div className="text-xs font-bold text-slate-500 uppercase tracking-wider">Default Fixed Charge</div>
               <div className="text-lg font-black text-slate-900">
-                {loading ? 'Loading...' : `₹${activeRate} / km`}
+                {loading ? 'Loading...' : `₹${activeFee} flat`}
               </div>
             </div>
           </div>
           <div className="text-right">
-            <div className="text-[11px] font-semibold text-slate-500">Example (3 km)</div>
-            <div className="text-sm font-extrabold text-slate-900">₹{Math.round(3 * previewRate)}</div>
+            <div className="text-[11px] font-semibold text-slate-500">When Category Toggle is OFF</div>
+            <div className="text-sm font-extrabold text-slate-900">₹{Math.round(previewFee)}</div>
           </div>
         </div>
 
-        {/* Quick Offer Presets */}
+        {/* Quick Presets */}
         <div>
           <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1.5">
             Quick Presets
           </label>
           <div className="flex flex-wrap gap-2">
-            {PRESET_RATES.map((preset) => {
-              const isSelected = Number(rateInput) === preset.value;
+            {PRESET_FIXED_FEES.map((preset) => {
+              const isSelected = Number(feeInput) === preset.value && feeInput !== '';
               return (
                 <button
                   key={preset.value}
                   type="button"
                   onClick={() => {
-                    setRateInput(String(preset.value));
+                    setFeeInput(String(preset.value));
                     setError('');
                     setSuccess('');
                   }}
@@ -138,21 +150,23 @@ export default function DeliveryRateSettingsCard() {
           </div>
         </div>
 
-        {/* Custom Rate Input */}
+        {/* Custom Fixed Charge Input (text input without spinner arrows) */}
         <div className="flex flex-col sm:flex-row sm:items-end gap-3">
           <div className="flex-1">
             <label className="block text-xs font-bold text-slate-700 mb-1.5">
-              Custom Rate (₹ per km)
+              Custom Fixed Delivery Charge (₹)
             </label>
             <input
-              type="number"
-              min="0"
-              max="100"
-              step="0.5"
-              value={rateInput}
-              onChange={(e) => setRateInput(e.target.value)}
+              type="text"
+              inputMode="decimal"
+              value={feeInput}
+              onChange={(e) => {
+                setFeeInput(sanitizeNumericText(e.target.value));
+                setError('');
+                setSuccess('');
+              }}
               disabled={loading || saving}
-              placeholder="e.g. 5"
+              placeholder="e.g. 10"
               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#FFE500] focus:border-slate-900"
               required
             />
@@ -166,7 +180,7 @@ export default function DeliveryRateSettingsCard() {
             className="sm:w-auto w-full"
           >
             <Save size={15} className="mr-1.5" />
-            Save Rate
+            Save Fixed Charge
           </Button>
         </div>
       </form>

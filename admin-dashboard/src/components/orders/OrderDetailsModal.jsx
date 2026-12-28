@@ -520,7 +520,7 @@ export default function OrderDetailsModal({
           )}
 
           <div className="flex justify-between text-xs text-gray-600">
-            <span>Delivery Fee (₹8/km Route Distance)</span>
+            <span>Delivery Fee</span>
             <span>
               ₹{Math.round(order.deliveryFee || 0)}
               {order.deliveryDistanceKm ? ` (${order.deliveryDistanceKm} km)` : ''}

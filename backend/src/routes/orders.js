@@ -1046,10 +1046,14 @@ router.post('/', auth, allow('customer'), checkoutLimiter, async (req, res) => {
  */
 router.get('/delivery-rate', async (_req, res) => {
   try {
-    const ratePerKm = await deliveryPricingService.getDeliveryRatePerKm();
+    const defaultFixedFee = await deliveryPricingService.getDeliveryRatePerKm();
     res.json({
       success: true,
-      data: { ratePerKm }
+      data: {
+        ratePerKm: defaultFixedFee,
+        defaultFixedFee,
+        isFixedDefault: true
+      }
     });
   } catch (err) {
     res.status(500).json({
@@ -1127,8 +1131,10 @@ router.get('/delivery-fee', async (req, res) => {
         maxRadiusKm: maxDeliveryRadiusKm,
         durationMinutes: feeResult.durationMinutes,
         ratePerKm: feeResult.ratePerKm,
+        defaultFixedFee: feeResult.defaultFixedFee,
         deliveryFee: Math.round(feeResult.deliveryFee),
         isFixedDeliveryFee: Boolean(feeResult.isFixedDeliveryFee),
+        pricingMode: feeResult.pricingMode || (feeResult.isFixedDeliveryFee ? 'fixed' : 'per_km'),
         fixedFeeCategory: feeResult.fixedFeeCategory || null,
         isConfigured: feeResult.isConfigured,
         provider: feeResult.provider
@@ -1199,6 +1205,16 @@ router.get('/my-orders', auth, allow('customer'), async (req, res) => {
 
     if (status && String(status).trim()) {
       filter.status = String(status).trim();
+    } else {
+      // Never show unplaced/cancelled unpaid UPI checkout drafts in Customer Order History
+      filter.$nor = [
+        { status: 'awaiting_payment' },
+        {
+          status: 'cancelled',
+          'payment.method': 'UPI',
+          'payment.status': { $in: ['pending', 'failed', 'expired'] }
+        }
+      ];
     }
 
     const parsedPage = Math.max(1, parseInt(page) || 1);

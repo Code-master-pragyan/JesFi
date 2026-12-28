@@ -2607,39 +2607,48 @@ router.get('/notifications/broadcasts', async (req, res) => {
  */
 router.get('/settings/delivery-rate', async (_req, res) => {
   try {
-    const ratePerKm = await deliveryPricingService.getDeliveryRatePerKm();
+    const defaultFixedFee = await deliveryPricingService.getDeliveryRatePerKm();
     res.json({
       success: true,
-      data: { ratePerKm }
+      data: {
+        ratePerKm: defaultFixedFee,
+        defaultFixedFee,
+        isFixedDefault: true
+      }
     });
   } catch (err) {
     res.status(500).json({
       success: false,
-      message: err.message || 'Failed to fetch delivery rate configuration.'
+      message: err.message || 'Failed to fetch default fixed delivery charge.'
     });
   }
 });
 
 /**
  * PUT /api/admin/settings/delivery-rate
- * Updates the platform-wide delivery fee per km (₹0 to ₹100).
+ * Updates the platform-wide default fixed delivery charge (₹0 to ₹1000).
  */
 router.put('/settings/delivery-rate', async (req, res) => {
   try {
-    const ratePerKm = await deliveryPricingService.setDeliveryRatePerKm(
-      req.body?.ratePerKm,
+    const rawVal = req.body?.defaultFixedFee !== undefined ? req.body.defaultFixedFee : req.body?.ratePerKm;
+    const defaultFixedFee = await deliveryPricingService.setDeliveryRatePerKm(
+      rawVal,
       req.user._id
     );
     res.json({
       success: true,
-      message: `Delivery rate updated to ₹${ratePerKm}/km across the platform.`,
-      data: { ratePerKm }
+      message: `Default fixed delivery charge updated to ₹${defaultFixedFee} across the platform.`,
+      data: {
+        ratePerKm: defaultFixedFee,
+        defaultFixedFee,
+        isFixedDefault: true
+      }
     });
   } catch (err) {
     const statusCode = err?.statusCode || 500;
     res.status(statusCode).json({
       success: false,
-      message: err.message || 'Failed to update delivery rate.'
+      message: err.message || 'Failed to update default fixed delivery charge.'
     });
   }
 });

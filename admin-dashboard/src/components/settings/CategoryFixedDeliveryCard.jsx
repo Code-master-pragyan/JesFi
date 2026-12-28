@@ -13,6 +13,12 @@ function buildInitialFeesState() {
   return map;
 }
 
+function sanitizeNumericText(raw) {
+  return String(raw || '')
+    .replace(/[^0-9.]/g, '')
+    .replace(/(\..*)\./g, '$1');
+}
+
 export default function CategoryFixedDeliveryCard() {
   const [categories, setCategories] = useState(JESFI_CATEGORIES);
   const [fees, setFees] = useState(buildInitialFeesState);
@@ -44,7 +50,7 @@ export default function CategoryFixedDeliveryCard() {
         }
       } catch (err) {
         if (mounted) {
-          setError(err?.message || 'Failed to load category fixed delivery fees.');
+          setError(err?.message || 'Failed to load category delivery settings.');
         }
       } finally {
         if (mounted) setLoading(false);
@@ -70,7 +76,7 @@ export default function CategoryFixedDeliveryCard() {
   const handlePriceChange = (category, rawValue) => {
     setError('');
     setSuccess('');
-    const cleaned = rawValue.replace(/[^0-9.]/g, '');
+    const cleaned = sanitizeNumericText(rawValue);
     setFees((prev) => ({
       ...prev,
       [category]: {
@@ -88,9 +94,15 @@ export default function CategoryFixedDeliveryCard() {
     const payload = {};
     for (const cat of categories) {
       const entry = fees[cat] || { enabled: false, fixedFee: '0' };
-      const num = Number(entry.fixedFee === '' ? 0 : entry.fixedFee);
+      const cleaned = sanitizeNumericText(entry.fixedFee);
+      if (entry.enabled && (cleaned === '' || cleaned === '.')) {
+        setError(`Please enter a valid number for "${cat}".`);
+        return;
+      }
+      const num = Number(cleaned === '' ? 0 : cleaned);
       if (entry.enabled && (!Number.isFinite(num) || num < 0 || num > 1000)) {
-        setError(`Fixed delivery fee for "${cat}" must be between ₹0 and ₹1000.`);
+        const unitLabel = cat === 'Others' ? 'Fixed delivery fee' : 'Per-KM rate';
+        setError(`${unitLabel} for "${cat}" must be between ₹0 and ₹1000.`);
         return;
       }
       payload[cat] = {
@@ -112,9 +124,9 @@ export default function CategoryFixedDeliveryCard() {
         };
       }
       setFees(synced);
-      setSuccess('Category fixed delivery fees saved. All active checkouts and Razorpay totals will reflect this immediately.');
+      setSuccess('Category delivery settings saved. All apps, carts, checkouts, and Razorpay totals will reflect this immediately.');
     } catch (err) {
-      setError(err?.message || 'Failed to save category fixed delivery fees.');
+      setError(err?.message || 'Failed to save category delivery settings.');
     } finally {
       setSaving(false);
     }
@@ -124,8 +136,8 @@ export default function CategoryFixedDeliveryCard() {
 
   return (
     <Card
-      title="Category Fixed Delivery Charges"
-      subtitle="Override distance-based delivery pricing with a fixed ₹ delivery fee for specific store categories (e.g. Others / Godown)."
+      title="Category Delivery Pricing (Per-KM / Godown Fixed)"
+      subtitle="Turn ON to charge ₹ per km for standard categories, or a fixed ₹ amount for Others (Godown). OFF uses the Default Fixed Charge above."
     >
       <form onSubmit={handleSave} className="space-y-4">
         {error && (
@@ -148,14 +160,14 @@ export default function CategoryFixedDeliveryCard() {
               <Tags size={20} />
             </div>
             <div>
-              <div className="text-xs font-bold text-slate-500 uppercase tracking-wider">Fixed Overrides Active</div>
+              <div className="text-xs font-bold text-slate-500 uppercase tracking-wider">Category Overrides Active</div>
               <div className="text-sm font-black text-slate-900">
                 {loading ? 'Loading...' : `${activeCount} of ${categories.length} categories enabled`}
               </div>
             </div>
           </div>
           <span className="text-[11px] font-semibold text-slate-500 hidden sm:inline">
-            OFF = standard per-km rate
+            OFF = Default Fixed Charge
           </span>
         </div>
 
@@ -163,6 +175,7 @@ export default function CategoryFixedDeliveryCard() {
           {categories.map((cat) => {
             const entry = fees[cat] || { enabled: false, fixedFee: '0' };
             const isEnabled = Boolean(entry.enabled);
+            const isOthers = cat === 'Others';
 
             return (
               <div
@@ -173,9 +186,9 @@ export default function CategoryFixedDeliveryCard() {
               >
                 <div className="flex items-center justify-between sm:justify-start gap-2.5 min-w-0">
                   <span className="text-sm font-bold text-slate-900 truncate">{cat}</span>
-                  {cat === 'Others' && (
+                  {isOthers && (
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-slate-900 text-[#FFE500] uppercase tracking-wide shrink-0">
-                      Godown
+                      Godown Fixed
                     </span>
                   )}
                   <span
@@ -185,33 +198,36 @@ export default function CategoryFixedDeliveryCard() {
                         : 'bg-slate-100 text-slate-500 border border-slate-200'
                     }`}
                   >
-                    {isEnabled ? `Fixed ₹${entry.fixedFee || 0}` : 'Per-km'}
+                    {isEnabled
+                      ? (isOthers ? `Fixed ₹${entry.fixedFee || 0}` : `₹${entry.fixedFee || 0} / km`)
+                      : 'Default Fixed'}
                   </span>
                 </div>
 
                 <div className="flex items-center gap-2.5 justify-between sm:justify-end">
                   {isEnabled && (
-                    <div className="flex items-center rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 focus-within:border-slate-900 focus-within:ring-1 focus-within:ring-slate-900 w-28">
+                    <div className="flex items-center rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 focus-within:border-slate-900 focus-within:ring-1 focus-within:ring-slate-900 w-32">
                       <span className="text-xs font-extrabold text-slate-500 mr-1">₹</span>
                       <input
-                        type="number"
-                        min="0"
-                        max="1000"
-                        step="1"
+                        type="text"
+                        inputMode="decimal"
                         disabled={loading || saving}
                         value={entry.fixedFee}
                         onChange={(e) => handlePriceChange(cat, e.target.value)}
                         placeholder="0"
-                        aria-label={`Fixed delivery price for ${cat}`}
+                        aria-label={isOthers ? `Fixed delivery price for ${cat}` : `Per km delivery rate for ${cat}`}
                         className="w-full text-xs font-bold text-slate-900 bg-transparent outline-none"
                       />
+                      {!isOthers && (
+                        <span className="text-[11px] font-bold text-slate-400 ml-1 shrink-0">/km</span>
+                      )}
                     </div>
                   )}
 
                   <div
                     className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 shrink-0"
                     role="group"
-                    aria-label={`${cat} fixed delivery fee toggle`}
+                    aria-label={`${cat} delivery pricing toggle`}
                   >
                     <button
                       type="button"
@@ -254,7 +270,7 @@ export default function CategoryFixedDeliveryCard() {
             icon={Save}
             className="w-full sm:w-auto bg-[#FFE500] hover:bg-[#FFE500]/90 text-slate-950 font-black shadow-xs"
           >
-            Save Category Delivery Fees
+            Save Category Delivery Settings
           </Button>
         </div>
       </form>

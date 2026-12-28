@@ -1075,7 +1075,7 @@ router.get('/delivery-fee', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Valid customer coordinates (lat, lng) are required.' });
     }
 
-    const shop = await Shop.findById(shopId).populate('town', 'serviceRadiusKm name').select('location name town');
+    const shop = await Shop.findById(shopId).populate('town', 'serviceRadiusKm name').select('location name town category');
     if (!shop) {
       return res.status(404).json({ success: false, message: 'Shop not found.' });
     }

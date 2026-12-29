@@ -38,7 +38,11 @@ function init(httpServer, origin = '*') {
       origin: createCorsOriginValidator(origin),
       credentials: true,
       methods: ['GET', 'POST']
-    }
+    },
+    pingInterval: 25000,
+    pingTimeout: 20000,
+    maxHttpBufferSize: 1e5,
+    perMessageDeflate: false
   });
 
   // ===========================================================================
@@ -74,10 +78,10 @@ function init(httpServer, origin = '*') {
         return next(new Error('Authentication failed: Invalid token payload.'));
       }
 
-      // Resolve user from MongoDB
+      // Resolve lightweight user context from MongoDB (avoids 2 extra populate queries per socket reconnect)
       const user = await User.findById(payload.sub)
-        .populate('shop', 'name category isActive')
-        .populate('town', 'name district isActive');
+        .select('_id role isActive shop town')
+        .lean();
 
       if (!user) {
         return next(new Error('Authentication failed: User account not found.'));
@@ -141,7 +145,9 @@ function init(httpServer, origin = '*') {
           return;
         }
 
-        const order = await Order.findById(orderId);
+        const order = await Order.findById(orderId)
+          .select('customer shop town rider')
+          .lean();
         if (!order) {
           if (typeof ack === 'function') ack({ success: false, message: 'Order not found.' });
           return;
@@ -149,18 +155,19 @@ function init(httpServer, origin = '*') {
 
         // Verify authorized ownership against verified user role
         let authorized = false;
+        const userIdStr = String(user._id);
         if (user.role === 'super_admin') {
           authorized = true;
         } else if (user.role === 'customer') {
-          authorized = order.customer.equals(user._id);
+          authorized = Boolean(order.customer && String(order.customer) === userIdStr);
         } else if (user.role === 'shop_manager') {
           const mgrShopId = user.shop?._id || user.shop;
           const mgrTownId = user.town?._id || user.town;
-          const isShopMatch = mgrShopId && order.shop && order.shop.equals(mgrShopId);
-          const isTownMatch = mgrTownId && order.town && order.town.equals(mgrTownId);
+          const isShopMatch = mgrShopId && order.shop && String(order.shop) === String(mgrShopId);
+          const isTownMatch = mgrTownId && order.town && String(order.town) === String(mgrTownId);
           authorized = Boolean(isShopMatch || isTownMatch);
         } else if (user.role === 'rider') {
-          authorized = order.rider && order.rider.equals(user._id);
+          authorized = Boolean(order.rider && String(order.rider) === userIdStr);
         }
 
         if (!authorized) {
@@ -183,24 +190,31 @@ function init(httpServer, origin = '*') {
 
     // Backward-compatibility alias for order:watch
     socket.on('order:watch', async (data, ack) => {
-      const orderId = data?.orderId;
-      if (!orderId || !mongoose.Types.ObjectId.isValid(orderId)) return;
-      const order = await Order.findById(orderId);
-      if (!order) return;
+      try {
+        const orderId = data?.orderId;
+        if (!orderId || !mongoose.Types.ObjectId.isValid(orderId)) return;
+        const order = await Order.findById(orderId)
+          .select('customer shop town rider')
+          .lean();
+        if (!order) return;
 
-      const permitted = (user.role === 'super_admin') ||
-        (user.role === 'shop_manager' && (
-          (user.shop && order.shop && order.shop.equals(user.shop._id || user.shop)) ||
-          (user.town && order.town && order.town.equals(user.town._id || user.town))
-        )) ||
-        (user.role === 'customer' && order.customer.equals(user._id)) ||
-        (user.role === 'rider' && order.rider && order.rider.equals(user._id));
+        const userIdStr = String(user._id);
+        const permitted = (user.role === 'super_admin') ||
+          (user.role === 'shop_manager' && (
+            (user.shop && order.shop && String(order.shop) === String(user.shop._id || user.shop)) ||
+            (user.town && order.town && String(order.town) === String(user.town._id || user.town))
+          )) ||
+          (user.role === 'customer' && order.customer && String(order.customer) === userIdStr) ||
+          (user.role === 'rider' && order.rider && String(order.rider) === userIdStr);
 
-      if (permitted) {
-        socket.join(`order:${orderId}`);
-        if (typeof ack === 'function') ack({ success: true, room: `order:${orderId}` });
-      } else {
-        if (typeof ack === 'function') ack({ success: false, message: 'Unauthorized' });
+        if (permitted) {
+          socket.join(`order:${orderId}`);
+          if (typeof ack === 'function') ack({ success: true, room: `order:${orderId}` });
+        } else {
+          if (typeof ack === 'function') ack({ success: false, message: 'Unauthorized' });
+        }
+      } catch (err) {
+        if (typeof ack === 'function') ack({ success: false, message: 'Internal error joining order room.' });
       }
     });
 
@@ -307,6 +321,15 @@ function init(httpServer, origin = '*') {
         }
 
         const { orderId, lat, lng, timestamp, heading, speed } = data || {};
+        const now = Date.now();
+        if (socket._lastGpsOrderId === String(orderId) && socket._lastGpsAt && now - socket._lastGpsAt < 800) {
+          if (typeof ack === 'function') {
+            ack({ success: true, throttled: true, orderId: String(orderId || '') });
+          }
+          return;
+        }
+        socket._lastGpsOrderId = String(orderId || '');
+        socket._lastGpsAt = now;
         const result = await updateRiderLocation(orderId, user._id, { lat, lng, timestamp, heading, speed });
 
         if (typeof ack === 'function') {

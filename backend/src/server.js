@@ -38,13 +38,13 @@ const staticMediaHeaders = (req, res, next) => {
 };
 app.use('/uploads', staticMediaHeaders, express.static(path.join(__dirname, '../uploads')));
 app.use('/assets', staticMediaHeaders, express.static(path.join(__dirname, '../assets')));
-// Scalable Rate Limiting: 1,500 req / 15 min per IP in production (~100 req/min), 5,000 in development
-// Calibrated for 300-500 daily users browsing shops, categories, and tracking live orders
+// Scalable Rate Limiting: 3,000 req / 15 min per IP in production (~200 req/min, CGNAT-safe for 500-600 users), 5,000 in development
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: process.env.RATE_LIMIT_MAX ? parseInt(process.env.RATE_LIMIT_MAX, 10) : (process.env.NODE_ENV === 'production' ? 1500 : 5000),
+  max: process.env.RATE_LIMIT_MAX ? parseInt(process.env.RATE_LIMIT_MAX, 10) : (process.env.NODE_ENV === 'production' ? 3000 : 5000),
   standardHeaders: true,
   legacyHeaders: false,
+  skip: (req) => req.path === '/health',
   message: { success: false, message: 'Too many requests from this IP. Please wait a few moments and try again.' }
 });
 app.use('/api', apiLimiter);
@@ -152,7 +152,11 @@ function gracefulShutdown(signal) {
   console.log(`[JesFi-Backend] Received ${signal}. Starting graceful shutdown...`);
 
   // Stop accepting new connections
-  server.close(async () => {
+  server.close// Align Node HTTP keep-alive above Render/Cloudflare 60s load-balancer idle timeout to prevent spurious 502s under concurrency
+server.keepAliveTimeout = 65000;
+server.headersTimeout = 66000;
+
+(async () => {
     console.log('[JesFi-Backend] HTTP & WebSocket listeners terminated.');
     try {
       await mongoose.connection.close(false);
@@ -184,6 +188,10 @@ process.on('uncaughtException', (error) => {
   // Give stdio a brief window to flush before dying
   setTimeout(() => process.exit(1), 500).unref();
 });
+
+// Align Node HTTP keep-alive above Render/Cloudflare 60s load-balancer idle timeout to prevent spurious 502s under concurrency
+server.keepAliveTimeout = 65000;
+server.headersTimeout = 66000;
 
 (async () => {
   try {

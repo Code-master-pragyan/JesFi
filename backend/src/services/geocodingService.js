@@ -189,6 +189,29 @@ async function queryNominatim(queryStr) {
  * @param {string} district - District or region context (default: 'Darrang')
  * @returns {Promise<{success: boolean, lat: number, lng: number, displayName: string, source: string}>}
  */
+const GEO_CACHE_TTL_MS = 15 * 60 * 1000;
+const GEO_MAX_CACHE_ENTRIES = 400;
+const geocodeCache = new Map();
+
+function getCachedGeo(key) {
+  const entry = geocodeCache.get(key);
+  if (entry && Date.now() - entry.at < GEO_CACHE_TTL_MS) {
+    return entry.value;
+  }
+  if (entry) geocodeCache.delete(key);
+  return null;
+}
+
+function setCachedGeo(key, value) {
+  if (geocodeCache.has(key)) geocodeCache.delete(key);
+  geocodeCache.set(key, { value, at: Date.now() });
+  while (geocodeCache.size > GEO_MAX_CACHE_ENTRIES) {
+    const oldest = geocodeCache.keys().next().value;
+    if (oldest === undefined) break;
+    geocodeCache.delete(oldest);
+  }
+}
+
 async function geocodeAddress(address, district = '') {
   if (!address || typeof address !== 'string' || !address.trim()) {
     throw new Error('Address string is required for geocoding.');
@@ -196,6 +219,9 @@ async function geocodeAddress(address, district = '') {
 
   const cleanAddress = address.trim();
   const cleanDistrict = (district || '').trim();
+  const cacheKey = `fwd:${cleanAddress.toLowerCase()}|${cleanDistrict.toLowerCase()}`;
+  const cached = getCachedGeo(cacheKey);
+  if (cached) return cached;
   const lower = cleanAddress.toLowerCase();
 
   // 1. Progressive Multi-Tier OpenStreetMap Querying
@@ -273,9 +299,10 @@ async function geocodeAddress(address, district = '') {
     }
   }
 
-  for (const q of searchCandidates) {
+  for (const q of searchCandidates.slice(0, 3)) {
     const geo = await queryNominatim(q);
     if (geo) {
+      setCachedGeo(cacheKey, geo);
       return geo;
     }
   }

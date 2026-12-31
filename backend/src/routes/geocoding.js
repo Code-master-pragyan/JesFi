@@ -1,6 +1,16 @@
 const express = require('express');
+const rateLimit = require('express-rate-limit');
 const router = express.Router();
 const { geocodeAddress, reverseGeocode } = require('../services/geocodingService');
+
+const geocodeLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: 'Too many location lookup requests. Please slow down.' }
+});
+router.use(geocodeLimiter);
 
 /**
  * GET /api/geocoding/forward

@@ -286,9 +286,11 @@ function init(httpServer, origin = '*') {
           return;
         }
 
-        socket.join(`town:${townId}`);
+        // Customers join the public shop-status discovery room so they never receive town-wide order PII
+        const targetRoom = user.role === 'customer' ? `town:${townId}:public` : `town:${townId}`;
+        socket.join(targetRoom);
         if (typeof ack === 'function') {
-          ack({ success: true, room: `town:${townId}` });
+          ack({ success: true, room: targetRoom });
         }
       } catch (err) {
         if (typeof ack === 'function') {
@@ -304,6 +306,7 @@ function init(httpServer, origin = '*') {
       const townId = data?.townId;
       if (townId) {
         socket.leave(`town:${townId}`);
+        socket.leave(`town:${townId}:public`);
       }
       if (typeof ack === 'function') ack({ success: true });
     });

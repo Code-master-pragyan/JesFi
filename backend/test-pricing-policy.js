@@ -387,26 +387,49 @@ async function runAllTests() {
   // ===========================================================================
   console.log('\n--- Group 6: Delivery Fee Policy & Distance Service Boundary ---');
 
-  await it('Delivery fee rate is strictly ₹8 per km one-way road distance', () => {
-    assert.strictEqual(deliveryPricingService.DELIVERY_RATE_PER_KM, 8, 'DELIVERY_RATE_PER_KM constant is 8');
+  await it('Delivery fee rate matches configured default per km one-way road distance', () => {
+    assert.strictEqual(deliveryPricingService.DELIVERY_RATE_PER_KM, 10, 'DELIVERY_RATE_PER_KM constant is 10');
   });
 
-  await it('Zero distance or identical coordinates returns minimum distance 0.1 km and fee 1 (rounded)', async () => {
-    const origin = { lat: 11.2588, lng: 75.7804 };
-    const dest = { lat: 11.2588, lng: 75.7804 };
-    const res = await deliveryPricingService.calculateDeliveryFee(origin, dest);
-    assert.strictEqual(res.distanceKm, 0.1, 'Minimum distance clamped to 0.1 km');
-    assert.strictEqual(res.deliveryFee, 1, 'Delivery fee is Math.round(0.1 km * ₹8) = ₹1');
-    assert.strictEqual(res.ratePerKm, 8, 'Rate per km must be 8');
+  await it('Zero distance or identical coordinates returns minimum distance 0.1 km and fallback default fixed fee', async () => {
+    const AppConfig = require('./src/models/AppConfig');
+    const origGetSetting = AppConfig.getSetting;
+    AppConfig.getSetting = async (key, def) => def;
+    deliveryPricingService.clearDeliveryPricingCache();
+    try {
+      const origin = { lat: 11.2588, lng: 75.7804 };
+      const dest = { lat: 11.2588, lng: 75.7804 };
+      const res = await deliveryPricingService.calculateDeliveryFee(origin, dest);
+      assert.strictEqual(res.distanceKm, 0.1, 'Minimum distance clamped to 0.1 km');
+      assert.strictEqual(res.deliveryFee, 10, 'Default fixed fee fallback is ₹10');
+      assert.strictEqual(res.isFixedDeliveryFee, true, 'Default mode without category override is fixed fee');
+    } finally {
+      AppConfig.getSetting = origGetSetting;
+      deliveryPricingService.clearDeliveryPricingCache();
+    }
   });
 
-  await it('Google Routes fallback estimates road distance safely when GOOGLE_ROUTES_API_KEY is unset', async () => {
-    const origin = { lat: 11.2500, lng: 75.7800 };
-    const dest = { lat: 11.2600, lng: 75.7900 };
-    const res = await deliveryPricingService.calculateDeliveryFee(origin, dest);
-    assert.ok(Number.isFinite(res.distanceKm) && res.distanceKm > 0, 'Must compute positive estimated road distance');
-    assert.strictEqual(res.ratePerKm, 8, 'Must apply default ₹8/km rate');
-    assert.strictEqual(res.deliveryFee, Math.round(res.distanceKm * res.ratePerKm), 'Fee equals Math.round(distanceKm * ratePerKm)');
+  await it('Google Routes fallback estimates road distance safely when GOOGLE_ROUTES_API_KEY is unset and applies per-km category override when enabled', async () => {
+    const AppConfig = require('./src/models/AppConfig');
+    const origGetSetting = AppConfig.getSetting;
+    AppConfig.getSetting = async (key, def) => {
+      if (key === 'category_fixed_delivery_fees') {
+        return { Grocery: { enabled: true, fixedFee: 8 } };
+      }
+      return def;
+    };
+    deliveryPricingService.clearDeliveryPricingCache();
+    try {
+      const origin = { lat: 11.2500, lng: 75.7800 };
+      const dest = { lat: 11.2600, lng: 75.7900 };
+      const res = await deliveryPricingService.calculateDeliveryFee(origin, dest, { category: 'Grocery' });
+      assert.ok(Number.isFinite(res.distanceKm) && res.distanceKm > 0, 'Must compute positive estimated road distance');
+      assert.strictEqual(res.ratePerKm, 8, 'Must apply enabled ₹8/km category override rate');
+      assert.strictEqual(res.deliveryFee, Math.round(res.distanceKm * res.ratePerKm), 'Fee equals Math.round(distanceKm * ratePerKm)');
+    } finally {
+      AppConfig.getSetting = origGetSetting;
+      deliveryPricingService.clearDeliveryPricingCache();
+    }
   });
 
   await it('Order schema has NO default 35 delivery fee', () => {

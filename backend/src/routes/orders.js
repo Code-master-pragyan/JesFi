@@ -887,6 +887,21 @@ router.post('/', auth, allow('customer'), checkoutLimiter, async (req, res) => {
           if (coinsApplied > 0) {
             await User.findByIdAndUpdate(req.user._id, { $inc: { coins: coinsApplied } }).catch(() => { });
           }
+          if (idempotencyKey) {
+            const dupOrder = await Order.findOne({ customer: req.user._id, idempotencyKey })
+              .populate('shop', 'name category address phone location')
+              .populate('shops', 'name category address phone location')
+              .populate('town', 'name district')
+              .lean();
+            if (dupOrder) {
+              return res.status(200).json({
+                success: true,
+                idempotentReplay: true,
+                message: 'Order already placed successfully.',
+                data: sanitizeOrderForCustomer(dupOrder)
+              });
+            }
+          }
           const exists = await Coupon.findOne({ code: normalizedCouponCode }).lean();
           return res.status(400).json({
             success: false,
@@ -1184,7 +1199,7 @@ router.get('/reconcile-idempotency', auth, allow('customer'), async (req, res) =
     return res.json({
       success: true,
       found: true,
-      data: formatOrderResponse(existingOrder)
+      data: sanitizeOrderForCustomer(existingOrder)
     });
   } catch (err) {
     return res.status(500).json({
@@ -1230,6 +1245,7 @@ router.get('/my-orders', auth, allow('customer'), async (req, res) => {
         .sort({ createdAt: -1 })
         .skip((parsedPage - 1) * parsedLimit)
         .limit(parsedLimit)
+        .lean()
     ]);
 
     res.json({
@@ -1645,6 +1661,7 @@ router.get('/shop', auth, allow('shop_manager'), async (req, res) => {
         .sort({ createdAt: -1 })
         .skip((parsedPage - 1) * parsedLimit)
         .limit(parsedLimit)
+        .lean()
     ]);
 
     const summary = {

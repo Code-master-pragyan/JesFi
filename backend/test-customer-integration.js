@@ -276,7 +276,11 @@ async function runAllTests() {
 
   it('8.2 Socket.IO restricts order room access strictly to authorized customer', () => {
     const socketContent = require('fs').readFileSync('./src/socket.js', 'utf8');
-    assert(socketContent.includes("order.customer.equals(user._id)"), 'Socket order room must enforce customer ownership');
+    assert(
+      socketContent.includes("order.customer.equals(user._id)") ||
+        socketContent.includes("String(order.customer) === userIdStr"),
+      'Socket order room must enforce customer ownership'
+    );
     assert(socketContent.includes("socket.join(`order:${orderId}`)"), 'Order room joins must follow authorization');
   });
 

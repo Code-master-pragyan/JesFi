@@ -232,7 +232,9 @@ router.get('/mine', auth, allow('customer'), async (req, res) => {
     const slips = await ShoppingSlip.find({ customer: req.user._id })
       .populate('shop', 'name category address phone location')
       .populate('town', 'name district')
-      .sort({ createdAt: -1 });
+      .sort({ createdAt: -1 })
+      .limit(50)
+      .lean();
     res.json(slips.map(sanitizeSlipForCustomer));
   } catch (err) {
     res.status(500).json({ message: err.message });

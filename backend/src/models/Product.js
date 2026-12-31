@@ -336,5 +336,10 @@ productSchema.virtual('productMargin').get(function() {
 productSchema.index({ name: 'text', description: 'text' });
 productSchema.index({ shop: 1, isAvailable: 1, stock: 1 });
 productSchema.index({ town: 1, isAvailable: 1, stock: 1 });
+productSchema.index({ town: 1, isAvailable: 1, stock: 1, catalogSource: 1, name: 1 });
+productSchema.index({ town: 1, isAvailable: 1, stock: 1, catalogSource: 1, price: 1 });
+productSchema.index({ 'searchMeta.primaryTaxonomyId': 1 });
+productSchema.index({ 'searchMeta.taxonomyIds': 1 });
+productSchema.index({ 'searchMeta.brand': 1 });
 
 module.exports = mongoose.models.Product || mongoose.model('Product', productSchema);

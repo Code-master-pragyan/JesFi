@@ -1437,18 +1437,19 @@ router.get('/', async (req, res) => {
     const isDistanceSort = cleanSort === 'distance_asc' || cleanSort === 'distance';
 
     if (isDistanceSort && hasCoords) {
-      // For distance sort across shops: retrieve matching products, enrich with distance, and paginate in memory
-      const matchingProducts = await Product.find(productFilter)
-        .populate('shop', 'name category address location isAcceptingOrders')
-        .populate('town', 'name district')
-        .select('-costPrice -wholesalePrice -catalogSource -searchMeta -__v')
+      // Bounded two-stage distance pagination: sort lightweight tuples first so full catalog docs never flood RAM
+      const lightweightCandidates = await Product.find(productFilter)
+        .select('_id shop name')
+        .limit(2000)
+        .maxTimeMS(4000)
         .lean();
 
-      const enriched = matchingProducts.map(p => {
-        const sId = p.shop?._id ? p.shop._id.toString() : (p.shop ? p.shop.toString() : '');
+      const enriched = lightweightCandidates.map((p) => {
+        const sId = p.shop ? p.shop.toString() : '';
         const dist = shopDistanceMap[sId] !== undefined ? shopDistanceMap[sId] : null;
         return {
-          product: p,
+          _id: p._id,
+          name: p.name || '',
           distanceKm: dist
         };
       });
@@ -1457,19 +1458,37 @@ router.get('/', async (req, res) => {
         const distA = a.distanceKm !== null ? a.distanceKm : 999999;
         const distB = b.distanceKm !== null ? b.distanceKm : 999999;
         if (distA !== distB) return distA - distB;
-        const nameCmp = (a.product.name || '').localeCompare(b.product.name || '');
+        const nameCmp = a.name.localeCompare(b.name);
         if (nameCmp !== 0) return nameCmp;
-        return String(a.product._id).localeCompare(String(b.product._id));
+        return String(a._id).localeCompare(String(b._id));
       });
 
       const total = enriched.length;
       const totalPages = Math.ceil(total / parsedLimit);
       const startIdx = (parsedPage - 1) * parsedLimit;
-      const paginatedItems = enriched.slice(startIdx, startIdx + parsedLimit);
+      const pageEntries = enriched.slice(startIdx, startIdx + parsedLimit);
+      const pageIds = pageEntries.map((entry) => entry._id);
+
+      let hydratedById = new Map();
+      if (pageIds.length > 0) {
+        const hydratedDocs = await Product.find({ _id: { $in: pageIds } })
+          .populate('shop', 'name category address location isAcceptingOrders')
+          .populate('town', 'name district')
+          .select('-costPrice -wholesalePrice -catalogSource -searchMeta -__v')
+          .lean();
+        hydratedById = new Map(hydratedDocs.map((doc) => [String(doc._id), doc]));
+      }
+
+      const data = pageEntries
+        .map((entry) => {
+          const doc = hydratedById.get(String(entry._id));
+          return doc ? sanitizeProduct(doc, entry.distanceKm) : null;
+        })
+        .filter(Boolean);
 
       return res.json({
         success: true,
-        data: paginatedItems.map(item => sanitizeProduct(item.product, item.distanceKm)),
+        data,
         pagination: {
           page: parsedPage,
           limit: parsedLimit,
@@ -1795,17 +1814,9 @@ router.get('/:id', async (req, res) => {
 
     let distanceKm = null;
     if (lat !== undefined && lng !== undefined && isValidCoordinate(lat, lng)) {
-      if (product.shop?.location) {
-        try {
-          const road = await getRoadDistanceAndDuration(product.shop.location, { lat: Number(lat), lng: Number(lng) });
-          if (road && typeof road.distanceKm === 'number') {
-            distanceKm = road.distanceKm;
-          }
-        } catch (_) {}
-      }
-      if (distanceKm === null) {
-        const sLng = product.shop.location && product.shop.location.coordinates ? product.shop.location.coordinates[0] : 0;
-        const sLat = product.shop.location && product.shop.location.coordinates ? product.shop.location.coordinates[1] : 0;
+      if (product.shop?.location?.coordinates) {
+        const sLng = product.shop.location.coordinates[0] || 0;
+        const sLat = product.shop.location.coordinates[1] || 0;
         distanceKm = Math.round(calculateDistanceKm(Number(lat), Number(lng), sLat, sLng) * 100) / 100;
       }
     }

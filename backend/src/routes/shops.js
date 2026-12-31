@@ -27,7 +27,10 @@ function emitShopStatusChanged(shop, townIdOverride = null) {
       isAcceptingOrders: shop ? shop.isAcceptingOrders !== false : true,
       isActive: shop ? shop.isActive !== false : true
     };
-    if (townIdStr) io.to(`town:${townIdStr}`).emit('shop:status_changed', payload);
+    if (townIdStr) {
+      io.to(`town:${townIdStr}`).emit('shop:status_changed', payload);
+      io.to(`town:${townIdStr}:public`).emit('shop:status_changed', payload);
+    }
     if (shopIdStr) io.to(`shop:${shopIdStr}`).emit('shop:status_changed', payload);
     io.to('admin:global').emit('shop:status_changed', payload);
   } catch { }
@@ -1005,6 +1008,7 @@ router.get('/', async (req, res) => {
         .populate('town', 'name district')
         .select('name category address phone description logo image operatingHours location town isActive isAcceptingOrders')
         .sort({ name: 1 })
+        .limit(150)
         .lean();
     }
 
@@ -1051,17 +1055,9 @@ router.get('/:shopId', async (req, res) => {
 
     let distanceKm = null;
     if (lat !== undefined && lng !== undefined && isValidCoordinate(lat, lng)) {
-      if (shop.location) {
-        try {
-          const road = await getRoadDistanceAndDuration(shop.location, { lat: Number(lat), lng: Number(lng) });
-          if (road && typeof road.distanceKm === 'number') {
-            distanceKm = road.distanceKm;
-          }
-        } catch (_) {}
-      }
-      if (distanceKm === null) {
-        const sLng = shop.location && shop.location.coordinates ? shop.location.coordinates[0] : 0;
-        const sLat = shop.location && shop.location.coordinates ? shop.location.coordinates[1] : 0;
+      if (shop.location?.coordinates) {
+        const sLng = shop.location.coordinates[0] || 0;
+        const sLat = shop.location.coordinates[1] || 0;
         distanceKm = Math.round(calculateDistanceKm(Number(lat), Number(lng), sLat, sLng) * 100) / 100;
       }
     }

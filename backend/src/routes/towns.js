@@ -90,23 +90,9 @@ router.get('/nearest', async (req, res) => {
       });
     }
 
-    let distanceKm = Math.round(minDistanceKm * 10) / 10;
-    let transitMinutes = Math.round(distanceKm * 3.0);
-    let provider = 'geometric_direct';
-
-    // Query Google Routes Essentials (with 24h grid cache & Haversine fallback) for road distance and driving duration
-    if (nearestTown.location) {
-      try {
-        const roadRoute = await getRoadDistanceAndDuration(nearestTown.location, { lat, lng });
-        if (roadRoute && typeof roadRoute.distanceKm === 'number') {
-          distanceKm = roadRoute.distanceKm;
-          transitMinutes = roadRoute.durationMinutes;
-          provider = roadRoute.source || 'google_routes';
-        }
-      } catch (routingErr) {
-        console.warn('[Towns] Road routing fallback to geometric calculation:', routingErr.message);
-      }
-    }
+    const distanceKm = Math.round(minDistanceKm * 10) / 10;
+    const transitMinutes = Math.max(5, Math.round(distanceKm * 3.0));
+    const provider = 'geometric_direct';
 
     const maxRadius = nearestTown.serviceRadiusKm || 20;
     const isWithinServiceRadius = distanceKm <= maxRadius;

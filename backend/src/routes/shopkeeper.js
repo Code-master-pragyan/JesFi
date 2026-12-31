@@ -258,7 +258,10 @@ router.patch('/shop/status', auth, allow('shopkeeper', 'shop_manager', 'super_ad
           isAcceptingOrders: shop.isAcceptingOrders !== false,
           isActive: shop.isActive !== false
         };
-        if (townIdStr) io.to(`town:${townIdStr}`).emit('shop:status_changed', payload);
+        if (townIdStr) {
+          io.to(`town:${townIdStr}`).emit('shop:status_changed', payload);
+          io.to(`town:${townIdStr}:public`).emit('shop:status_changed', payload);
+        }
         io.to(`shop:${shopIdStr}`).emit('shop:status_changed', payload);
         io.to('admin:global').emit('shop:status_changed', payload);
       }
@@ -395,11 +398,108 @@ router.patch('/orders/:orderId/accept', auth, allow('shopkeeper', 'shop_manager'
       }
     }
 
+    if (order.payment?.method === 'UPI' && order.payment?.status !== 'paid') {
+      return res.status(400).json({
+        success: false,
+        message: 'Cannot accept an unpaid UPI order. Payment verification is required first.'
+      });
+    }
+
     if (order.status !== 'pending') {
       return res.json({
         success: true,
         message: `Order is already in '${order.status}' status.`,
         data: formatOrderForShopkeeper(order, shopIdStr)
+      });
+    }
+
+    const isPreReservedUpi = order.payment?.method === 'UPI' && Boolean(order.inventory?.reserved);
+    if (!isPreReservedUpi && !order.inventory?.reserved) {
+      const session = await mongoose.startSession();
+      try {
+        await session.withTransaction(async () => {
+          const txOrder = await Order.findById(orderId).session(session);
+          if (!txOrder || txOrder.status !== 'pending') {
+            const err = new Error('Order is no longer pending.');
+            err.code = 'INVALID_STATUS';
+            throw err;
+          }
+          if (!txOrder.inventory?.reserved) {
+            for (const item of txOrder.items || []) {
+              const updated = await Product.findOneAndUpdate(
+                { _id: item.product, isAvailable: true, stock: { $gte: item.quantity } },
+                { $inc: { stock: -item.quantity } },
+                { session, new: true }
+              );
+              if (!updated) {
+                const err = new Error(`Insufficient stock for product '${item.name}'.`);
+                err.code = 'INSUFFICIENT_STOCK';
+                throw err;
+              }
+            }
+            txOrder.inventory = txOrder.inventory || {};
+            txOrder.inventory.reserved = true;
+            txOrder.inventory.reservedAt = new Date();
+          }
+          txOrder.status = 'confirmed';
+          txOrder.statusHistory.push({
+            status: 'confirmed',
+            at: new Date(),
+            actor: req.user._id
+          });
+          await txOrder.save({ session });
+        });
+      } catch (txErr) {
+        if (txErr.code === 'INSUFFICIENT_STOCK') {
+          return res.status(409).json({ success: false, message: txErr.message });
+        }
+        if (txErr.message?.includes('Transaction numbers are only allowed') || txErr.message?.includes('replica set') || txErr.code === 20) {
+          const decremented = [];
+          try {
+            for (const item of order.items || []) {
+              const updated = await Product.findOneAndUpdate(
+                { _id: item.product, isAvailable: true, stock: { $gte: item.quantity } },
+                { $inc: { stock: -item.quantity } },
+                { new: true }
+              );
+              if (!updated) {
+                const err = new Error(`Insufficient stock for product '${item.name}'.`);
+                err.code = 'INSUFFICIENT_STOCK';
+                throw err;
+              }
+              decremented.push({ product: item.product, quantity: item.quantity });
+            }
+            order.inventory = order.inventory || {};
+            order.inventory.reserved = true;
+            order.inventory.reservedAt = new Date();
+            order.status = 'confirmed';
+            order.statusHistory.push({
+              status: 'confirmed',
+              at: new Date(),
+              actor: req.user._id
+            });
+            await order.save();
+          } catch (fallbackErr) {
+            for (const d of decremented) {
+              await Product.findByIdAndUpdate(d.product, { $inc: { stock: d.quantity } }).catch(() => {});
+            }
+            if (fallbackErr.code === 'INSUFFICIENT_STOCK') {
+              return res.status(409).json({ success: false, message: fallbackErr.message });
+            }
+            throw fallbackErr;
+          }
+        } else {
+          throw txErr;
+        }
+      } finally {
+        await session.endSession().catch(() => {});
+      }
+      const freshOrder = await Order.findById(orderId);
+      orderEvents.emitOrderConfirmed(freshOrder || order);
+      return res.json({
+        success: true,
+        message: 'Order accepted successfully.',
+        data: formatOrderForShopkeeper(freshOrder || order, shopIdStr)
       });
     }
 
@@ -470,35 +570,41 @@ router.patch('/orders/:orderId/decline', auth, allow('shopkeeper', 'shop_manager
       ? req.body.reason.trim()
       : 'Declined by shopkeeper';
 
+    const wasReserved = Boolean(order.inventory?.reserved) && !Boolean(order.inventory?.restored);
     order.status = 'cancelled';
     order.cancellationReason = reason;
+    if (wasReserved) {
+      order.inventory.restored = true;
+    }
     order.statusHistory.push({
       status: 'cancelled',
       at: new Date(),
       actor: req.user._id
     });
-    await order.save();
-
-    // Restore reserved product stock
-    const restoreOps = (order.items || [])
-      .filter((it) => it.product && mongoose.Types.ObjectId.isValid(it.product))
-      .map((it) => ({
-        updateOne: {
-          filter: { _id: it.product },
-          update: { $inc: { stock: Math.max(1, Number(it.quantity) || 1) } }
-        }
-      }));
-    if (restoreOps.length > 0) {
-      Product.bulkWrite(restoreOps).catch((err) => {
-        console.warn('[Shopkeeper Decline] Stock restore failed:', err.message);
-      });
-    }
 
     // Reverse coins if any were redeemed on this order
     if (typeof reverseOrderCoinsOnCancel === 'function') {
-      reverseOrderCoinsOnCancel(order, reason).catch((err) => {
+      await reverseOrderCoinsOnCancel(order, null).catch((err) => {
         console.warn('[Shopkeeper Decline] Coin reversal failed:', err.message);
       });
+    }
+    await order.save();
+
+    // Restore reserved product stock ONLY when inventory was actually deducted
+    if (wasReserved) {
+      const restoreOps = (order.items || [])
+        .filter((it) => it.product && mongoose.Types.ObjectId.isValid(it.product))
+        .map((it) => ({
+          updateOne: {
+            filter: { _id: it.product },
+            update: { $inc: { stock: Math.max(1, Number(it.quantity) || 1) } }
+          }
+        }));
+      if (restoreOps.length > 0) {
+        Product.bulkWrite(restoreOps).catch((err) => {
+          console.warn('[Shopkeeper Decline] Stock restore failed:', err.message);
+        });
+      }
     }
 
     orderEvents.emitOrderCancelled(order);

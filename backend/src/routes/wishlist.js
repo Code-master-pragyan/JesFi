@@ -30,7 +30,8 @@ router.get('/', auth, async (req, res) => {
         }
       })
       .populate('shop', 'name address phone category location isActive isAcceptingOrders')
-      .populate('town', 'name district state');
+      .populate('town', 'name district state')
+      .lean();
 
     // Filter out items where the underlying product was deleted
     const validItems = items.filter(item => item.product && item.product._id);

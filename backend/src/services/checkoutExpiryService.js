@@ -168,7 +168,7 @@ async function expireSingleAwaitingPaymentOrder(orderId, deps = {}) {
 /**
  * Sweeps expired awaiting_payment UPI orders in batches.
  */
-async function sweepExpiredCheckoutOrders({ limit = 50 } = {}, deps = {}) {
+async function sweepExpiredCheckoutOrders({ limit = 200 } = {}, deps = {}) {
   const OrderModel = deps.OrderModel || Order;
   const now = deps.now instanceof Date ? deps.now : new Date();
 

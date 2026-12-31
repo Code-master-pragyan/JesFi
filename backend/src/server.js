@@ -122,8 +122,8 @@ const PORT = process.env.PORT || 5000;
 
 // High-concurrency MongoDB Atlas connection pool and socket resilience
 const mongoOptions = {
-  maxPoolSize: process.env.MONGO_MAX_POOL_SIZE ? parseInt(process.env.MONGO_MAX_POOL_SIZE, 10) : 50,
-  minPoolSize: process.env.MONGO_MIN_POOL_SIZE ? parseInt(process.env.MONGO_MIN_POOL_SIZE, 10) : 5,
+  maxPoolSize: process.env.MONGO_MAX_POOL_SIZE ? parseInt(process.env.MONGO_MAX_POOL_SIZE, 10) : 20,
+  minPoolSize: process.env.MONGO_MIN_POOL_SIZE ? parseInt(process.env.MONGO_MIN_POOL_SIZE, 10) : 2,
   serverSelectionTimeoutMS: 5000, // Fast failover in 5s rather than default 30s
   socketTimeoutMS: 45000,
   family: 4 // Prefer IPv4 to avoid DNS delays on containerized hosts
@@ -151,12 +151,8 @@ function gracefulShutdown(signal) {
   }
   console.log(`[JesFi-Backend] Received ${signal}. Starting graceful shutdown...`);
 
-  // Stop accepting new connections
-  server.close// Align Node HTTP keep-alive above Render/Cloudflare 60s load-balancer idle timeout to prevent spurious 502s under concurrency
-server.keepAliveTimeout = 65000;
-server.headersTimeout = 66000;
-
-(async () => {
+  // Stop accepting new connections and close MongoDB safely
+  server.close(async () => {
     console.log('[JesFi-Backend] HTTP & WebSocket listeners terminated.');
     try {
       await mongoose.connection.close(false);
@@ -192,6 +188,7 @@ process.on('uncaughtException', (error) => {
 // Align Node HTTP keep-alive above Render/Cloudflare 60s load-balancer idle timeout to prevent spurious 502s under concurrency
 server.keepAliveTimeout = 65000;
 server.headersTimeout = 66000;
+server.requestTimeout = 30000;
 
 (async () => {
   try {

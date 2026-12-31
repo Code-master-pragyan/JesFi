@@ -15,7 +15,9 @@ const { runWithTransactionRetry } = require('../utils/transactionRetry');
 
 const LOCK_TTL_MS = 30 * 1000;
 const QR_DEFAULT_EXPIRY_SECONDS = 600; // 10 minutes
+const STATUS_RECONCILE_COOLDOWN_MS = 4000;
 const inFlightStatusReconcile = new Map();
+const recentStatusReconcileAt = new Map();
 
 class OrderPaymentError extends Error {
   constructor(message, { statusCode = 400, code = 'ORDER_PAYMENT_ERROR', data = null, detail = null } = {}) {
@@ -862,19 +864,29 @@ async function getOrderPaymentStatus({ orderId, requester }, deps = {}) {
 
   if (needsCheckoutReconcile || needsQrReconcile) {
     const reconcileKey = `${order._id.toString()}:${needsCheckoutReconcile ? 'upi' : 'qr'}`;
-    let reconcilePromise = inFlightStatusReconcile.get(reconcileKey);
-    if (!reconcilePromise) {
-      reconcilePromise = (async () => {
-        const rec = needsCheckoutReconcile
-          ? await reconcileCheckoutOrderWithRazorpay(order, deps)
-          : await reconcileQrWithRazorpay(order, deps);
-        return rec.order || order;
-      })().finally(() => {
-        inFlightStatusReconcile.delete(reconcileKey);
-      });
-      inFlightStatusReconcile.set(reconcileKey, reconcilePromise);
+    const hasCustomDeps = Boolean(deps.razorpayService);
+    const lastReconciled = recentStatusReconcileAt.get(reconcileKey) || 0;
+    const withinCooldown = !hasCustomDeps && (Date.now() - lastReconciled < STATUS_RECONCILE_COOLDOWN_MS);
+    if (!withinCooldown) {
+      let reconcilePromise = inFlightStatusReconcile.get(reconcileKey);
+      if (!reconcilePromise) {
+        reconcilePromise = (async () => {
+          const rec = needsCheckoutReconcile
+            ? await reconcileCheckoutOrderWithRazorpay(order, deps)
+            : await reconcileQrWithRazorpay(order, deps);
+          recentStatusReconcileAt.set(reconcileKey, Date.now());
+          if (recentStatusReconcileAt.size > 500) {
+            const oldestKey = recentStatusReconcileAt.keys().next().value;
+            if (oldestKey !== undefined) recentStatusReconcileAt.delete(oldestKey);
+          }
+          return rec.order || order;
+        })().finally(() => {
+          inFlightStatusReconcile.delete(reconcileKey);
+        });
+        inFlightStatusReconcile.set(reconcileKey, reconcilePromise);
+      }
+      order = await reconcilePromise;
     }
-    order = await reconcilePromise;
   }
 
   let latestAttempt = null;

@@ -49,5 +49,6 @@ const webhookEventSchema = new mongoose.Schema({
 webhookEventSchema.index({ razorpayEventId: 1 }, { unique: true });
 webhookEventSchema.index({ relatedPaymentId: 1 }, { sparse: true });
 webhookEventSchema.index({ relatedQrCodeId: 1 }, { sparse: true });
+webhookEventSchema.index({ createdAt: 1 }, { expireAfterSeconds: 60 * 24 * 60 * 60 });
 
 module.exports = mongoose.models.WebhookEvent || mongoose.model('WebhookEvent', webhookEventSchema);

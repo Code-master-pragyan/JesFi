@@ -71,10 +71,17 @@ async function auth(req, res, next) {
       return res.status(401).json({ message: 'Invalid token payload.' });
     }
 
-    // Resolve user from database using current record
-    const user = await User.findById(payload.sub)
+    // Resolve lightweight user context from database without hydrating heavy push/address arrays
+    let userQuery = User.findById(payload.sub)
       .populate('shop', 'name category isActive')
       .populate('town', 'name district isActive');
+    if (typeof userQuery?.select === 'function') {
+      userQuery = userQuery.select('_id name email phone role isActive shop town');
+    }
+    if (typeof userQuery?.lean === 'function') {
+      userQuery = userQuery.lean();
+    }
+    const user = await userQuery;
 
     if (!user) {
       return res.status(401).json({ message: 'Account no longer exists.' });

@@ -108,7 +108,11 @@ async function run() {
   await test('7. GET /:orderId/route and socket.js authorize Town Location Managers & return waypoints', () => {
     assert.ok(ordersSrc.includes('waypoints: {'), 'Route endpoint returns structured waypoints');
     assert.ok(ordersSrc.includes('mgrTownId && order.town && order.town.equals(mgrTownId)'), 'Route endpoint authorizes town managers');
-    assert.ok(socketSrc.includes('mgrTownId && order.town && order.town.equals(mgrTownId)'), 'Socket order:join authorizes town managers');
+    assert.ok(
+      socketSrc.includes('mgrTownId && order.town && order.town.equals(mgrTownId)') ||
+        socketSrc.includes('mgrTownId && order.town && String(order.town) === String(mgrTownId)'),
+      'Socket order:join authorizes town managers'
+    );
   });
 
   // Helper to invoke Express app in-process without opening network ports

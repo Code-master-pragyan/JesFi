@@ -479,6 +479,10 @@ async function invalidateOtp(identifier, type = 'phone', purpose = 'authenticati
   };
 }
 
+function resetHourlyLimitForTests() {
+  hourlyRequestWindow.clear();
+}
+
 module.exports = {
   generateOtp,
   hashOtp,
@@ -486,6 +490,7 @@ module.exports = {
   isValidIdentifier,
   enforceResendCooldown,
   enforceHourlyLimit,
+  resetHourlyLimitForTests,
   enforceAttemptLimit,
   createOtp,
   verifyOtp,

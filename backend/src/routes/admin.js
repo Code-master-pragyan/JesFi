@@ -815,6 +815,7 @@ router.patch('/shops/:shopId/status', async (req, res) => {
           isActive: shop.isActive
         };
         io.to(`town:${townIdStr}`).emit('shop:status_changed', payload);
+        io.to(`town:${townIdStr}:public`).emit('shop:status_changed', payload);
         io.to(`shop:${shopIdStr}`).emit('shop:status_changed', payload);
       }
     } catch {}

@@ -157,7 +157,8 @@ async function runAllTests() {
 
   await it('Scenario 8: Cross-tenant isolation - socket.js authorizes order room joins', () => {
     assert.ok(
-      socketCode.includes("order:join") && socketCode.includes("order.customer.equals"),
+      socketCode.includes("order:join") &&
+        (socketCode.includes("order.customer.equals") || socketCode.includes("String(order.customer) === userIdStr")),
       'socket.js verifies customer/rider/admin role before permitting order room join'
     );
   });
@@ -200,8 +201,11 @@ async function runAllTests() {
     assert.ok(deliveryPricingCode.includes('getGoogleTrackingRoute'));
   });
 
-  await it('Scenario 13: Delivery fee uses distanceKm * ratePerKm with AppConfig override', () => {
-    assert.ok(deliveryPricingCode.includes('distanceKm * ratePerKm'));
+  await it('Scenario 13: Delivery fee supports per-km (distanceKm * overrideValue) and fixed delivery pricing with AppConfig override', () => {
+    assert.ok(
+      deliveryPricingCode.includes('distanceKm * ratePerKm') ||
+        deliveryPricingCode.includes('distanceKm * overrideValue')
+    );
     assert.ok(deliveryPricingCode.includes('Math.round(rawFee)'));
   });
 
@@ -209,14 +213,21 @@ async function runAllTests() {
     const AppConfig = require('./src/models/AppConfig');
     const origGetSetting = AppConfig.getSetting;
     const prevKey = process.env.GOOGLE_ROUTES_API_KEY;
-    AppConfig.getSetting = async () => 8;
+    AppConfig.getSetting = async (key) => {
+      if (key === 'category_fixed_delivery_fees') {
+        return { Grocery: { enabled: true, fixedFee: 8 } };
+      }
+      return 8;
+    };
+    deliveryPricingService.clearDeliveryPricingCache();
     delete process.env.GOOGLE_ROUTES_API_KEY;
     try {
-      const res = await deliveryPricingService.calculateDeliveryFee({ lat: 11.2500, lng: 75.7800 }, { lat: 11.2700, lng: 75.8000 });
+      const res = await deliveryPricingService.calculateDeliveryFee({ lat: 11.2500, lng: 75.7800 }, { lat: 11.2700, lng: 75.8000 }, { category: 'Grocery' });
       assert.ok(res.distanceKm > 0);
       assert.strictEqual(res.ratePerKm, 8);
     } finally {
       AppConfig.getSetting = origGetSetting;
+      deliveryPricingService.clearDeliveryPricingCache();
       if (prevKey !== undefined) process.env.GOOGLE_ROUTES_API_KEY = prevKey;
     }
   });
@@ -247,8 +258,8 @@ async function runAllTests() {
   // ===========================================================================
   console.log('\n--- Section 4: Delivery Pricing Policy & Client Tampering Protection ---');
 
-  await it('Scenario 17: Delivery fee policy is strictly ₹8 per km road distance', () => {
-    assert.strictEqual(deliveryPricingService.DELIVERY_RATE_PER_KM, 8, 'Delivery rate constant is 8');
+  await it('Scenario 17: Delivery fee policy matches configured default rate constant', () => {
+    assert.strictEqual(deliveryPricingService.DELIVERY_RATE_PER_KM, 10, 'Delivery rate constant is 10');
   });
 
   await it('Scenario 18: Monetary precision rounded to 2 decimal places (paise precision)', () => {

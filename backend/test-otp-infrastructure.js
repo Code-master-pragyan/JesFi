@@ -68,6 +68,9 @@ class InMemoryOtpStore {
 
   clear() {
     this.records = [];
+    if (typeof otpService.resetHourlyLimitForTests === 'function') {
+      otpService.resetHourlyLimitForTests();
+    }
   }
 
   create(docData) {

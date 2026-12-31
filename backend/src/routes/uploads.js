@@ -1,8 +1,23 @@
 const router = require('express').Router();
+const rateLimit = require('express-rate-limit');
 const { auth, allow } = require('../middleware');
 const { singleImage } = require('../middleware/upload');
 const { uploadImageBuffer, isConfigured } = require('../services/cloudinary');
 const Shop = require('../models/Shop');
+
+const MAX_CONCURRENT_SLIP_UPLOADS = Number(process.env.MAX_CONCURRENT_SLIP_UPLOADS) > 0
+  ? Number(process.env.MAX_CONCURRENT_SLIP_UPLOADS)
+  : 6;
+let activeSlipUploads = 0;
+
+const slipUploadLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => (req.user?._id ? `slip_up:${req.user._id}` : (req.ip || 'unknown')),
+  message: { message: 'Too many slip image uploads. Please wait a moment and try again.' }
+});
 
 /**
  * Guard to verify Cloudinary is configured before attempting upload
@@ -26,9 +41,17 @@ router.post(
   '/slip',
   auth,
   allow('customer'),
+  slipUploadLimiter,
   requireCloudinaryConfig,
   singleImage('image'),
   async (req, res) => {
+    if (activeSlipUploads >= MAX_CONCURRENT_SLIP_UPLOADS) {
+      res.set('Retry-After', '2');
+      return res.status(503).json({
+        message: 'Upload server is temporarily busy. Please retry in a few seconds.'
+      });
+    }
+    activeSlipUploads += 1;
     try {
       const result = await uploadImageBuffer(req.file.buffer, {
         folder: 'jesfi/shopping-slips'
@@ -51,6 +74,8 @@ router.post(
         message: 'Internal error during shopping slip upload.',
         error: err.message
       });
+    } finally {
+      activeSlipUploads = Math.max(0, activeSlipUploads - 1);
     }
   }
 );

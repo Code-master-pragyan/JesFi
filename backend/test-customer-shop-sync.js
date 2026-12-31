@@ -259,7 +259,10 @@ test('Shop status changes are emitted strictly to town and shop rooms, without g
 console.log('\n--- SCENARIO 11: Reconnection & Resume Refreshes Current Shop Status via REST ---');
 
 test('Customer App.js socket connection handles reconnect by clearing cache and refreshing shop info via REST', () => {
-  assert(mobileAppJsCode.includes("s.on('reconnect'"), 'Handles socket reconnect event');
+  assert(
+    mobileAppJsCode.includes("s.on('reconnect'") || mobileAppJsCode.includes("s.io.on('reconnect'"),
+    'Handles socket reconnect event'
+  );
   assert(mobileAppJsCode.includes('shopDiscoveryService.clearCache()'), 'Clears stale cache on reconnect');
   assert(mobileAppJsCode.includes('refreshCartShopStatus()'), 'Refreshes cart shop status via REST on reconnect');
 });

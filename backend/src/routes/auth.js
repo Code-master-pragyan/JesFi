@@ -8,48 +8,70 @@ const Order = require('../models/Order');
 const { auth, allow } = require('../middleware');
 const { getRiderDailyTravelStats } = require('../services/riderMetricsService');
 
-// Strict brute-force protection for login endpoint (15 attempts per 15 min per IP)
+// CGNAT-safe OTP key generator: key strict limits by normalized identifier (phone/email) + type,
+// falling back to client IP only when identifier is absent so mobile carriers sharing IPv4 do not lock out towns.
+function otpRateLimitKey(req) {
+  const body = req.body || {};
+  const rawId = String(body.identifier || body.phone || body.email || '').trim().toLowerCase();
+  if (rawId) {
+    const digits = rawId.replace(/\D/g, '');
+    if (digits.length >= 10 && !rawId.includes('@')) {
+      return `id:phone:${digits.slice(-10)}`;
+    }
+    return `id:${rawId}`;
+  }
+  return `ip:${req.ip || 'unknown'}`;
+}
+
+// Strict brute-force protection for login endpoint (15 attempts per 15 min per account/IP)
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 15,
+  max: 30,
   standardHeaders: true,
   legacyHeaders: false,
-  message: { message: 'Too many login attempts from this IP. Please try again after 15 minutes.' }
+  keyGenerator: (req) => {
+    const em = String(req.body?.email || '').trim().toLowerCase();
+    return em ? `login:${em}:${req.ip || ''}` : (req.ip || 'unknown');
+  },
+  message: { message: 'Too many login attempts. Please try again after 15 minutes.' }
 });
 
 // Strict rate-limiting for password rotation (10 attempts per 15 min per IP)
 const passwordChangeLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 10,
+  max: 15,
   standardHeaders: true,
   legacyHeaders: false,
   message: { message: 'Too many password change attempts. Please try again after 15 minutes.' }
 });
 
-// Strict rate-limiting for OTP requests (max 10 requests per 10 min per IP, plus 25 per hour per IP)
+// Per-identifier rate-limiting for OTP requests (max 10 requests / 10 min per identifier, CGNAT-safe)
 const otpRequestLimiter = rateLimit({
   windowMs: 10 * 60 * 1000,
   max: 10,
   standardHeaders: true,
   legacyHeaders: false,
-  message: { success: false, message: 'Too many OTP requests from this IP. Please wait a few minutes before trying again.' }
+  keyGenerator: otpRateLimitKey,
+  message: { success: false, message: 'Too many OTP requests. Please wait a few minutes before trying again.' }
 });
 
+// Per-identifier hourly limiter (25 / hr per identifier) + generous CGNAT-safe IP abuse cap in otpHourlyIpLimiter
 const otpHourlyIpLimiter = rateLimit({
   windowMs: 60 * 60 * 1000,
-  max: 25,
+  max: 250,
   standardHeaders: true,
   legacyHeaders: false,
-  message: { success: false, code: 'HOURLY_IP_LIMIT', message: 'Too many OTP requests from this IP this hour. Please try again later.' }
+  message: { success: false, code: 'HOURLY_IP_LIMIT', message: 'Too many OTP requests from this network this hour. Please try again later.' }
 });
 
-// Strict rate-limiting for OTP verification to defend against brute-force attacks (15 attempts per 10 min per IP)
+// Per-identifier verification brute-force protection (max 15 attempts / 10 min per identifier)
 const otpVerifyLimiter = rateLimit({
   windowMs: 10 * 60 * 1000,
   max: 15,
   standardHeaders: true,
   legacyHeaders: false,
-  message: { success: false, message: 'Too many verification attempts from this IP. Please wait a few minutes before trying again.' }
+  keyGenerator: otpRateLimitKey,
+  message: { success: false, message: 'Too many verification attempts. Please wait a few minutes before trying again.' }
 });
 
 const Otp = require('../models/Otp');

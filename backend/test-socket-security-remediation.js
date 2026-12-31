@@ -531,9 +531,9 @@ function runTests() {
   );
 
   assert(
-    socketJsSource.includes("order.customer.equals(user._id)") &&
-    socketJsSource.includes("order.shop.equals(mgrShopId)") &&
-    socketJsSource.includes("order.rider.equals(user._id)"),
+    (socketJsSource.includes("order.customer.equals(user._id)") || socketJsSource.includes("String(order.customer) === userIdStr")) &&
+    (socketJsSource.includes("order.shop.equals(mgrShopId)") || socketJsSource.includes("String(order.shop) === String(mgrShopId)")) &&
+    (socketJsSource.includes("order.rider.equals(user._id)") || socketJsSource.includes("String(order.rider) === userIdStr")),
     'order:join enforces multi-role ownership (customer, shop manager, or assigned rider)'
   );
 

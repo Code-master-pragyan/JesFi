@@ -1,72 +1,81 @@
-# JesFi — Node.js + MongoDB edition
+# JesFi — Hyperlocal Multi-Store Delivery Platform
 
-This is a runnable starter application with a real API, MongoDB persistence, password-hashed accounts, role-based authorization, order management, rider assignment/status updates, GPS location updates and Socket.IO live events.
+JesFi is a production hyperlocal grocery, food, pharmacy, vegetable, meat, and general-store delivery platform built for district-level town operations (configured for **Darrang, Assam**). It connects **Customers**, **Shopkeepers**, **Shop Managers**, **Delivery Riders**, and **Super Admins** across three Android applications, a unified role-based web dashboard, a Node.js/Express/MongoDB backend, and a static marketing/policy site.
 
-## Requirements
-- Node.js 20 or newer
-- MongoDB locally **or** a MongoDB Atlas database
-- VS Code (optional)
+---
 
-## 1. Configure the database
-### Option A — MongoDB Atlas
-1. Create a free cluster at https://www.mongodb.com/atlas.
-2. Create a database user and allow your development IP address in Network Access.
-3. Copy the Node.js connection string. Replace `<password>` with the database user's password. Do not share this string publicly.
+## Repository Structure
 
-### Option B — local MongoDB
-Install and start MongoDB Community Server. The default URI in `.env.example` uses `mongodb://127.0.0.1:27017/jesfi`.
-
-## 2. Configure the project
-1. Extract the ZIP and open the `JesFi-Node-MongoDB` folder in VS Code.
-2. Open the VS Code terminal in that folder.
-3. Run `npm install`.
-4. Copy `.env.example` to a new file named `.env`.
-5. Edit `.env`: set `MONGODB_URI`, and replace `JWT_SECRET` with a long random secret. Set unique strong admin and rider emails/passwords. Do not keep the example passwords.
-
-Example:
-```
-MONGODB_URI=mongodb+srv://YOUR_DB_USER:YOUR_DB_PASSWORD@YOUR_CLUSTER/jesfi?retryWrites=true&w=majority
-JWT_SECRET=paste-a-long-random-secret-here
-ADMIN_EMAIL=admin@yourdomain.com
-ADMIN_PASSWORD=use-a-strong-unique-password
-RIDER_EMAIL=rider@yourdomain.com
-RIDER_PASSWORD=use-another-strong-password
+```text
+JesFi-Android-Delivery/
+├── backend/                  # Node.js + Express + Mongoose + Socket.IO API server
+├── mobile-app/               # Customer Android app (Expo SDK 54 / React Native 0.81.5)
+├── rider-app/                # Delivery Rider Android app (Expo SDK 54 / React Native 0.81.5)
+├── shopkeeper-app/           # Shopkeeper Android app (Expo SDK 54 / React Native 0.81.5)
+├── admin-dashboard/          # Unified React + Vite web portal (Super Admin + Shop Manager)
+├── jesfi-web/                # Static landing & Google Play policy pages (Vercel)
+├── docs/                     # Existing stage reports + handover documentation
+│   └── handover/             # Complete 12-part Developer Handover Documentation
+├── .github/workflows/        # GitHub Actions (keep-render-awake.yml)
+└── scratch/                  # Local diagnostic scripts (git-ignored)
 ```
 
-6. Create initial admin/rider accounts and sample products:
-   `npm run seed`
-7. Start the server:
-   `npm run dev`
-8. Open http://localhost:5000 in your browser. Do **not** open `public/index.html` directly; the frontend must use the Express server.
+---
 
-## 3. Sign in
-- Register a normal customer using Login / Register.
-- Sign in as the admin using the credentials you placed in `.env`.
-- Sign in as the rider using the rider credentials you placed in `.env`.
-- The seed command creates admin and rider accounts; it refuses the example `ChangeMe_...` passwords.
+## Production Topology
 
-## Included API
-- `POST /api/auth/register` — customer registration
-- `POST /api/auth/login` — login
-- `GET /api/auth/me` — current account
-- `GET /api/products` — product catalog with `search` and `category` query filters\n- `GET /api/products/categories` — available product categories\n- `GET/POST /api/addresses` — list and save customer delivery addresses\n- `PATCH /api/addresses/:id` — edit a saved address\n- `PATCH /api/addresses/:id/default` — select the default delivery address\n- `DELETE /api/addresses/:id` — delete a saved address
-- `POST/PATCH/DELETE /api/products` — admin product management
-- `POST /api/orders` — customer checkout (COD)
-- `GET /api/orders/mine` — customer's orders
-- `GET /api/orders` — admin orders / rider's assigned active orders
-- `PATCH /api/orders/:id/status` — admin/rider status updates and admin rider assignment
-- `PATCH /api/orders/:id/location` — rider GPS update during delivery
-- Socket.IO `order:watch`, `order:updated`, `rider:location`, `orders:changed` — authorized live order events
+| Component | Platform | Production URL / Identifier |
+| :--- | :--- | :--- |
+| **Backend API & Socket.IO** | Render | `https://api.jesfi.in` |
+| **Database** | MongoDB Atlas | `MONGODB_URI` (`jesfi` database) |
+| **Super Admin Portal** | Vercel (`admin-dashboard`) | `https://admin.jesfi.in` |
+| **Shop Manager Portal** | Vercel (`admin-dashboard`) | `https://manager.jesfi.in` |
+| **Dashboard Auth Portal** | Vercel (`admin-dashboard`) | `https://authentication.jesfi.in` |
+| **Public / Policy Website** | Vercel (`jesfi-web`) | Static legal/landing pages |
+| **Customer Android App** | Google Play / EAS | `com.jesfi.grocery` (`1.0.17`, `versionCode 18`) |
+| **Rider Android App** | Google Play / EAS | `com.jesfi.rider` (`1.0.5`, `versionCode 6`) |
+| **Shopkeeper Android App** | Google Play / EAS | `com.jesfi.shopkeeper` (`1.0.3`, `versionCode 4`) |
 
-## Notes before a real public launch
-- This is a functional starter, not a fully audited production commerce platform.
-- The included browser UI is a compact API-connected starter screen, not a pixel-for-pixel port of the earlier JesFi demo design.
-- The Android shop includes product category filters, product search and a customer address book with GPS pins, default-address selection and deletion. Checkout supports Cash on Delivery only. Payment gateway, refunds, invoices, SMS/WhatsApp alerts, maps/continuous background GPS, image upload, tax/shipping configuration and customer support need additional integration.
-- MongoDB transactions require a replica set; MongoDB Atlas supports this. For local development, use a replica-set-enabled MongoDB instance or adapt the checkout transaction logic for your local setup.
-- Admin/rider accounts must be provisioned by the owner. Never expose seed credentials or `.env`.
-- Before launch, use HTTPS, configure CORS to your exact domain, set database backups and least-privilege access, add email/phone verification, stronger validation, audit logs, monitoring and security testing.
-- Socket live events are emitted for order changes. Customers must press “Live updates” on an order to subscribe; the rider screen currently shares a GPS position on request rather than continuously in the background.
+---
 
+## Developer Handover Documentation
 
-## Android app
-See [`mobile/README.md`](mobile/README.md) for the Android app, GPS address capture, rider navigation and APK build instructions.
+All detailed architecture, setup, API, database, business logic, release, and transfer guides live in `docs/handover/`:
+
+1. [01-PROJECT-OVERVIEW.md](docs/handover/01-PROJECT-OVERVIEW.md) — Business purpose, features, tech stack, roles, and repo layout
+2. [02-SYSTEM-ARCHITECTURE.md](docs/handover/02-SYSTEM-ARCHITECTURE.md) — System architecture, request lifecycle, auth, Socket.IO, and Mermaid diagrams
+3. [03-DEVELOPMENT-SETUP.md](docs/handover/03-DEVELOPMENT-SETUP.md) — Software requirements, installation, env vars, Android SDK/Java/Gradle, and tests
+4. [04-BACKEND-AND-API.md](docs/handover/04-BACKEND-AND-API.md) — Backend structure, REST endpoints, middleware, error handling, and Socket.IO events
+5. [05-DATABASE-GUIDE.md](docs/handover/05-DATABASE-GUIDE.md) — MongoDB schemas, relationships, indexes, validation, and backup/restore
+6. [06-BUSINESS-LOGIC.md](docs/handover/06-BUSINESS-LOGIC.md) — Orders, inventory, delivery fees, rider tracking, COD/UPI, webhooks, commissions, coins/coupons, slips, and search
+7. [07-APPLICATION-GUIDE.md](docs/handover/07-APPLICATION-GUIDE.md) — Deep dive into all 3 mobile apps, Super Admin & Shop Manager portals, and `jesfi-web`
+8. [08-DEPLOYMENT-GUIDE.md](docs/handover/08-DEPLOYMENT-GUIDE.md) — Render, Vercel, MongoDB Atlas, DNS, verification, and rollback procedures
+9. [09-ANDROID-RELEASE-GUIDE.md](docs/handover/09-ANDROID-RELEASE-GUIDE.md) — Expo/EAS, local Gradle builds, `.aab`/`.apk`, keystores, FCM, and Play Console
+10. [10-EXTERNAL-SERVICES.md](docs/handover/10-EXTERNAL-SERVICES.md) — Inventory of all external services, credential names, ownership transfer, and billing
+11. [11-MAINTENANCE-AND-TROUBLESHOOTING.md](docs/handover/11-MAINTENANCE-AND-TROUBLESHOOTING.md) — Debugging, logs, webhooks, Android builds, known technical debt, and roadmap
+12. [12-FINAL-HANDOVER-CHECKLIST.md](docs/handover/12-FINAL-HANDOVER-CHECKLIST.md) — Step-by-step ownership, secret rotation, and access removal checklist
+
+---
+
+## Quick Start (Local Development)
+
+```bash
+# 1. Backend
+cd backend
+npm install
+cp .env.example .env   # Fill MONGODB_URI, JWT_SECRET, etc.
+npm run dev            # Starts Express + Socket.IO on 0.0.0.0:5000
+
+# 2. Admin & Manager Dashboard
+cd admin-dashboard
+npm install
+cp .env.example .env   # Set VITE_API_URL=http://localhost:5000/api
+npm run dev            # Starts Vite on http://localhost:5173
+
+# 3. Mobile Apps (example: mobile-app)
+cd mobile-app
+npm install
+npx expo start
+```
+
+See [03-DEVELOPMENT-SETUP.md](docs/handover/03-DEVELOPMENT-SETUP.md) for full local setup, Android emulator/LAN networking, and test suite commands.

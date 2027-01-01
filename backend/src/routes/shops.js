@@ -1055,7 +1055,15 @@ router.get('/:shopId', async (req, res) => {
 
     let distanceKm = null;
     if (lat !== undefined && lng !== undefined && isValidCoordinate(lat, lng)) {
-      if (shop.location?.coordinates) {
+      if (shop.location) {
+        try {
+          const road = await getRoadDistanceAndDuration(shop.location, { lat: Number(lat), lng: Number(lng) });
+          if (road && typeof road.distanceKm === 'number') {
+            distanceKm = road.distanceKm;
+          }
+        } catch (_) {}
+      }
+      if (distanceKm === null && shop.location?.coordinates) {
         const sLng = shop.location.coordinates[0] || 0;
         const sLat = shop.location.coordinates[1] || 0;
         distanceKm = Math.round(calculateDistanceKm(Number(lat), Number(lng), sLat, sLng) * 100) / 100;

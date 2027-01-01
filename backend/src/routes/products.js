@@ -1814,7 +1814,15 @@ router.get('/:id', async (req, res) => {
 
     let distanceKm = null;
     if (lat !== undefined && lng !== undefined && isValidCoordinate(lat, lng)) {
-      if (product.shop?.location?.coordinates) {
+      if (product.shop?.location) {
+        try {
+          const road = await getRoadDistanceAndDuration(product.shop.location, { lat: Number(lat), lng: Number(lng) });
+          if (road && typeof road.distanceKm === 'number') {
+            distanceKm = road.distanceKm;
+          }
+        } catch (_) {}
+      }
+      if (distanceKm === null && product.shop?.location?.coordinates) {
         const sLng = product.shop.location.coordinates[0] || 0;
         const sLat = product.shop.location.coordinates[1] || 0;
         distanceKm = Math.round(calculateDistanceKm(Number(lat), Number(lng), sLat, sLng) * 100) / 100;

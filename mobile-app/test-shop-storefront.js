@@ -81,8 +81,9 @@ it("HomeScreen onSelectShop switches to tab 'storefront'", () => {
 
 it("App.js renders ShopStorefrontScreen when tab === 'storefront' and selectedShop is set", () => {
   assert(
-    appJsContent.includes("tab === 'storefront' && selectedShop"),
-    "App.js must handle tab === 'storefront' && selectedShop"
+    appJsContent.includes("tab === 'storefront' && selectedShop") ||
+      (appJsContent.includes("isTabAlive('storefront')") && appJsContent.includes("renderScreen('storefront')")),
+    "App.js must handle tab === 'storefront' && selectedShop (or persistent keepStorefrontAlive)"
   );
   assert(
     appJsContent.includes('<ShopStorefrontScreen'),

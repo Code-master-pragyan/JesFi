@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   BackHandler,
   Dimensions,
+  Image,
   Platform,
   RefreshControl,
   ScrollView,
@@ -18,6 +19,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BRAND_COLORS } from '../../design-system/theme/colors';
 import { Icon, IconName } from '../../design-system/components/Navigation/Icon';
 import { BackButton } from '../../design-system/components/Navigation/BackButton';
+import { optimizeCloudinaryImageUrl } from '../../utils/mediaUrl';
 import {
   ShopItemData,
   shopDiscoveryService,
@@ -29,6 +31,12 @@ import {
   ShopProductItem,
   ProductSortOption
 } from '../../services/productDiscoveryService';
+import { isCancellationError } from '../../services/api';
+import {
+  DEFAULT_SEARCH_DEBOUNCE_MS,
+  createRequestChannel,
+  mergePaginatedProducts
+} from '../search/searchRequestController';
 import { CompactProductCard } from '../home/components/CompactProductCard';
 import { FloatingCartBar } from '../cart/components/FloatingCartBar';
 import { CartShopContext } from '../../services/cartStorageService';
@@ -49,6 +57,8 @@ export interface ShopStorefrontScreenProps {
   onBack?: () => void;
   onViewCart?: () => void;
   onPressProduct?: (product: any) => void;
+  isVisible?: boolean;
+  isModalOpen?: boolean;
   style?: ViewStyle;
 }
 
@@ -102,6 +112,8 @@ export const ShopStorefrontScreen: React.FC<ShopStorefrontScreenProps> = ({
   onBack,
   onViewCart,
   onPressProduct,
+  isVisible = true,
+  isModalOpen = false,
   style
 }) => {
   const insets = useSafeAreaInsets();
@@ -130,17 +142,44 @@ export const ShopStorefrontScreen: React.FC<ShopStorefrontScreenProps> = ({
   const [totalPages, setTotalPages] = useState<number>(1);
   const [isLoadingMore, setIsLoadingMore] = useState<boolean>(false);
 
+  const STOREFRONT_SEARCH_DEBOUNCE_MS = DEFAULT_SEARCH_DEBOUNCE_MS;
+  const storefrontChannelRef = useRef(createRequestChannel());
+  const paginationChannelRef = useRef(createRequestChannel());
+  const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isLoadingMoreRef = useRef<boolean>(false);
+  const hasMountedFiltersRef = useRef<boolean>(false);
+  const prevSearchQueryRef = useRef<string>(searchQuery);
   const isMountedRef = useRef<boolean>(true);
+  const scrollRef = useRef<ScrollView>(null);
+  const lastScrollYRef = useRef<number>(0);
+  const wasVisibleRef = useRef<boolean>(isVisible);
+
+  useEffect(() => {
+    if (isVisible && !wasVisibleRef.current && lastScrollYRef.current > 0) {
+      const targetY = lastScrollYRef.current;
+      requestAnimationFrame(() => {
+        scrollRef.current?.scrollTo({ y: targetY, animated: false });
+      });
+    }
+    wasVisibleRef.current = isVisible;
+  }, [isVisible]);
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      if (searchDebounceRef.current) {
+        clearTimeout(searchDebounceRef.current);
+        searchDebounceRef.current = null;
+      }
+      storefrontChannelRef.current.dispose();
+      paginationChannelRef.current.dispose();
     };
   }, []);
 
   // Hardware Back Button Integration (Android)
   useEffect(() => {
     const handleHardwareBack = () => {
+      if (!isVisible || isModalOpen) return false;
       if (onBack) {
         onBack();
         return true;
@@ -149,7 +188,7 @@ export const ShopStorefrontScreen: React.FC<ShopStorefrontScreenProps> = ({
     };
     const subscription = BackHandler.addEventListener('hardwareBackPress', handleHardwareBack);
     return () => subscription.remove();
-  }, [onBack]);
+  }, [isVisible, isModalOpen, onBack]);
 
   // Fetch Authoritative Shop Details
   const loadShopDetails = useCallback(async () => {
@@ -188,65 +227,131 @@ export const ShopStorefrontScreen: React.FC<ShopStorefrontScreenProps> = ({
   }, [shopId, shop?.town?.id]);
 
   // Fetch Shop Products
-  const loadProducts = useCallback(async (isFresh = true, targetPage = 1) => {
+  const loadProducts = useCallback(async (
+    isFresh = true,
+    targetPage = 1,
+    overrideSearch?: string
+  ) => {
     if (!shopId) return;
 
+    const effectiveSearch = overrideSearch !== undefined ? overrideSearch : searchQuery;
+
     if (isFresh) {
+      paginationChannelRef.current.cancel();
+      isLoadingMoreRef.current = false;
+      setIsLoadingMore(false);
       setIsLoadingProducts(true);
       setErrorMessage(null);
+      setPage(1);
     } else {
+      if (isLoadingMoreRef.current) return;
+      isLoadingMoreRef.current = true;
       setIsLoadingMore(true);
     }
+
+    const channel = isFresh ? storefrontChannelRef.current : paginationChannelRef.current;
+    const attempt = channel.begin();
 
     try {
       const response = await productDiscoveryService.getShopProducts({
         shopId,
         townId: shop?.town?.id,
         category: selectedCategory,
-        search: searchQuery,
+        search: effectiveSearch,
         sort: selectedSort,
         lat: coords?.lat ?? null,
         lng: coords?.lng ?? null,
         page: targetPage,
-        limit: 10
+        limit: 10,
+        signal: attempt.signal
       });
 
-      if (!isMountedRef.current) return;
+      if (!isMountedRef.current || !channel.isCurrent(attempt.requestId, attempt.signal)) return;
 
       const incoming = response.products || [];
       if (isFresh) {
-        setProducts(incoming);
+        setProducts(mergePaginatedProducts([], incoming, true));
       } else {
-        setProducts(prev => {
-          const seen = new Set(prev.map(x => String(x.id || x._id)));
-          return [...prev, ...incoming.filter(x => !seen.has(String(x.id || x._id)))];
-        });
+        setProducts(prev => mergePaginatedProducts(prev, incoming, false));
       }
       setPage(response.page || targetPage);
       setTotalPages(response.totalPages || 1);
     } catch (err: any) {
-      if (isMountedRef.current) {
-        setErrorMessage(err.message || 'Unable to load products from this store.');
+      if (isCancellationError(err) || attempt.signal.aborted) {
+        return;
+      }
+      if (isMountedRef.current && channel.isCurrent(attempt.requestId, attempt.signal)) {
+        if (isFresh) {
+          setErrorMessage(err.message || 'Unable to load products from this store.');
+        }
       }
     } finally {
-      if (isMountedRef.current) {
-        setIsLoadingProducts(false);
-        setIsLoadingMore(false);
-        setIsRefreshing(false);
+      if (!isFresh && channel.isCurrent(attempt.requestId, attempt.signal)) {
+        isLoadingMoreRef.current = false;
+      }
+      if (isMountedRef.current && channel.isCurrent(attempt.requestId, attempt.signal)) {
+        if (isFresh) {
+          setIsLoadingProducts(false);
+          setIsRefreshing(false);
+        } else {
+          setIsLoadingMore(false);
+        }
       }
     }
   }, [shopId, shop?.town?.id, selectedCategory, searchQuery, selectedSort, coords]);
 
-  // Initial load
+  // Initial load & shop context change reset
   useEffect(() => {
+    storefrontChannelRef.current.cancel();
+    paginationChannelRef.current.cancel();
+    isLoadingMoreRef.current = false;
+    setProducts([]);
+    setPage(1);
+    setTotalPages(1);
+    setErrorMessage(null);
     loadShopDetails();
     loadCategories();
   }, [shopId]);
 
-  // Product reload on filter change
+  // Cancel stale in-flight storefront loads if town changes
   useEffect(() => {
-    loadProducts(true, 1);
-  }, [shopId, selectedCategory, searchQuery, selectedSort]);
+    setPage(1);
+    paginationChannelRef.current.cancel();
+    isLoadingMoreRef.current = false;
+  }, [shop?.town?.id]);
+
+  // Product reload on filter/query change (~300ms debounce when searchQuery changes by typing)
+  useEffect(() => {
+    if (searchDebounceRef.current) {
+      clearTimeout(searchDebounceRef.current);
+      searchDebounceRef.current = null;
+    }
+
+    const searchChanged = prevSearchQueryRef.current !== searchQuery;
+    prevSearchQueryRef.current = searchQuery;
+
+    if (!hasMountedFiltersRef.current) {
+      hasMountedFiltersRef.current = true;
+      loadProducts(true, 1);
+      return;
+    }
+
+    if (searchChanged && searchQuery.trim().length > 0) {
+      searchDebounceRef.current = setTimeout(() => {
+        searchDebounceRef.current = null;
+        loadProducts(true, 1);
+      }, STOREFRONT_SEARCH_DEBOUNCE_MS);
+    } else {
+      loadProducts(true, 1);
+    }
+
+    return () => {
+      if (searchDebounceRef.current) {
+        clearTimeout(searchDebounceRef.current);
+        searchDebounceRef.current = null;
+      }
+    };
+  }, [shopId, selectedCategory, searchQuery, selectedSort, loadProducts]);
 
   // Pull-to-refresh
   const handleRefresh = async () => {
@@ -260,7 +365,7 @@ export const ShopStorefrontScreen: React.FC<ShopStorefrontScreenProps> = ({
 
   // Pagination: load next page
   const handleLoadMore = () => {
-    if (page < totalPages && !isLoadingMore && !isLoadingProducts) {
+    if (page < totalPages && !isLoadingMore && !isLoadingMoreRef.current && !isLoadingProducts) {
       loadProducts(false, page + 1);
     }
   };
@@ -323,6 +428,7 @@ export const ShopStorefrontScreen: React.FC<ShopStorefrontScreenProps> = ({
       </View>
 
       <ScrollView
+        ref={scrollRef}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[
           styles.scrollContent,
@@ -338,6 +444,9 @@ export const ShopStorefrontScreen: React.FC<ShopStorefrontScreenProps> = ({
         }
         onScroll={({ nativeEvent }) => {
           const { layoutMeasurement, contentOffset, contentSize } = nativeEvent;
+          if (isVisible && contentOffset && Number.isFinite(contentOffset.y)) {
+            lastScrollYRef.current = contentOffset.y;
+          }
           const isCloseToBottom = layoutMeasurement.height + contentOffset.y >= contentSize.height - 100;
           if (isCloseToBottom) {
             handleLoadMore();
@@ -350,7 +459,15 @@ export const ShopStorefrontScreen: React.FC<ShopStorefrontScreenProps> = ({
           <View style={styles.shopTopRow}>
             {/* Store Avatar */}
             <View style={styles.shopAvatar}>
-              <Icon name={shopCategoryIcon} size={28} color={BRAND_COLORS.charcoal} />
+              {(shop?.imageUrl || shop?.image || (shop as any)?.logo) ? (
+                <Image
+                  source={{ uri: optimizeCloudinaryImageUrl(shop?.imageUrl || shop?.image || (shop as any)?.logo, 360) }}
+                  style={{ width: '100%', height: '100%', borderRadius: 14 }}
+                  resizeMode="cover"
+                />
+              ) : (
+                <Icon name={shopCategoryIcon} size={28} color={BRAND_COLORS.charcoal} />
+              )}
             </View>
 
             {/* Store Information */}
@@ -421,11 +538,29 @@ export const ShopStorefrontScreen: React.FC<ShopStorefrontScreenProps> = ({
               placeholderTextColor="#9CA3AF"
               value={searchQuery}
               onChangeText={setSearchQuery}
+              onSubmitEditing={() => {
+                if (searchDebounceRef.current) {
+                  clearTimeout(searchDebounceRef.current);
+                  searchDebounceRef.current = null;
+                }
+                loadProducts(true, 1, searchQuery);
+              }}
               returnKeyType="search"
               clearButtonMode="while-editing"
             />
             {Boolean(searchQuery) && (
-              <TouchableOpacity onPress={() => setSearchQuery('')} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+              <TouchableOpacity
+                onPress={() => {
+                  if (searchDebounceRef.current) {
+                    clearTimeout(searchDebounceRef.current);
+                    searchDebounceRef.current = null;
+                  }
+                  storefrontChannelRef.current.cancel();
+                  paginationChannelRef.current.cancel();
+                  setSearchQuery('');
+                }}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
                 <Icon name="close-circle" size={16} color="#9CA3AF" />
               </TouchableOpacity>
             )}
@@ -831,8 +966,8 @@ const styles = StyleSheet.create({
     borderColor: '#E5E7EB'
   },
   categoryChipActive: {
-    backgroundColor: '#111827',
-    borderColor: '#111827'
+    backgroundColor: BRAND_COLORS.yellow,
+    borderColor: BRAND_COLORS.yellow
   },
   categoryChipText: {
     fontSize: 11.5,
@@ -840,7 +975,7 @@ const styles = StyleSheet.create({
     color: '#4B5563'
   },
   categoryChipTextActive: {
-    color: '#FFE500',
+    color: '#FFFFFF',
     fontWeight: '800'
   },
   catalogueHeader: {

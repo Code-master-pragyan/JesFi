@@ -13,6 +13,8 @@ export interface OrderPriceSummaryProps {
   deliveryFee: number;
   totalBeforeCoins?: number;
   coinDiscount?: number;
+  couponCode?: string;
+  couponDiscount?: number;
   totalAmount: number;
   paymentMethod?: string;
   paymentStatus?: string;
@@ -29,6 +31,8 @@ export const OrderPriceSummary: React.FC<OrderPriceSummaryProps> = ({
   deliveryFee,
   totalBeforeCoins,
   coinDiscount = 0,
+  couponCode = '',
+  couponDiscount = 0,
   totalAmount,
   paymentMethod = 'COD',
   paymentStatus = 'pending',
@@ -36,10 +40,11 @@ export const OrderPriceSummary: React.FC<OrderPriceSummaryProps> = ({
 }) => {
   const isPaid = paymentStatus === 'paid' || paymentStatus === 'collected';
   const appliedDiscount = Math.max(0, Math.round(Number(coinDiscount) || 0));
+  const appliedCouponDiscount = Math.max(0, Math.round(Number(couponDiscount) || 0));
   const finalTotal =
-    appliedDiscount > 0 && typeof totalBeforeCoins === 'number'
-      ? Math.max(0, Math.round(totalBeforeCoins - appliedDiscount))
-      : Math.round(Number(totalAmount) || 0);
+    typeof totalAmount === 'number'
+      ? Math.max(0, Math.round(totalAmount))
+      : Math.max(0, Math.round((Number(totalBeforeCoins) || (subtotal + deliveryFee)) - appliedDiscount - appliedCouponDiscount));
 
   return (
     <View style={[styles.container, style]}>
@@ -72,6 +77,18 @@ export const OrderPriceSummary: React.FC<OrderPriceSummaryProps> = ({
             </Text>
             <Text style={[styles.value, { color: '#059669', fontWeight: '800' }]}>
               -₹{appliedDiscount}
+            </Text>
+          </View>
+        )}
+
+        {/* Coupon Discount */}
+        {appliedCouponDiscount > 0 && (
+          <View style={styles.row}>
+            <Text style={[styles.label, { color: '#059669', fontWeight: '700' }]}>
+              Coupon Applied{couponCode ? ` (${couponCode})` : ''}
+            </Text>
+            <Text style={[styles.value, { color: '#059669', fontWeight: '800' }]}>
+              -₹{appliedCouponDiscount}
             </Text>
           </View>
         )}

@@ -47,7 +47,8 @@ const CATEGORY_ACCENTS: Record<string, { bg: string; tint: string }> = {
   'Beauty & Fashion': { bg: '#FDF4FF', tint: '#C026D3' },
   Electronics: { bg: '#EFF6FF', tint: '#2563EB' },
   Furniture: { bg: '#FAF5FF', tint: '#7C3AED' },
-  'Gift & Cake': { bg: '#FFF0F6', tint: '#DB2777' }
+  'Gift & Cake': { bg: '#FFF0F6', tint: '#DB2777' },
+  Others: { bg: '#F3F4F6', tint: '#4B5563' }
 };
 
 function normalizeCategoryBucket(rawCategory?: string): string {
@@ -62,6 +63,7 @@ function normalizeCategoryBucket(rawCategory?: string): string {
   if (lower.includes('electronic')) return 'Electronics';
   if (lower.includes('furniture')) return 'Furniture';
   if (lower.includes('gift') || lower.includes('cake')) return 'Gift & Cake';
+  if (lower === 'others' || lower === 'other' || lower === 'general') return 'Others';
   if (lower.includes('food') || lower.includes('snack') || lower.includes('bakery') || lower.includes('dairy')) return 'Food';
   if (lower.includes('grocery') || lower.includes('essential')) return 'Grocery';
   return val;
@@ -96,6 +98,7 @@ export interface CategoriesScreenProps {
   onSearchPress?: () => void;
   onBack?: () => void;
   onTabChange?: (tab: HomeNavTab) => void;
+  isVisible?: boolean;
 }
 
 /**
@@ -125,7 +128,8 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({
   onViewCart,
   onSearchPress,
   onBack,
-  onTabChange
+  onTabChange,
+  isVisible = true
 }) => {
   const insets = useSafeAreaInsets();
   const topInset = Math.max(insets.top, Platform.OS === 'android' ? (StatusBar.currentHeight || 24) : 0);
@@ -144,6 +148,18 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({
   const requestIdRef = useRef<number>(0);
   const inFlightRef = useRef<boolean>(false);
   const scrollRef = useRef<ScrollView>(null);
+  const lastScrollYRef = useRef<number>(0);
+  const wasVisibleRef = useRef<boolean>(isVisible);
+
+  useEffect(() => {
+    if (isVisible && !wasVisibleRef.current && lastScrollYRef.current > 0) {
+      const targetY = lastScrollYRef.current;
+      requestAnimationFrame(() => {
+        scrollRef.current?.scrollTo({ y: targetY, animated: false });
+      });
+    }
+    wasVisibleRef.current = isVisible;
+  }, [isVisible]);
 
   useEffect(() => {
     if (initialCategory) {
@@ -211,13 +227,30 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({
     }
   }, [selectedCategory, sortOption, townId, coords?.lat, coords?.lng]);
 
+  const hasLoadedRef = useRef<boolean>(false);
+  const needsRefreshRef = useRef<boolean>(false);
+  const lastLoadFnRef = useRef(loadCategoryProducts);
+
   useEffect(() => {
-    loadCategoryProducts(1, true, false);
-  }, [loadCategoryProducts]);
+    const loaderChanged = lastLoadFnRef.current !== loadCategoryProducts;
+    lastLoadFnRef.current = loadCategoryProducts;
+    if (!isVisible) {
+      if (loaderChanged || !hasLoadedRef.current) {
+        needsRefreshRef.current = true;
+      }
+      return;
+    }
+    if (!hasLoadedRef.current || loaderChanged || needsRefreshRef.current) {
+      hasLoadedRef.current = true;
+      needsRefreshRef.current = false;
+      loadCategoryProducts(1, true, false);
+    }
+  }, [loadCategoryProducts, isVisible]);
 
   const handleCategoryChange = (cat: string) => {
     setSelectedCategory(cat);
     setPage(1);
+    lastScrollYRef.current = 0;
     scrollRef.current?.scrollTo({ y: 0, animated: true });
   };
 
@@ -236,6 +269,9 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({
 
   const handleScroll = (event: any) => {
     const { layoutMeasurement, contentOffset, contentSize } = event.nativeEvent;
+    if (contentOffset && Number.isFinite(contentOffset.y)) {
+      lastScrollYRef.current = contentOffset.y;
+    }
     const distanceFromBottom = contentSize.height - (layoutMeasurement.height + contentOffset.y);
     if (distanceFromBottom < 360) {
       handleLoadMore();
@@ -366,7 +402,7 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({
               </Text>
             </View>
             <View style={styles.countPill}>
-              <Icon name="grid" size={12} color="#171717" />
+              <Icon name="apps" size={12} color="#171717" />
               <Text style={styles.countPillText}>{categoryDirectory.length}</Text>
             </View>
           </View>

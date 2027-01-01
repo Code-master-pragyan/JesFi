@@ -146,17 +146,21 @@ export const GoogleInAppMap: React.FC<GoogleInAppMapProps> = ({
   const fitMapToBounds = useCallback(
     (ref: React.RefObject<MapView | null>, animated = true) => {
       if (!ref.current || allFitCoordinates.length === 0) return;
-      if (allFitCoordinates.length === 1) {
-        ref.current.animateCamera(
-          { center: allFitCoordinates[0], zoom: 15 },
-          { duration: animated ? 500 : 0 }
-        );
-        return;
+      try {
+        if (allFitCoordinates.length === 1) {
+          ref.current.animateCamera(
+            { center: allFitCoordinates[0], zoom: 15 },
+            { duration: animated ? 500 : 0 }
+          );
+          return;
+        }
+        ref.current.fitToCoordinates(allFitCoordinates, {
+          edgePadding: { top: 64, right: 48, bottom: 64, left: 48 },
+          animated,
+        });
+      } catch {
+        // Ignore transient native map errors during unmount or before layout
       }
-      ref.current.fitToCoordinates(allFitCoordinates, {
-        edgePadding: { top: 64, right: 48, bottom: 64, left: 48 },
-        animated,
-      });
     },
     [allFitCoordinates]
   );
@@ -247,6 +251,7 @@ export const GoogleInAppMap: React.FC<GoogleInAppMapProps> = ({
             description={isStale ? 'Last known location' : 'Live rider location'}
             rotation={isValidNumber(riderLocation?.heading) ? riderLocation!.heading! : 0}
             flat
+            tracksViewChanges={false}
             anchor={{ x: 0.5, y: 0.5 }}
           >
             <View style={styles.riderPin}>
@@ -304,16 +309,18 @@ export const GoogleInAppMap: React.FC<GoogleInAppMapProps> = ({
 
   return (
     <View style={[styles.container, borderless && styles.containerBorderless, style]}>
-      {renderMapContent(mapRef, height)}
+      {!isFullscreen && renderMapContent(mapRef, height)}
 
       <Modal
         visible={isFullscreen}
         animationType="slide"
         onRequestClose={() => setIsFullscreen(false)}
       >
-        <View style={styles.modalSafeArea}>
-          {renderMapContent(fullMapRef, '100%')}
-        </View>
+        {isFullscreen ? (
+          <View style={styles.modalSafeArea}>
+            {renderMapContent(fullMapRef, '100%')}
+          </View>
+        ) : null}
       </Modal>
     </View>
   );

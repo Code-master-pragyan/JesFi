@@ -14,6 +14,8 @@ export interface RiderUser {
     name: string;
     district?: string;
   } | string | null;
+  riderPoints?: number;
+  totalDeliveries?: number;
   isActive: boolean;
 }
 
@@ -84,6 +86,8 @@ export interface DeliveryOrder {
   totalBeforeCoins?: number;
   coinsApplied?: number;
   coinDiscount?: number;
+  couponCode?: string;
+  couponDiscount?: number;
   totalAmount: number;
   status: OrderStatus;
   statusHistory: Array<{
@@ -97,6 +101,8 @@ export interface DeliveryOrder {
     updatedAt?: string;
   }) | null;
   estimatedDeliveryAt?: string | null;
+  deliveredAt?: string | null;
+  pointsEarned?: number;
   payment: {
     method: 'COD' | 'UPI' | string;
     status: 'pending' | 'collected' | 'paid' | string;

@@ -174,6 +174,39 @@ async function runTests() {
     assert.strictEqual(unknownMeta.label, 'Custom Status');
   });
 
+  await it('shoppingSlipService.uploadSlipImage posts to /api/uploads/slip with normalized filename', async () => {
+    let fetchedUrl = null;
+    let fetchedFormData = null;
+    const origFetch = global.fetch;
+    const origFormData = global.FormData;
+    const appended = [];
+    global.FormData = class MockFormData {
+      append(k, v) { appended.push([k, v]); }
+    };
+    global.fetch = async (url, opts) => {
+      fetchedUrl = url;
+      fetchedFormData = opts.body;
+      return {
+        ok: true,
+        json: async () => ({
+          secure_url: 'https://res.cloudinary.com/test/image/upload/slip_e2e.webp',
+          public_id: 'jesfi/shopping-slips/slip_e2e'
+        })
+      };
+    };
+    try {
+      const res = await shoppingSlipService.uploadSlipImage('content://media/external/images/media/98765', 'mock_jwt');
+      assert(fetchedUrl && fetchedUrl.endsWith('/api/uploads/slip'), `Expected /api/uploads/slip, got ${fetchedUrl}`);
+      assert(!fetchedUrl.endsWith('/api/api/uploads/slip'), `Duplicate /api in ${fetchedUrl}`);
+      assert.strictEqual(appended[0][0], 'image');
+      assert(appended[0][1].name.endsWith('.jpg'), `Expected normalized .jpg filename, got ${appended[0][1].name}`);
+      assert.strictEqual(res.secure_url, 'https://res.cloudinary.com/test/image/upload/slip_e2e.webp');
+    } finally {
+      global.fetch = origFetch;
+      global.FormData = origFormData;
+    }
+  });
+
   await it('shoppingSlipService.submitShoppingSlip posts to /slips and validates fields', async () => {
     const res = await shoppingSlipService.submitShoppingSlip(
       {
@@ -210,9 +243,11 @@ async function runTests() {
 
   // 4. UI Components Presentation & Behavior
   console.log('\n--- 4. UI Components Presentation & Behavior ---');
-  await it('SlipImagePicker supports both camera capture and gallery selection', () => {
+  await it('SlipImagePicker supports both camera capture and gallery selection without cropper', () => {
     assert(pickerSrc.includes('launchCameraAsync'), 'Missing launchCameraAsync');
     assert(pickerSrc.includes('launchImageLibraryAsync'), 'Missing launchImageLibraryAsync');
+    assert(pickerSrc.includes('allowsEditing: false'), 'Expected allowsEditing: false to disable native cropper');
+    assert(!pickerSrc.includes('allowsEditing: true'), 'Native cropper (allowsEditing: true) must be disabled');
     assert(pickerSrc.includes('Take Photo'), 'Missing Take Photo CTA');
     assert(pickerSrc.includes('From Gallery'), 'Missing From Gallery CTA');
   });
@@ -224,17 +259,23 @@ async function runTests() {
     assert(pickerSrc.includes('Photo Library Access Required'), 'Missing gallery permission denial handling');
   });
 
-  await it('SlipImagePreview displays selected image thumbnail, change, and remove actions', () => {
+  await it('SlipImagePreview displays selected image thumbnail, Done button, safe-area header, change, and remove actions', () => {
     assert(previewSrc.includes('<Image'), 'Missing Image component in preview');
-    assert(previewSrc.includes('Ready to Upload'), 'Missing ready to upload badge');
+    assert(previewSrc.includes('Done'), 'Missing Done badge/button');
+    assert(previewSrc.includes('insets.top'), 'Missing safe-area top inset for preview modal header');
     assert(previewSrc.includes('onChangeImage'), 'Missing onChangeImage prop');
     assert(previewSrc.includes('onRemoveImage'), 'Missing onRemoveImage prop');
   });
 
-  await it('SlipShopSelector presents multi-store choices with active selection state', () => {
+  await it('SlipShopSelector presents top 10 nearest stores with search bar and See All Stores button', () => {
     assert(shopSelectorSrc.includes('selectedShopId'), 'Missing selectedShopId');
     assert(shopSelectorSrc.includes('onSelectShop'), 'Missing onSelectShop callback');
     assert(shopSelectorSrc.includes('shopCardSelected'), 'Missing shopCardSelected style');
+    assert(shopSelectorSrc.includes('verticalList'), 'Missing verticalList layout');
+    assert(shopSelectorSrc.includes('INITIAL_VISIBLE_LIMIT = 10'), 'Missing 10-store initial limit');
+    assert(shopSelectorSrc.includes('See All Stores'), 'Missing See All Stores button');
+    assert(shopSelectorSrc.includes('searchQuery'), 'Missing search bar state');
+    assert(!shopSelectorSrc.includes('<ScrollView\n        horizontal'), 'Should not render stores in a horizontal ScrollView');
     assert(shopSelectorSrc.includes('Select Fulfilling Store'), 'Missing header title');
   });
 

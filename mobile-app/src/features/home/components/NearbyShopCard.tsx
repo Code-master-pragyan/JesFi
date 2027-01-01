@@ -1,7 +1,6 @@
 import React from 'react';
 import {
   Image,
-  Platform,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -10,7 +9,8 @@ import {
 } from 'react-native';
 import { BRAND_COLORS } from '../../../design-system/theme/colors';
 import { Icon, IconName } from '../../../design-system/components/Navigation/Icon';
-import { ShopItemData, isShopOpenNow } from '../../../services/shopDiscoveryService';
+import { optimizeCloudinaryImageUrl } from '../../../utils/mediaUrl';
+import { ShopItemData, getShopOpenStatus } from '../../../services/shopDiscoveryService';
 
 export interface NearbyShopCardProps {
   shop: ShopItemData;
@@ -47,19 +47,9 @@ export const NearbyShopCard: React.FC<NearbyShopCardProps> = ({
   onPress,
   style
 }) => {
-  const isOperatingHoursOpen = isShopOpenNow(shop.operatingHours);
-  const isAccepting = shop.isAcceptingOrders !== false;
-  const isActive = shop.isActive !== false;
-  const isOpen = isActive && isAccepting && isOperatingHoursOpen;
-
-  let statusLabel = 'Open';
-  if (!isActive) {
-    statusLabel = 'Inactive';
-  } else if (!isAccepting) {
-    statusLabel = 'Closed';
-  } else if (!isOperatingHoursOpen) {
-    statusLabel = 'Closed';
-  }
+  const shopStatus = getShopOpenStatus(shop);
+  const isOpen = shopStatus.isOpen;
+  const statusLabel = shopStatus.label === 'Open Now' ? 'Open' : shopStatus.label;
 
   const categoryIcon = getCategoryIcon(shop.category);
   const imageUri = shop.imageUrl || shop.image;
@@ -82,7 +72,7 @@ export const NearbyShopCard: React.FC<NearbyShopCardProps> = ({
         {/* Shop Avatar / Category Fallback */}
         {imageUri ? (
           <Image
-            source={{ uri: imageUri }}
+            source={{ uri: optimizeCloudinaryImageUrl(imageUri, 720) }}
             style={styles.shopImage}
             resizeMode="cover"
           />
@@ -150,18 +140,7 @@ const styles = StyleSheet.create({
     padding: 13,
     marginRight: 12,
     borderWidth: 1,
-    borderColor: '#E5E7EB',
-    ...Platform.select({
-      ios: {
-        shadowColor: '#000000',
-        shadowOffset: { width: 0, height: 2 },
-        shadowOpacity: 0.06,
-        shadowRadius: 4
-      },
-      android: {
-        elevation: 2
-      }
-    })
+    borderColor: '#E5E7EB'
   },
   topRow: {
     flexDirection: 'row',

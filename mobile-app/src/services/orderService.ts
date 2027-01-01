@@ -73,6 +73,9 @@ export interface CustomerOrderData {
     lng: number;
     updatedAt?: string;
   } | null;
+  customerRating?: number | null;
+  customerReview?: string;
+  ratedAt?: string | null;
   payment: {
     method: string;
     status: string;
@@ -316,6 +319,36 @@ export const orderService = {
       origin: data?.origin,
       destination: data?.destination,
       waypoints: data?.waypoints,
+    };
+  },
+
+  /**
+   * Submits or updates a customer's 1-5 star rating and optional written review for a delivered order.
+   */
+  async rateDeliveredOrder(
+    orderId: string,
+    payload: { rating: number; comment?: string; productId?: string },
+    token: string
+  ): Promise<{ order: CustomerOrderData; rating: number; comment: string }> {
+    if (!token) {
+      throw new Error('Authentication required to submit rating.');
+    }
+    if (!orderId) {
+      throw new Error('Order ID is required.');
+    }
+    const res = await request(
+      `/orders/${orderId}/rate`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      },
+      token
+    );
+    const data = res && res.data ? res.data : res;
+    return {
+      order: data.order,
+      rating: data.rating,
+      comment: data.comment || ''
     };
   }
 };

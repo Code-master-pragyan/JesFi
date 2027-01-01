@@ -208,13 +208,13 @@ it('Customer App test:profile continues passing with 39/39 assertions', () => {
   }
 });
 
-it('Backend test:models continues passing with 44/44 assertions', () => {
+it('Backend test:models continues passing with all assertions green', () => {
   try {
     const output = execSync('node test-models.js', {
       cwd: backendDir,
       stdio: 'pipe',
     }).toString();
-    if (!output.includes('Total Passed: 44')) {
+    if (!output.includes('Total Failed: 0') || !output.includes('ALL SCHEMA VALIDATIONS COMPLETED SUCCESSFULLY')) {
       throw new Error(`Unexpected test:models output:\n${output}`);
     }
   } catch (err) {

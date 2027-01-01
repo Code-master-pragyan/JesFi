@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   ActivityIndicator,
   Dimensions,
@@ -13,6 +13,11 @@ import {
 } from 'react-native';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { ShowcaseBannerData } from '../../../services/showcaseBannerService';
+import {
+  getCloudinaryVideoPosterUrl,
+  optimizeCloudinaryImageUrl,
+  optimizeCloudinaryVideoUrl
+} from '../../../utils/mediaUrl';
 
 const DEFAULT_ASPECT_RATIO = 1.65;
 const AUTO_SCROLL_INTERVAL_MS = 4500;
@@ -21,6 +26,7 @@ export interface HomepageShowcaseBannerProps {
   banners?: ShowcaseBannerData[];
   banner?: ShowcaseBannerData | null;
   onPress?: (banner: ShowcaseBannerData) => void;
+  isVisible?: boolean;
   style?: ViewStyle;
 }
 
@@ -38,23 +44,54 @@ function getFramingTransform(slide: ShowcaseBannerData, width: number, height: n
   return [{ translateX }, { translateY }, { scale: zoom }];
 }
 
+function isVideoSlide(slide?: ShowcaseBannerData | null): boolean {
+  if (!slide?.imageUrl) return false;
+  return (
+    slide.mediaType === 'video' ||
+    /\.(mp4|webm|mov)(\?|$)/i.test(slide.imageUrl) ||
+    slide.imageUrl.startsWith('data:video/')
+  );
+}
+
 const ShowcaseVideoSlide: React.FC<{
   slide: ShowcaseBannerData;
   width: number;
   height: number;
   isActiveSlide: boolean;
-}> = ({ slide, width, height, isActiveSlide }) => {
-  const player = useVideoPlayer(slide.imageUrl, (p) => {
-    p.loop = true;
-    p.muted = true;
-    if (isActiveSlide) {
-      p.play();
+  shouldLoop: boolean;
+  onVideoEnd?: () => void;
+}> = ({ slide, width, height, isActiveSlide, shouldLoop, onVideoEnd }) => {
+  const onVideoEndRef = useRef(onVideoEnd);
+  onVideoEndRef.current = onVideoEnd;
+
+  const optimizedVideoUrl = useMemo(
+    () => optimizeCloudinaryVideoUrl(slide.imageUrl),
+    [slide.imageUrl]
+  );
+
+  const player = useVideoPlayer(
+    optimizedVideoUrl ? { uri: optimizedVideoUrl, useCaching: true } : null,
+    (p) => {
+      p.loop = shouldLoop;
+      p.muted = true;
+      if (isActiveSlide) {
+        p.play();
+      }
     }
-  });
+  );
+
+  useEffect(() => {
+    try {
+      player.loop = shouldLoop;
+    } catch {
+      // Ignore player lifecycle transitions
+    }
+  }, [player, shouldLoop]);
 
   useEffect(() => {
     try {
       if (isActiveSlide) {
+        player.currentTime = 0;
         player.play();
       } else {
         player.pause();
@@ -63,6 +100,34 @@ const ShowcaseVideoSlide: React.FC<{
       // Ignore player lifecycle transitions
     }
   }, [isActiveSlide, player]);
+
+  useEffect(() => {
+    if (shouldLoop) return;
+    let endSub: { remove: () => void } | null = null;
+    let statusSub: { remove: () => void } | null = null;
+    try {
+      endSub = player.addListener('playToEnd', () => {
+        if (isActiveSlide) {
+          onVideoEndRef.current?.();
+        }
+      });
+      statusSub = player.addListener('statusChange', ({ status }) => {
+        if (status === 'error' && isActiveSlide) {
+          onVideoEndRef.current?.();
+        }
+      });
+    } catch {
+      // Ignore player lifecycle listener errors
+    }
+    return () => {
+      try {
+        endSub?.remove();
+        statusSub?.remove();
+      } catch {
+        // Ignore player cleanup errors
+      }
+    };
+  }, [isActiveSlide, player, shouldLoop]);
 
   const transform = getFramingTransform(slide, width, height);
 
@@ -86,16 +151,20 @@ const ShowcaseImageSlide: React.FC<{
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
 
+  const transform = getFramingTransform(slide, width, height);
+  const optimizedImageUrl = useMemo(
+    () => optimizeCloudinaryImageUrl(slide.imageUrl, 1080),
+    [slide.imageUrl]
+  );
+
   if (failed) {
     return <View style={[styles.slideInner, { width, height, backgroundColor: '#F3F4F6' }]} />;
   }
 
-  const transform = getFramingTransform(slide, width, height);
-
   return (
     <View style={[styles.slideInner, { width, height }]}>
       <Image
-        source={{ uri: slide.imageUrl }}
+        source={{ uri: optimizedImageUrl }}
         style={[styles.mediaFill, transform ? { transform } : null]}
         resizeMode="cover"
         onLoad={() => setLoaded(true)}
@@ -123,6 +192,7 @@ export const HomepageShowcaseBanner: React.FC<HomepageShowcaseBannerProps> = ({
   banners,
   banner,
   onPress,
+  isVisible = true,
   style
 }) => {
   const slides = useMemo(() => {
@@ -144,6 +214,31 @@ export const HomepageShowcaseBanner: React.FC<HomepageShowcaseBannerProps> = ({
 
   const aspectRatio = DEFAULT_ASPECT_RATIO;
   const bannerHeight = Math.round(containerWidth / aspectRatio);
+  const activeSlideIsVideo = isVideoSlide(slides[activeIndex]);
+
+  const advanceToNextSlide = useCallback(() => {
+    if (!isVisible || slides.length <= 1 || containerWidth <= 0 || isUserInteractingRef.current) return;
+    const nextRawIdx = scrollIndexRef.current + 1;
+    scrollIndexRef.current = nextRawIdx;
+
+    scrollRef.current?.scrollTo({
+      x: nextRawIdx * containerWidth,
+      animated: true
+    });
+
+    if (nextRawIdx >= slides.length) {
+      setActiveIndex(0);
+      if (snapTimeoutRef.current) clearTimeout(snapTimeoutRef.current);
+      snapTimeoutRef.current = setTimeout(() => {
+        if (!isUserInteractingRef.current) {
+          scrollIndexRef.current = 0;
+          scrollRef.current?.scrollTo({ x: 0, animated: false });
+        }
+      }, 550);
+    } else {
+      setActiveIndex(nextRawIdx);
+    }
+  }, [containerWidth, isVisible, slides.length]);
 
   // Reset scroll position if slides change
   useEffect(() => {
@@ -153,39 +248,24 @@ export const HomepageShowcaseBanner: React.FC<HomepageShowcaseBannerProps> = ({
     scrollRef.current?.scrollTo({ x: 0, animated: false });
   }, [slides.length]);
 
-  // Seamless infinite auto-scroll strictly right-to-left
+  // Auto-advance image slides after 4.5s; video slides wait until playToEnd finishes
   useEffect(() => {
-    if (slides.length <= 1 || containerWidth <= 0) return;
+    if (!isVisible || slides.length <= 1 || containerWidth <= 0 || activeSlideIsVideo) return;
 
-    const timer = setInterval(() => {
-      if (isUserInteractingRef.current) return;
-      const nextRawIdx = scrollIndexRef.current + 1;
-      scrollIndexRef.current = nextRawIdx;
-
-      scrollRef.current?.scrollTo({
-        x: nextRawIdx * containerWidth,
-        animated: true
-      });
-
-      if (nextRawIdx >= slides.length) {
-        setActiveIndex(0);
-        if (snapTimeoutRef.current) clearTimeout(snapTimeoutRef.current);
-        snapTimeoutRef.current = setTimeout(() => {
-          if (!isUserInteractingRef.current) {
-            scrollIndexRef.current = 0;
-            scrollRef.current?.scrollTo({ x: 0, animated: false });
-          }
-        }, 550);
-      } else {
-        setActiveIndex(nextRawIdx);
-      }
+    const timer = setTimeout(() => {
+      advanceToNextSlide();
     }, AUTO_SCROLL_INTERVAL_MS);
 
     return () => {
-      clearInterval(timer);
+      clearTimeout(timer);
+    };
+  }, [activeIndex, activeSlideIsVideo, advanceToNextSlide, containerWidth, isVisible, slides.length]);
+
+  useEffect(() => {
+    return () => {
       if (snapTimeoutRef.current) clearTimeout(snapTimeoutRef.current);
     };
-  }, [slides.length, containerWidth]);
+  }, []);
 
   if (slides.length === 0) {
     return null;
@@ -232,21 +312,28 @@ export const HomepageShowcaseBanner: React.FC<HomepageShowcaseBannerProps> = ({
         >
           {renderedSlides.map((slide, idx) => {
             const logicalIdx = slides.length > 0 ? idx % slides.length : 0;
-            const isVideo =
-              slide.mediaType === 'video' ||
-              /\.(mp4|webm|mov)(\?|$)/i.test(slide.imageUrl) ||
-              slide.imageUrl.startsWith('data:video/');
+            const isVideo = isVideoSlide(slide);
+            const isWrapClone = slides.length > 1 && idx >= slides.length;
+            const isCurrentLogicalSlide = logicalIdx === activeIndex && idx < slides.length;
+            const posterUrl = isVideo ? getCloudinaryVideoPosterUrl(slide.imageUrl) : '';
+            const shouldMountVideo = isVideo && isCurrentLogicalSlide && (!isWrapClone || !posterUrl);
 
-            const mediaElement = isVideo ? (
+            const mediaElement = shouldMountVideo ? (
               <ShowcaseVideoSlide
                 slide={slide}
                 width={containerWidth}
                 height={bannerHeight}
-                isActiveSlide={logicalIdx === activeIndex}
+                isActiveSlide={isVisible && isCurrentLogicalSlide}
+                shouldLoop={slides.length <= 1}
+                onVideoEnd={isCurrentLogicalSlide ? advanceToNextSlide : undefined}
               />
             ) : (
-              <ShowcaseImageSlide slide={slide} width={containerWidth} height={bannerHeight} />
-            );
+              <ShowcaseImageSlide
+                slide={posterUrl ? { ...slide, imageUrl: posterUrl, mediaType: 'image' } : slide}
+                  width={containerWidth}
+                  height={bannerHeight}
+                />
+              );
 
             return onPress || slide.targetUrl ? (
               <TouchableOpacity

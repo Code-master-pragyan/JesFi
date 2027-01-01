@@ -14,6 +14,8 @@ export interface CartItem {
   price: number;
   originalPrice?: number | null;
   unit?: string;
+  variantLabel?: string;
+  colorName?: string;
   category?: string;
   image?: string;
   imageUrl?: string;

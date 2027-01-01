@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import { BRAND_COLORS } from '../../../design-system/theme/colors';
 import { Icon, IconName } from '../../../design-system/components/Navigation/Icon';
+import { optimizeCloudinaryImageUrl } from '../../../utils/mediaUrl';
 import { ShopProductItem } from '../../../services/productDiscoveryService';
 
 export interface ShopProductCardProps {
@@ -87,7 +88,7 @@ export const ShopProductCard: React.FC<ShopProductCardProps> = ({
       <View style={styles.imageContainer}>
         {imageUri ? (
           <Image
-            source={{ uri: imageUri }}
+            source={{ uri: optimizeCloudinaryImageUrl(imageUri, 640) }}
             style={styles.image}
             resizeMode="contain"
           />
@@ -348,6 +349,7 @@ const styles = StyleSheet.create({
   originalPrice: {
     fontSize: 11,
     color: '#9CA3AF',
+    opacity: 0.45,
     textDecorationLine: 'line-through'
   },
   addBtn: {

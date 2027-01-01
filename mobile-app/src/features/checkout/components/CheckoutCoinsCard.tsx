@@ -132,21 +132,13 @@ const styles = StyleSheet.create({
   card: {
     borderRadius: 14,
     padding: 13,
-    marginBottom: 16,
-    borderWidth: 1.5,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.03,
-    shadowRadius: 2,
-    elevation: 1
+    marginBottom: 16
   },
   cardIdle: {
-    backgroundColor: '#FFFBEB',
-    borderColor: '#FDE68A'
+    backgroundColor: '#FFFBEB'
   },
   cardApplied: {
-    backgroundColor: '#ECFDF5',
-    borderColor: '#6EE7B7'
+    backgroundColor: '#ECFDF5'
   },
   topRow: {
     flexDirection: 'row',

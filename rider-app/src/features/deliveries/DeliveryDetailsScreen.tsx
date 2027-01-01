@@ -95,6 +95,7 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
   } | null>(null);
   const [loadingRoute, setLoadingRoute] = useState<boolean>(false);
   const lastRouteRecalcRef = useRef<number>(0);
+  const routeRequestIdRef = useRef<number>(0);
 
   const animateSheetTo = useCallback(
     (targetTop: number, expanded: boolean) => {
@@ -216,23 +217,32 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
   const fetchRoute = useCallback(
     async (explicitCoords?: { lat?: number; lng?: number } | null) => {
       if (!orderId || !order?.deliveryLocation?.lat || !order?.deliveryLocation?.lng) return;
-      const activeCoords = explicitCoords || trackingInfo.currentLocation || order?.riderLocation || null;
+      const reqId = ++routeRequestIdRef.current;
+      let activeCoords = explicitCoords || trackingInfo.currentLocation || order?.riderLocation || null;
+      if (!activeCoords) {
+        activeCoords = await riderLocationService.getCurrentLocation().catch(() => null);
+      }
+      if (reqId !== routeRequestIdRef.current) return;
       setLoadingRoute(true);
       try {
         const data = await riderOrderService.fetchShortestRoute(orderId, activeCoords);
+        if (reqId !== routeRequestIdRef.current) return;
         if (data?.waypoints?.shops) {
           setRouteWaypoints({ shops: data.waypoints.shops });
         }
-        if (data?.route && typeof data.route.distanceKm === 'number' && data.route.distanceKm > 0) {
+        if (data?.route && (data.route.geometry || (typeof data.route.distanceKm === 'number' && data.route.distanceKm >= 0))) {
           setShortestRoute(data.route);
         } else {
           setShortestRoute(null);
         }
       } catch (e) {
+        if (reqId !== routeRequestIdRef.current) return;
         console.warn('[DeliveryDetailsScreen] Shortest route fetch failed:', e);
         setShortestRoute(null);
       } finally {
-        setLoadingRoute(false);
+        if (reqId === routeRequestIdRef.current) {
+          setLoadingRoute(false);
+        }
       }
     },
     [orderId, order?.deliveryLocation?.lat, order?.deliveryLocation?.lng, trackingInfo.currentLocation, order?.riderLocation]
@@ -271,17 +281,12 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
     }
 
     const url = `tel:${cleanPhone}`;
-    Linking.canOpenURL(url)
-      .then((supported) => {
-        if (!supported) {
-          Alert.alert('Dialer Unavailable', `Your device cannot launch dialer for: ${cleanPhone}`);
-        } else {
-          return Linking.openURL(url);
-        }
-      })
-      .catch((err) => {
-        Alert.alert('Dialer Error', err.message || 'Unable to open phone dialer.');
-      });
+    Linking.openURL(url).catch((err) => {
+      Alert.alert(
+        'Dialer Unavailable',
+        err?.message || `Unable to open phone dialer for: ${cleanPhone}`
+      );
+    });
   };
 
   // 1. Confirm Pickup Handler
@@ -418,9 +423,11 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
       try {
         const res = await riderOrderService.getPaymentStatus(order.id);
         if (cancelled) return;
-        const pay = res.data?.payment;
-        const status = pay?.status;
-        const remoteQrStatus = res.data?.qrStatus || pay?.razorpay?.qrStatus;
+        const rawData: any = res.data || {};
+        const pay = rawData.payment;
+        const status = rawData.status || pay?.status;
+        const method = rawData.method || pay?.method || order.payment?.method || 'COD';
+        const remoteQrStatus = rawData.qrStatus || pay?.razorpay?.qrStatus;
 
         if (status === 'collected' || status === 'paid') {
           setUpiPaidSuccess(true);
@@ -430,10 +437,13 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
                   ...prev,
                   payment: {
                     ...prev.payment,
-                    method: pay?.method || prev.payment?.method || 'COD',
+                    method,
                     status,
                     depositStatus: pay?.depositStatus || prev.payment?.depositStatus,
-                    razorpay: pay?.razorpay || prev.payment?.razorpay,
+                    razorpay: pay?.razorpay || {
+                      ...(prev.payment?.razorpay || {}),
+                      paymentId: rawData.paymentReference || prev.payment?.razorpay?.paymentId,
+                    },
                   },
                 }
               : prev
@@ -454,7 +464,8 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
       }
     };
 
-    const interval = setInterval(pollPayment, 4000);
+    pollPayment();
+    const interval = setInterval(pollPayment, 3500);
     return () => {
       cancelled = true;
       clearInterval(interval);
@@ -791,6 +802,9 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
                 {(order.coinDiscount || order.coinsApplied || 0) > 0
                   ? ` - ₹${Math.round(order.coinDiscount || order.coinsApplied || 0)} Coins`
                   : ''}
+                {(order.couponDiscount || 0) > 0
+                  ? ` - ₹${Math.round(order.couponDiscount || 0)} Coupon${order.couponCode ? ` (${order.couponCode})` : ''}`
+                  : ''}
               </Text>
               <Text style={styles.totalValue}>₹{Math.round(order.totalAmount)}</Text>
             </View>
@@ -944,18 +958,45 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
               </View>
             ) : null}
 
-            {order.phone ? (
+            {(order.phone || (order.deliveryLocation?.lat && order.deliveryLocation?.lng)) ? (
               <View style={styles.actionButtonsRow}>
-                <TouchableOpacity
-                  activeOpacity={0.75}
-                  onPress={() => handleCall(order.phone, order.customerName)}
-                  style={styles.secondaryActionBtn}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Call customer ${order.customerName}`}
-                >
-                  <Ionicons name="call" size={16} color={colors.charcoal} />
-                  <Text style={styles.secondaryActionText}>Call Customer</Text>
-                </TouchableOpacity>
+                {order.phone ? (
+                  <TouchableOpacity
+                    activeOpacity={0.75}
+                    onPress={() => handleCall(order.phone, order.customerName)}
+                    style={styles.secondaryActionBtn}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Call customer ${order.customerName}`}
+                  >
+                    <Ionicons name="call" size={16} color={colors.charcoal} />
+                    <Text style={styles.secondaryActionText}>Call Customer</Text>
+                  </TouchableOpacity>
+                ) : null}
+
+                {order.deliveryLocation?.lat && order.deliveryLocation?.lng ? (
+                  <TouchableOpacity
+                    activeOpacity={0.75}
+                    onPress={() =>
+                      riderLocationService
+                        .openTurnByTurnNavigation(
+                          order.deliveryLocation.lat,
+                          order.deliveryLocation.lng,
+                          order.customerName || 'Customer Delivery'
+                        )
+                        .catch((err) =>
+                          Alert.alert('Navigation Error', err?.message || 'Unable to launch Google Maps navigation.')
+                        )
+                    }
+                    style={styles.navActionBtn}
+                    accessibilityRole="button"
+                    accessibilityLabel="Navigate to Customer"
+                  >
+                    <Ionicons name="navigate" size={16} color={colors.charcoal} />
+                    <Text style={styles.secondaryActionText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}>
+                      Navigate to Customer
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
               </View>
             ) : null}
           </View>
@@ -989,8 +1030,9 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
                 loading={actionLoading}
                 disabled={actionLoading}
                 onPress={() => setActiveModal('collect_cod')}
-                icon={<Ionicons name="cash-outline" size={18} color={colors.charcoal} />}
+                icon={<Ionicons name="cash-outline" size={16} color={colors.charcoal} />}
                 style={styles.dualPayHalfBtn}
+                textStyle={styles.dualPayText}
               />
               <TouchableOpacity
                 style={styles.upiQrButton}
@@ -1000,8 +1042,15 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
                 accessibilityRole="button"
                 accessibilityLabel="Pay Online via UPI QR"
               >
-                <Ionicons name="qr-code-outline" size={18} color={colors.white} />
-                <Text style={styles.upiQrButtonText}>Pay Online (UPI QR)</Text>
+                <Ionicons name="qr-code-outline" size={16} color={colors.charcoal} />
+                <Text
+                  style={styles.upiQrButtonText}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.82}
+                >
+                  Pay Online (UPI QR)
+                </Text>
               </TouchableOpacity>
             </View>
           )}
@@ -1180,6 +1229,7 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
                     disabled={actionLoading}
                     onPress={() => setActiveModal(null)}
                     style={styles.modalHalfButton}
+                    textStyle={styles.modalBtnText}
                   />
                   <Button
                     title="Yes, Picked Up"
@@ -1189,6 +1239,7 @@ export const DeliveryDetailsScreen: React.FC<DeliveryDetailsScreenProps> = ({
                     disabled={actionLoading}
                     onPress={executePickup}
                     style={styles.modalHalfButton}
+                    textStyle={styles.modalBtnText}
                   />
                 </View>
               </>
@@ -1658,6 +1709,7 @@ const styles = StyleSheet.create({
     borderColor: colors.borderGrey,
     borderRadius: radii.md,
     paddingVertical: 10,
+    paddingHorizontal: 8,
   },
   navActionBtn: {
     flex: 1,
@@ -1670,6 +1722,7 @@ const styles = StyleSheet.create({
     borderColor: colors.charcoal,
     borderRadius: radii.md,
     paddingVertical: 10,
+    paddingHorizontal: 8,
   },
   secondaryActionText: {
     fontSize: 13,
@@ -1792,22 +1845,31 @@ const styles = StyleSheet.create({
   },
   dualPayHalfBtn: {
     flex: 1,
+    paddingHorizontal: 10,
+    minHeight: 46,
+  },
+  dualPayText: {
+    fontSize: 12.5,
   },
   upiQrButton: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    backgroundColor: colors.charcoal,
+    gap: 5,
+    backgroundColor: colors.white,
+    borderWidth: 1.5,
+    borderColor: colors.charcoal,
     borderRadius: radii.md,
     paddingVertical: 12,
     paddingHorizontal: 10,
+    minHeight: 46,
   },
   upiQrButtonText: {
-    fontSize: 13.5,
+    fontSize: 12.5,
     fontWeight: typography.weights.bold,
-    color: colors.white,
+    color: colors.charcoal,
+    flexShrink: 1,
   },
   deliveredBarWrap: {
     width: '100%',
@@ -2040,6 +2102,10 @@ const styles = StyleSheet.create({
   },
   modalHalfButton: {
     flex: 1,
+    paddingHorizontal: 10,
+  },
+  modalBtnText: {
+    fontSize: 13.5,
   },
 });
 

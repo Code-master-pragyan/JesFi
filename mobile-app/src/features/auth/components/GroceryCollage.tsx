@@ -23,7 +23,7 @@ export const CUBE_BG_COLOR = '#FFFFFF';
 export const ONBOARDING_PRODUCT_ASSETS = {
   onion: require('../../../../assets/products/onboarding/onion.jpg'),
   mustardOil: require('../../../../assets/products/onboarding/276756_16-fortune-fortune-premium-kachi-ghani-pure-mustard-oil.png'),
-  mustardOilJpg: require('../../../../assets/products/onboarding/276756_16-fortune-fortune-premium-kachi-ghani-pure-mustard-oil.jpg'),
+  mustardOilJpg: require('../../../../assets/products/onboarding/276756_16-fortune-fortune-premium-kachi-ghani-pure-mustard-oil.png'),
   rice: require('../../../../assets/products/onboarding/images.jpg'),
   dragonFruit: require('../../../../assets/products/onboarding/images (1).jpg'),
   potato: require('../../../../assets/products/onboarding/22641-3-potato.png'),

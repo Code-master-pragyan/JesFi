@@ -15,6 +15,10 @@
       }
     },
     "production": {
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://api.jesfi.in",
+        "EXPO_PUBLIC_SOCKET_URL": "https://api.jesfi.in"
+      },
       "android": {
         "buildType": "app-bundle"
       }

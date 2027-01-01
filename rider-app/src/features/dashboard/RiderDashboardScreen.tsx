@@ -7,6 +7,7 @@ import {
   RefreshControl,
   TouchableOpacity,
   ActivityIndicator,
+  AppState,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, spacing, typography, radii } from '../../design-system/tokens';
@@ -16,6 +17,7 @@ import { Button } from '../../design-system/Button';
 import { DeliveryOrder } from '../../types';
 import riderOrderService from '../../services/riderOrderService';
 import riderSocketService from '../../services/riderSocketService';
+import riderLocationService from '../../services/riderLocationService';
 import { useAuth } from '../../context/AuthContext';
 
 export interface RiderDashboardScreenProps {
@@ -31,6 +33,46 @@ export const RiderDashboardScreen: React.FC<RiderDashboardScreenProps> = ({
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isBackgroundLocationGranted, setIsBackgroundLocationGranted] = useState<boolean | null>(
+    null
+  );
+
+  const syncBackgroundLocationStatus = useCallback(async (autoPromptIfMissing: boolean) => {
+    try {
+      const perms = await riderLocationService.checkPermissions();
+      setIsBackgroundLocationGranted(perms.backgroundGranted);
+
+      if (!perms.backgroundGranted && autoPromptIfMissing) {
+        await riderLocationService.requestBackgroundPermissions();
+        const updatedPerms = await riderLocationService.checkPermissions();
+        setIsBackgroundLocationGranted(updatedPerms.backgroundGranted);
+      }
+    } catch {
+      // Keep dashboard operational even if permission inspection fails
+    }
+  }, []);
+
+  const handleEnableBackgroundLocationPress = useCallback(async () => {
+    try {
+      await riderLocationService.requestBackgroundPermissions({ forcePrompt: true });
+      const updatedPerms = await riderLocationService.checkPermissions();
+      setIsBackgroundLocationGranted(updatedPerms.backgroundGranted);
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  useEffect(() => {
+    syncBackgroundLocationStatus(true);
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        syncBackgroundLocationStatus(false);
+      }
+    });
+    return () => {
+      sub.remove();
+    };
+  }, [syncBackgroundLocationStatus]);
 
   const fetchTasks = useCallback(async (isPullRefresh = false) => {
     if (isPullRefresh) {
@@ -201,6 +243,30 @@ export const RiderDashboardScreen: React.FC<RiderDashboardScreenProps> = ({
         </View>
         <Badge label={townName} variant="neutral" />
       </View>
+
+      {/* Prominent Background Location Disclosure Banner (shown whenever not yet granted, even with 0 deliveries) */}
+      {isBackgroundLocationGranted === false ? (
+        <View style={styles.bgLocationBanner}>
+          <View style={styles.bgLocationBannerHeader}>
+            <View style={styles.bgLocationIconBox}>
+              <Ionicons name="navigate" size={18} color={colors.charcoal} />
+            </View>
+            <View style={styles.bgLocationTextGroup}>
+              <Text style={styles.bgLocationTitle}>Enable Background Location</Text>
+              <Text style={styles.bgLocationSubtitle}>
+                Required for live delivery tracking, route updates, and nearby order assignments when the app is closed or not in use.
+              </Text>
+            </View>
+          </View>
+          <Button
+            title="Enable Background Location"
+            onPress={handleEnableBackgroundLocationPress}
+            variant="primary"
+            size="sm"
+            style={styles.bgLocationButton}
+          />
+        </View>
+      ) : null}
 
       {/* Error View */}
       {errorMessage ? (
@@ -442,6 +508,47 @@ const styles = StyleSheet.create({
   },
   refreshButton: {
     marginTop: spacing.sm,
+  },
+  bgLocationBanner: {
+    marginHorizontal: spacing.lg,
+    marginTop: spacing.md,
+    padding: spacing.md,
+    backgroundColor: '#FFFBEB',
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    gap: spacing.sm,
+  },
+  bgLocationBannerHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.sm,
+  },
+  bgLocationIconBox: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: colors.primaryYellow,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 2,
+  },
+  bgLocationTextGroup: {
+    flex: 1,
+    gap: 2,
+  },
+  bgLocationTitle: {
+    fontSize: typography.sizes.sm,
+    fontWeight: typography.weights.bold,
+    color: colors.charcoal,
+  },
+  bgLocationSubtitle: {
+    fontSize: typography.sizes.xs,
+    color: colors.textSecondary,
+    lineHeight: 16,
+  },
+  bgLocationButton: {
+    alignSelf: 'stretch',
   },
 });
 

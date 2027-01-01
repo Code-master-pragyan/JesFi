@@ -31,7 +31,7 @@ export const config = {
 
   // App Identity
   appName: 'JesFi Rider',
-  appVersion: '1.0.0',
+  appVersion: '1.0.3',
   bundleId: 'com.jesfi.rider',
 };
 

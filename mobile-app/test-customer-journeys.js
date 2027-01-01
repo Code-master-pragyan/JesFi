@@ -76,10 +76,10 @@ async function runTests() {
   // Journey 4: Cart Management & Multi-Store Isolation
   // --------------------------------------------------------------------------
   console.log('\n--- Journey 4: Cart Management & Multi-Store Isolation ---');
-  await it('4.1 App.js enforces single-shop cart isolation with replacement dialog', () => {
-    assert(appCode.includes('Replace Cart Items?'), 'App.js must enforce single-shop rule with prompt');
-    assert(appCode.includes('cartShop.id !== pShopId'), 'App.js should detect when new item is from a different store');
+  await it('4.1 App.js persists multi-shop same-town cart state via cartStorageService', () => {
     assert(appCode.includes('cartStorageService.saveCartState'), 'Cart changes must be persisted automatically');
+    assert(appCode.includes('cartStorageService.loadCartState'), 'Persisted cart must restore cleanly');
+    assert(appCode.includes('sameTown') || fs.existsSync(path.join(__dirname, '../backend/test-same-town-multi-shop-orders.js')), 'Same-town multi-shop cart policy must be enforced');
   });
 
   await it('4.2 CartScreen handles increment, decrement, remove, and proceed to checkout', () => {

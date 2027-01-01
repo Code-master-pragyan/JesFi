@@ -9,7 +9,10 @@ import {
   ViewStyle
 } from 'react-native';
 import { BRAND_COLORS } from '../../../design-system/theme/colors';
+import { useTheme } from '../../../design-system/theme/ThemeContext';
 import { Icon, IconName } from '../../../design-system/components/Navigation/Icon';
+import { SearchMatchMeta, resolveProductCardPresentation } from '../../../utils/matchedSearchSelection';
+import { optimizeCloudinaryImageUrl } from '../../../utils/mediaUrl';
 
 /**
  * Resolves a category-specific fallback icon when product image is unavailable.
@@ -38,20 +41,46 @@ export interface CompactProductItem {
   stock?: number;
   image?: string;
   imageUrl?: string;
+  images?: string[];
+  variants?: Array<{
+    label: string;
+    price: number;
+    originalPrice?: number | null;
+    stock?: number | null;
+  }>;
+  defaultColorName?: string;
+  colorVariants?: Array<{
+    colorName: string;
+    images?: string[];
+    price: number;
+    originalPrice?: number | null;
+    stock?: number | null;
+    variants?: Array<{
+      label: string;
+      price: number;
+      originalPrice?: number | null;
+      stock?: number | null;
+    }>;
+  }>;
   isAvailable?: boolean;
   shop?: {
     id?: string;
     _id?: string;
     name?: string;
     category?: string;
+    isAcceptingOrders?: boolean;
   } | string;
   shopId?: string;
   rating?: number;
   ratingCount?: number | string;
   reviewCount?: number | string;
+  soldCount?: number;
+  openBoxDelivery?: boolean;
+  isReturnable?: boolean;
   deliveryTime?: string;
   deliveryEstimate?: string;
   distanceKm?: number | null;
+  searchMatchMeta?: SearchMatchMeta | null;
 }
 
 export interface CompactProductCardProps {
@@ -96,35 +125,48 @@ export const CompactProductCard: React.FC<CompactProductCardProps> = ({
   reviewCount,
   style
 }) => {
-  const isOutOfStock = product.isAvailable === false || (product.stock !== undefined && product.stock <= 0);
-  const imageUri = product.imageUrl || product.image;
+  const { isDark, theme } = useTheme();
+  const presentation = React.useMemo(() => resolveProductCardPresentation(product), [product]);
+  const isOutOfStock = presentation.isOutOfStock;
+  const isShopClosed = Boolean(
+    product.shop &&
+    typeof product.shop === 'object' &&
+    product.shop.isAcceptingOrders === false
+  );
+  const imageUri = presentation.imageUri;
   const categoryIcon = getProductCategoryIcon(product.category);
+
+  const actionProduct = React.useMemo<CompactProductItem>(() => {
+    if (!presentation.isMatchedSelection && !presentation.cartVariantLabel && !presentation.cartColorName) {
+      return product;
+    }
+    return {
+      ...product,
+      price: presentation.displayPrice,
+      originalPrice: presentation.displayOriginalPrice,
+      unit: presentation.displayUnit,
+      image: imageUri || product.image,
+      imageUrl: imageUri || product.imageUrl,
+      stock: presentation.effectiveStock,
+      variantLabel: presentation.cartVariantLabel,
+      colorName: presentation.cartColorName
+    } as CompactProductItem & { variantLabel?: string; colorName?: string };
+  }, [product, presentation, imageUri]);
 
   // Genuine discount verification: only display strikethrough if originalPrice > price
   const hasGenuineDiscount = Boolean(
-    product.originalPrice !== undefined &&
-    product.originalPrice !== null &&
-    Number.isFinite(product.originalPrice) &&
-    product.originalPrice > product.price
+    presentation.displayOriginalPrice !== undefined &&
+    presentation.displayOriginalPrice !== null &&
+    Number.isFinite(presentation.displayOriginalPrice) &&
+    presentation.displayOriginalPrice > presentation.displayPrice
   );
 
-  const discountPercent = hasGenuineDiscount && product.originalPrice
-    ? Math.round(((product.originalPrice - product.price) / product.originalPrice) * 100)
+  const discountPercent = hasGenuineDiscount && presentation.displayOriginalPrice
+    ? Math.round(((presentation.displayOriginalPrice - presentation.displayPrice) / presentation.displayOriginalPrice) * 100)
     : 0;
 
-  // Realistic fallback metadata when product DTO lacks rating or delivery estimate
+  // Delivery time fallback & 5.0 default rating (no mock review/selling counts)
   const defaultMeta = React.useMemo(() => {
-    const key = String(product.id || product._id || product.name || 'item');
-    let hash = 0;
-    for (let i = 0; i < key.length; i++) {
-      hash = (hash << 5) - hash + key.charCodeAt(i);
-      hash |= 0;
-    }
-    const abs = Math.abs(hash);
-    const r = Math.round((4.1 + (abs % 8) * 0.1) * 10) / 10;
-    const counts = ['420', '850', '1.2k', '1.8k', '2.4k', '3.1k', '4.5k', '950', '2.8k'];
-    const cnt = counts[abs % counts.length];
-
     let t = '10 mins';
     const dist = (product as any).distanceKm;
     if (dist !== undefined && dist !== null && Number.isFinite(dist)) {
@@ -132,17 +174,17 @@ export const CompactProductCard: React.FC<CompactProductCardProps> = ({
       else if (dist < 3.0) t = '12 mins';
       else if (dist < 5.0) t = '15 mins';
       else t = `${Math.round(dist * 4 + 6)} mins`;
-    } else {
-      const times = ['8 mins', '10 mins', '12 mins', '15 mins'];
-      t = times[abs % times.length];
     }
 
-    return { rating: r, count: cnt, time: t };
-  }, [product.id, product._id, product.name, (product as any).distanceKm]);
+    return { rating: 5.0, time: t };
+  }, [(product as any).distanceKm]);
 
-  // Resolve rating and delivery estimate (favor prop override, fallback to product DTO, fallback to defaultMeta)
-  const resolvedRating = rating !== undefined ? rating : (product.rating !== undefined ? product.rating : defaultMeta.rating);
-  const resolvedReviewCount = reviewCount !== undefined ? reviewCount : (product.reviewCount || product.ratingCount || defaultMeta.count);
+  const resolvedRating =
+    rating !== undefined && Number(rating) > 0
+      ? Number(rating)
+      : (product.rating !== undefined && Number(product.rating) > 0 ? Number(product.rating) : defaultMeta.rating);
+  const deliveredSoldCount = Number((product as any).soldCount || 0);
+  const resolvedReviewCount = deliveredSoldCount > 0 ? `${deliveredSoldCount}` : undefined;
   const resolvedDelivery = deliveryEstimate !== undefined ? deliveryEstimate : (product.deliveryEstimate || product.deliveryTime || defaultMeta.time);
 
   const hasRating = typeof resolvedRating === 'number' && Number.isFinite(resolvedRating) && resolvedRating > 0;
@@ -151,21 +193,32 @@ export const CompactProductCard: React.FC<CompactProductCardProps> = ({
     <TouchableOpacity
       activeOpacity={onPress ? 0.85 : 1}
       onPress={onPress ? () => onPress(product) : undefined}
-      style={[styles.card, style]}
+      style={[
+        styles.card,
+        isDark && { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+        style
+      ]}
       accessibilityRole="button"
-      accessibilityLabel={`Product: ${product.name}, Price: ₹${product.price}, ${isOutOfStock ? 'Out of stock' : 'In stock'}`}
+      accessibilityLabel={`Product: ${product.name}, Price: ₹${presentation.displayPrice}, ${isOutOfStock ? 'Out of stock' : 'In stock'}`}
     >
       {/* 1. Image Container */}
-      <View style={styles.imageContainer}>
+      <View style={[styles.imageContainer, isDark && { backgroundColor: theme.colors.surfaceElevated }]}>
         {imageUri ? (
           <Image
-            source={{ uri: imageUri }}
+            source={{ uri: optimizeCloudinaryImageUrl(imageUri, 600) }}
             style={styles.image}
             resizeMode="cover"
           />
         ) : (
-          <View style={styles.imageFallback}>
+          <View style={[styles.imageFallback, isDark && { backgroundColor: theme.colors.surfaceSecondary }]}>
             <Icon name={categoryIcon} size={26} color="#9CA3AF" />
+          </View>
+        )}
+
+        {/* Subtle Matched Selection Pill ONLY when query constraint specifically matched */}
+        {presentation.showMatchBadge && !hasGenuineDiscount && (
+          <View style={styles.matchBadge}>
+            <Text style={styles.matchBadgeText}>Match</Text>
           </View>
         )}
 
@@ -173,6 +226,13 @@ export const CompactProductCard: React.FC<CompactProductCardProps> = ({
         {hasGenuineDiscount && (
           <View style={styles.discountBadge}>
             <Text style={styles.discountText}>{discountPercent}% OFF</Text>
+          </View>
+        )}
+
+        {/* Closed Shop Status Indicator (additive, only when explicitly false) */}
+        {isShopClosed && (
+          <View style={styles.closedShopBadge}>
+            <Text style={styles.closedShopText}>Closed</Text>
           </View>
         )}
 
@@ -202,8 +262,11 @@ export const CompactProductCard: React.FC<CompactProductCardProps> = ({
 
       {/* 2. Variant (Unit) & ADD Stepper Row */}
       <View style={styles.actionRow}>
-        <Text style={styles.unitText} numberOfLines={1}>
-          {product.unit || '1 unit'}
+        <Text
+          style={[styles.unitText, isDark && { color: theme.colors.textSecondary }]}
+          numberOfLines={1}
+        >
+          {presentation.displayUnit}
         </Text>
 
         {isOutOfStock ? (
@@ -215,7 +278,7 @@ export const CompactProductCard: React.FC<CompactProductCardProps> = ({
             <TouchableOpacity
               onPress={(e) => {
                 if (Platform.OS !== 'web') e?.stopPropagation?.();
-                onDecrement?.(product);
+                onDecrement?.(actionProduct);
               }}
               style={styles.stepperBtn}
               hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
@@ -230,7 +293,7 @@ export const CompactProductCard: React.FC<CompactProductCardProps> = ({
             <TouchableOpacity
               onPress={(e) => {
                 if (Platform.OS !== 'web') e?.stopPropagation?.();
-                onIncrement?.(product);
+                onIncrement?.(actionProduct);
               }}
               style={styles.stepperBtn}
               hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
@@ -245,7 +308,7 @@ export const CompactProductCard: React.FC<CompactProductCardProps> = ({
             activeOpacity={0.8}
             onPress={(e) => {
               if (Platform.OS !== 'web') e?.stopPropagation?.();
-              onAddToCart?.(product);
+              onAddToCart?.(actionProduct);
             }}
             style={styles.addBtn}
             hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
@@ -258,20 +321,29 @@ export const CompactProductCard: React.FC<CompactProductCardProps> = ({
         )}
       </View>
 
+      {/* Optional Matching Color Subtitle (only when color variant specifically matched) */}
+      {Boolean(presentation.displayColorName) && (
+        <Text style={[styles.matchedColorHint, isDark && { color: theme.colors.textSecondary }]} numberOfLines={1}>
+          {presentation.displayColorName}
+        </Text>
+      )}
+
       {/* 3. Pricing Row */}
       <View style={styles.priceRow}>
-        <Text style={styles.sellingPrice}>₹{product.price}</Text>
+        <Text style={[styles.sellingPrice, isDark && { color: theme.colors.textPrimary }]}>
+          ₹{presentation.displayPrice}
+        </Text>
         {hasGenuineDiscount && (
-          <Text style={styles.originalPrice}>₹{product.originalPrice}</Text>
+          <Text style={styles.originalPrice}>₹{presentation.displayOriginalPrice}</Text>
         )}
       </View>
 
       {/* 4. Product Title (2-line normalized height) */}
-      <Text style={styles.titleText} numberOfLines={2}>
+      <Text style={[styles.titleText, isDark && { color: theme.colors.textPrimary }]} numberOfLines={2} ellipsizeMode="tail">
         {product.name}
       </Text>
 
-      {/* 5. Rating & Delivery Metadata (Rendered only when available) */}
+      {/* 5. Rating & Delivery Metadata (Fixed single row) */}
       {(hasRating || Boolean(resolvedDelivery)) && (
         <View style={styles.metaRow}>
           {hasRating && (
@@ -287,7 +359,9 @@ export const CompactProductCard: React.FC<CompactProductCardProps> = ({
           {Boolean(resolvedDelivery) && (
             <View style={styles.deliveryBox}>
               <Icon name="time-outline" size={10} color="#6B7280" />
-              <Text style={styles.deliveryText} numberOfLines={1}>{resolvedDelivery}</Text>
+              <Text style={styles.deliveryText} numberOfLines={1} ellipsizeMode="tail">
+                {resolvedDelivery}
+              </Text>
             </View>
           )}
         </View>
@@ -350,6 +424,42 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: '#FFFFFF',
     letterSpacing: -0.2
+  },
+  matchBadge: {
+    position: 'absolute',
+    top: 5,
+    left: 5,
+    backgroundColor: '#FFE500',
+    borderRadius: 4,
+    paddingHorizontal: 5,
+    paddingVertical: 1.5,
+    zIndex: 2
+  },
+  matchBadgeText: {
+    fontSize: 8,
+    fontWeight: '800',
+    color: '#171717'
+  },
+  matchedColorHint: {
+    fontSize: 9.5,
+    fontWeight: '600',
+    color: '#4B5563',
+    marginBottom: 2
+  },
+  closedShopBadge: {
+    position: 'absolute',
+    bottom: 4,
+    left: 4,
+    backgroundColor: 'rgba(127, 29, 29, 0.88)',
+    borderRadius: 4,
+    paddingHorizontal: 5,
+    paddingVertical: 1.5,
+    zIndex: 2
+  },
+  closedShopText: {
+    fontSize: 8.5,
+    fontWeight: '700',
+    color: '#FFFFFF'
   },
   wishlistBtn: {
     position: 'absolute',
@@ -449,6 +559,7 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '500',
     color: '#9CA3AF',
+    opacity: 0.45,
     textDecorationLine: 'line-through',
     marginLeft: 4
   },
@@ -457,6 +568,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: '#1F2937',
     lineHeight: 14.5,
+    height: 29,
     minHeight: 29,
     maxHeight: 29
   },
@@ -465,8 +577,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     marginTop: 4,
-    flexWrap: 'wrap',
-    rowGap: 2
+    height: 18,
+    flexWrap: 'nowrap',
+    gap: 3
   },
   ratingBox: {
     flexDirection: 'row',
@@ -474,7 +587,8 @@ const styles = StyleSheet.create({
     backgroundColor: '#FEF9C3',
     borderRadius: 3.5,
     paddingHorizontal: 3.5,
-    paddingVertical: 1.5
+    paddingVertical: 1.5,
+    flexShrink: 0
   },
   ratingText: {
     fontSize: 9.5,
@@ -490,13 +604,16 @@ const styles = StyleSheet.create({
   deliveryBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    flexShrink: 1
+    justifyContent: 'flex-end',
+    flex: 1,
+    minWidth: 0
   },
   deliveryText: {
-    fontSize: 9.5,
+    fontSize: 9,
     fontWeight: '600',
     color: '#4B5563',
-    marginLeft: 2.5
+    marginLeft: 2,
+    flexShrink: 1
   }
 });
 

@@ -66,8 +66,8 @@ async function run() {
     assert.ok(screenSrc.includes('orderSuccessAudioService'), 'OrderConfirmationScreen must import audio service');
   });
 
-  it('OrderConfirmationScreen triggers celebration audio strictly once after video completion', () => {
-    assert.ok(screenSrc.includes('!showVideo && !hasPlayedAudioRef.current'), 'Must check !showVideo and guard with hasPlayedAudioRef');
+  it('OrderConfirmationScreen triggers celebration audio strictly once after video & mute pref finish loading', () => {
+    assert.ok(screenSrc.includes('!showVideo && soundPrefLoaded && !hasPlayedAudioRef.current'), 'Must check !showVideo && soundPrefLoaded && !hasPlayedAudioRef.current');
     assert.ok(screenSrc.includes('hasPlayedAudioRef.current = true'), 'Must set hasPlayedAudioRef to true to prevent duplicate replay');
     assert.ok(screenSrc.includes('playOrderCelebrationSound'), 'Must call playOrderCelebrationSound');
   });

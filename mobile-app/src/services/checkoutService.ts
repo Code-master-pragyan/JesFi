@@ -22,7 +22,7 @@ export interface OrderItemLine {
 export interface CreateOrderPayload {
   shopId?: string;
   shopIds?: string[];
-  items: { productId: string; quantity: number; shopId?: string }[];
+  items: { productId: string; quantity: number; shopId?: string; variantLabel?: string; colorName?: string }[];
   customerName: string;
   phone: string;
   address: string;
@@ -30,6 +30,7 @@ export interface CreateOrderPayload {
   instructions?: string;
   applyCoins?: boolean;
   coinsToRedeem?: number;
+  couponCode?: string;
   paymentMethod?: 'UPI' | 'COD';
 }
 
@@ -51,7 +52,13 @@ export interface RazorpayVerificationPayload {
 export interface OrderPaymentStatusData {
   orderId: string;
   orderNumber?: string;
+  orderStatus?: string;
+  method?: string;
   status: string;
+  amount?: number;
+  isEligibleForFulfillment?: boolean;
+  paidAt?: string | null;
+  paymentReference?: string | null;
   payment?: {
     method?: string;
     status?: string;
@@ -101,6 +108,8 @@ export interface CreatedOrderData {
   totalBeforeCoins?: number;
   coinsApplied?: number;
   coinDiscount?: number;
+  couponCode?: string;
+  couponDiscount?: number;
   coinsEarned?: number;
   updatedCoinBalance?: number;
   totalAmount: number;
@@ -209,40 +218,88 @@ export interface DeliveryFeePreviewResult {
   deliveryFee: number;
   distanceKm: number;
   ratePerKm: number;
+  defaultFixedFee?: number;
+  isFixedDeliveryFee?: boolean;
+  pricingMode?: 'fixed' | 'per_km';
+  fixedFeeCategory?: string | null;
   isAvailable?: boolean;
   isOutOfZone?: boolean;
   message?: string;
 }
 
 /**
- * Mirrors server coin-earning tiers based on order item subtotal:
- * - Below ₹50 -> 2 coins
- * - ₹50 to ₹99.99 -> 3 coins
- * - ₹100 to ₹199.99 -> 4 coins
- * - ₹200+ -> 5 coins
+ * Mirrors server coin-earning rule: 1 JesFi Coin per ₹100 (₹100 -> 1, ₹200 -> 2, ₹300 -> 3).
  */
 export function calculateEarnedCoinsPreview(subtotal: number): number {
   const amount = Number(subtotal) || 0;
-  if (amount <= 0) return 0;
-  if (amount < 50) return 2;
-  if (amount < 100) return 3;
-  if (amount < 200) return 4;
-  return 5;
+  if (amount < 100) return 0;
+  return Math.floor(amount / 100);
 }
 
 /**
  * Stage 3.3.3 — Checkout & Delivery Service
  * Encapsulates order creation, address retrieval, GPS acquisition, and serviceability checks.
  */
+let cachedClientRatePerKm: number | null = null;
+let cachedClientRateAt = 0;
+const CLIENT_RATE_TTL_MS = 15 * 1000;
+
 export const checkoutService = {
   /**
-   * Submits a new Cash on Delivery order to backend (/api/orders).
+   * Fetches the active platform delivery fee rate per km (₹/km) with 15s cache.
+   */
+  async getDeliveryRate(forceRefresh = false): Promise<number> {
+    const now = Date.now();
+    if (!forceRefresh && cachedClientRatePerKm !== null && now - cachedClientRateAt < CLIENT_RATE_TTL_MS) {
+      return cachedClientRatePerKm;
+    }
+    try {
+      const response = await request('/orders/delivery-rate', { method: 'GET' });
+      const parsed = Number(response?.data?.ratePerKm);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        cachedClientRatePerKm = parsed;
+        cachedClientRateAt = Date.now();
+        return parsed;
+      }
+    } catch (err: any) {
+      console.warn('[CheckoutService] Failed to fetch delivery rate:', err?.message);
+    }
+    return cachedClientRatePerKm !== null ? cachedClientRatePerKm : 8;
+  },
+  /**
+   * Reconciles whether an order with `idempotencyKey` was already committed on the backend
+   * after a network drop or request timeout.
+   */
+  async reconcileOrderByIdempotencyKey(
+    idempotencyKey: string,
+    token: string
+  ): Promise<CreatedOrderData | null> {
+    if (!idempotencyKey || !token) return null;
+    try {
+      const res = await request(
+        `/orders/reconcile-idempotency?key=${encodeURIComponent(idempotencyKey)}`,
+        { method: 'GET', timeoutMs: 12000 },
+        token
+      );
+      if (res?.success && res?.found && res?.data) {
+        return res.data as CreatedOrderData;
+      }
+    } catch {
+      // Best-effort reconciliation; caller handles original error if unconfirmed
+    }
+    return null;
+  },
+
+  /**
+   * Submits a new Cash on Delivery or UPI order to backend (/api/orders).
+   * Uses a 30s timeout and automatic idempotency reconciliation on weak-network drops
+   * so an order committed on the server is never reported as failed to the customer.
    */
   async createOrder(
     payload: CreateOrderPayload,
     token: string,
     idempotencyKey?: string
-  ): Promise<{ success: boolean; message: string; data: CreatedOrderData }> {
+  ): Promise<{ success: boolean; message: string; data: CreatedOrderData; recovered?: boolean }> {
     if (!token) {
       throw new Error('Please sign in to place your order.');
     }
@@ -259,13 +316,34 @@ export const checkoutService = {
       throw new Error('Valid delivery GPS coordinates are required.');
     }
 
-    const response = await request('/orders', {
-      method: 'POST',
-      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
-      body: JSON.stringify(payload)
-    }, token);
+    try {
+      const response = await request('/orders', {
+        method: 'POST',
+        timeoutMs: 30000,
+        headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+        body: JSON.stringify(payload)
+      }, token);
 
-    return response;
+      return response;
+    } catch (err: any) {
+      const isTransientGateway = err?.status === 502 || err?.status === 503 || err?.status === 504;
+      const isTransientNetworkOrTimeout = Boolean(err?.isNetworkError || err?.isTimeout || isTransientGateway);
+      if (isTransientNetworkOrTimeout && idempotencyKey) {
+        for (const delayMs of [1200, 2000]) {
+          await new Promise((r) => setTimeout(r, delayMs));
+          const recovered = await this.reconcileOrderByIdempotencyKey(idempotencyKey, token);
+          if (recovered) {
+            return {
+              success: true,
+              recovered: true,
+              message: 'Order confirmed successfully.',
+              data: recovered
+            };
+          }
+        }
+      }
+      throw err;
+    }
   },
 
   /**
@@ -279,12 +357,14 @@ export const checkoutService = {
     if (!orderId) throw new Error('Order ID is required to initiate UPI payment.');
 
     return request(`/orders/${encodeURIComponent(orderId)}/razorpay-order`, {
-      method: 'POST'
+      method: 'POST',
+      timeoutMs: 25000
     }, token);
   },
 
   /**
    * Verifies a Razorpay Standard Checkout payment signature with the backend.
+   * Retries on transient network/timeout errors so captured UPI payments are confirmed reliably.
    */
   async verifyRazorpayPayment(
     orderId: string,
@@ -294,10 +374,26 @@ export const checkoutService = {
     if (!token) throw new Error('Authentication required to verify payment.');
     if (!orderId) throw new Error('Order ID is required to verify payment.');
 
-    return request(`/orders/${encodeURIComponent(orderId)}/verify-payment`, {
-      method: 'POST',
-      body: JSON.stringify(verificationPayload)
-    }, token);
+    const retryDelays = [1200, 2000];
+    let lastErr: any;
+    for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+      try {
+        return await request(`/orders/${encodeURIComponent(orderId)}/verify-payment`, {
+          method: 'POST',
+          timeoutMs: 25000,
+          body: JSON.stringify(verificationPayload)
+        }, token);
+      } catch (err: any) {
+        lastErr = err;
+        const isTransientGateway = err?.status === 502 || err?.status === 503 || err?.status === 504;
+        const isTransient = Boolean(err?.isNetworkError || err?.isTimeout || isTransientGateway);
+        if (!isTransient || attempt >= retryDelays.length) {
+          throw err;
+        }
+        await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+      }
+    }
+    throw lastErr;
   },
 
   /**
@@ -313,6 +409,51 @@ export const checkoutService = {
     return request(`/orders/${encodeURIComponent(orderId)}/payment-status`, {
       method: 'GET'
     }, token);
+  },
+
+  /**
+   * Cancels an unpaid awaiting_payment UPI checkout draft when the customer explicitly
+   * cancels the UPI payment sheet, immediately releasing reserved stock/coins.
+   */
+  async cancelUnpaidUpiOrder(
+    orderId: string,
+    token: string,
+    reason = 'Customer cancelled UPI payment'
+  ): Promise<boolean> {
+    if (!token || !orderId) return false;
+    try {
+      await request(`/orders/${encodeURIComponent(orderId)}/cancel`, {
+        method: 'POST',
+        timeoutMs: 12000,
+        body: JSON.stringify({ reason })
+      }, token);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+
+  /**
+   * Validates a 6-character uppercase coupon code for the authenticated customer.
+   */
+  async validateCoupon(
+    code: string,
+    token: string
+  ): Promise<{ code: string; discountAmount: number; message?: string }> {
+    if (!token) throw new Error('Please sign in to apply a coupon code.');
+    const normalized = String(code || '').trim().toUpperCase();
+    const res = await request('/coupons/validate', {
+      method: 'POST',
+      body: JSON.stringify({ code: normalized })
+    }, token);
+    if (!res?.success || !res?.data) {
+      throw new Error(res?.message || 'Invalid or unavailable coupon code.');
+    }
+    return {
+      code: res.data.code,
+      discountAmount: Number(res.data.discountAmount) || 0,
+      message: res.message
+    };
   },
 
   /**
@@ -435,11 +576,18 @@ export const checkoutService = {
         method: 'GET'
       }, token);
       if (response && response.success && response.data) {
-        const isOutOfZone = response.data.distanceKm > 20 || response.data.isAvailable === false;
+        const isOutOfZone = response.data.isAvailable === false;
+        const activeRate = typeof response.data.ratePerKm === 'number' ? response.data.ratePerKm : 8;
+        cachedClientRatePerKm = activeRate;
+        cachedClientRateAt = Date.now();
         return {
           deliveryFee: isOutOfZone ? 0 : Math.round(response.data.deliveryFee),
           distanceKm: response.data.distanceKm,
-          ratePerKm: typeof response.data.ratePerKm === 'number' ? response.data.ratePerKm : 0, // TODO: Restore fallback to 8 after payment testing
+          ratePerKm: activeRate,
+          defaultFixedFee: typeof response.data.defaultFixedFee === 'number' ? response.data.defaultFixedFee : undefined,
+          isFixedDeliveryFee: Boolean(response.data.isFixedDeliveryFee),
+          pricingMode: response.data.pricingMode === 'per_km' ? 'per_km' : 'fixed',
+          fixedFeeCategory: response.data.fixedFeeCategory || null,
           isAvailable: !isOutOfZone,
           isOutOfZone
         };
@@ -449,14 +597,15 @@ export const checkoutService = {
         return {
           deliveryFee: 0,
           distanceKm: err?.data?.distanceKm || 0,
-          ratePerKm: 0, // TODO: Restore to 8 after payment testing
+          ratePerKm: cachedClientRatePerKm !== null ? cachedClientRatePerKm : 8,
           isAvailable: false,
           isOutOfZone: true,
-          message: err?.data?.message || 'Selected delivery address is outside our 20 km bike delivery zone.'
+          message: err?.data?.message || 'Selected delivery address is outside our delivery zone.'
         };
       }
       console.warn('[CheckoutService] Failed to preview delivery fee from backend:', err?.message);
+      throw err;
     }
-    return { deliveryFee: 0, distanceKm: 0, ratePerKm: 0, isAvailable: true, isOutOfZone: false }; // TODO: Restore ratePerKm to 8 after payment testing
+    throw new Error('Delivery fee preview unavailable');
   }
 };

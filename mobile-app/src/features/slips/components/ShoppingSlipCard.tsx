@@ -8,6 +8,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { ShoppingSlipData, getSlipStatusMeta } from '../../../services/shoppingSlipService';
+import { optimizeCloudinaryImageUrl } from '../../../utils/mediaUrl';
 
 interface ShoppingSlipCardProps {
   slip: ShoppingSlipData;
@@ -71,7 +72,7 @@ export const ShoppingSlipCard: React.FC<ShoppingSlipCardProps> = ({ slip, onPres
         <View style={styles.thumbnailWrapper}>
           {slip.imageUrl ? (
             <Image
-              source={{ uri: slip.imageUrl }}
+              source={{ uri: optimizeCloudinaryImageUrl(slip.imageUrl, 320) }}
               style={styles.thumbnail}
               resizeMode="cover"
             />

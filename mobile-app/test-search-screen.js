@@ -100,8 +100,8 @@ it("App.js renders SearchScreen when tab === 'search'", () => {
     'App.js must mount <SearchScreen'
   );
   assert(
-    appJsContent.includes("onBack={() => setTab('home')}"),
-    'SearchScreen must feature back navigation returning to home'
+    appJsContent.includes("onBack={() => goBack('home')}") || appJsContent.includes("onBack={() => setTab('home')}"),
+    'SearchScreen must feature history-aware or fallback back navigation returning to home'
   );
   assert(
     appJsContent.includes("onViewCart={() => setTab('cart')}"),
@@ -120,7 +120,7 @@ it("Backend declares dedicated GET /api/products/suggestions endpoint", () => {
     'Missing /suggestions route in backend/src/routes/products.js'
   );
   assert(
-    backendSrc.includes('String(q).trim().length < 2') || backendSrc.includes('q.trim().length < 2'),
+    backendSrc.includes('qCheck.value.length < 2') || backendSrc.includes('String(q).trim().length < 2') || backendSrc.includes('q.trim().length < 2'),
     'Suggestions must require minimum 2 characters'
   );
 });
@@ -138,7 +138,7 @@ it("Backend suggestions endpoint sanitizes costPrice and enriches nearest distan
 
 it("Backend GET /api/products supports distance_asc sorting and multi-shop search", () => {
   assert(
-    backendSrc.includes("sort === 'distance_asc'"),
+    backendSrc.includes("cleanSort === 'distance_asc'") || backendSrc.includes("sort === 'distance_asc'"),
     'Backend must support sort=distance_asc'
   );
   assert(

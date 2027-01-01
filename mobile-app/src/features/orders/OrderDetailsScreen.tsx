@@ -1,13 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
+  Keyboard,
+  Modal,
   Platform,
   SafeAreaView,
   ScrollView,
   StatusBar,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
   ViewStyle
@@ -50,6 +52,40 @@ export const OrderDetailsScreen: React.FC<OrderDetailsScreenProps> = ({
   const [isLoading, setIsLoading] = useState<boolean>(!initialOrderData);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isCancelling, setIsCancelling] = useState<boolean>(false);
+  const [cancelModalVisible, setCancelModalVisible] = useState<boolean>(false);
+  const [cancelBanner, setCancelBanner] = useState<{
+    type: 'success' | 'error';
+    title: string;
+    message: string;
+  } | null>(null);
+  const [ratingValue, setRatingValue] = useState<number>(initialOrderData?.customerRating || 0);
+  const [reviewText, setReviewText] = useState<string>(initialOrderData?.customerReview || '');
+  const [isSubmittingReview, setIsSubmittingReview] = useState<boolean>(false);
+  const [reviewFeedback, setReviewFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [keyboardHeight, setKeyboardHeight] = useState<number>(0);
+  const scrollViewRef = useRef<ScrollView>(null);
+  const reviewFocusedRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const showSub = Keyboard.addListener(showEvent, (e) => {
+      const h = e?.endCoordinates?.height || 280;
+      setKeyboardHeight(h);
+      if (reviewFocusedRef.current) {
+        setTimeout(() => {
+          scrollViewRef.current?.scrollToEnd({ animated: true });
+        }, 80);
+      }
+    });
+    const hideSub = Keyboard.addListener(hideEvent, () => {
+      setKeyboardHeight(0);
+    });
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
 
   const loadDetails = async () => {
     if (!orderId || !userToken) return;
@@ -58,6 +94,8 @@ export const OrderDetailsScreen: React.FC<OrderDetailsScreenProps> = ({
     try {
       const data = await orderService.fetchOrderDetails(orderId, userToken);
       setOrder(data);
+      setRatingValue(data.customerRating || 0);
+      setReviewText(data.customerReview || '');
     } catch (err: any) {
       setErrorMessage(err.message || 'Could not load order details.');
     } finally {
@@ -72,38 +110,75 @@ export const OrderDetailsScreen: React.FC<OrderDetailsScreenProps> = ({
   }, [orderId, userToken]);
 
   const handleCancelOrder = () => {
-    if (!order || order.status !== 'pending') return;
+    if (!order || order.status !== 'pending' || isCancelling) return;
+    setCancelBanner(null);
+    setCancelModalVisible(true);
+  };
 
-    Alert.alert(
-      'Cancel Order',
-      'Are you sure you want to cancel this order? Since the store has not yet confirmed it, cancellation is free.',
-      [
-        { text: 'Keep Order', style: 'cancel' },
-        {
-          text: 'Cancel Order',
-          style: 'destructive',
-          onPress: async () => {
-            setIsCancelling(true);
-            try {
-              const updated = await orderService.cancelPendingOrder(
-                order.id,
-                'Cancelled by customer from app',
-                userToken
-              );
-              setOrder(updated);
-              Alert.alert('Order Cancelled', 'Your order has been cancelled.');
-              if (onOrderCancelled) {
-                onOrderCancelled(updated);
-              }
-            } catch (err: any) {
-              Alert.alert('Cancellation Error', err.message || 'Could not cancel order.');
-            } finally {
-              setIsCancelling(false);
-            }
-          }
-        }
-      ]
-    );
+  const handleSubmitReview = async () => {
+    if (!order || order.status !== 'delivered' || isSubmittingReview) return;
+    if (ratingValue < 1 || ratingValue > 5) {
+      setReviewFeedback({ type: 'error', text: 'Please tap 1 to 5 stars to rate your order.' });
+      return;
+    }
+    setIsSubmittingReview(true);
+    setReviewFeedback(null);
+    try {
+      const res = await orderService.rateDeliveredOrder(
+        order.id,
+        { rating: ratingValue, comment: reviewText.trim() },
+        userToken
+      );
+      if (res?.order) {
+        setOrder(res.order);
+      } else {
+        setOrder((prev) =>
+          prev ? { ...prev, customerRating: ratingValue, customerReview: reviewText.trim() } : prev
+        );
+      }
+      setReviewFeedback({
+        type: 'success',
+        text: 'Thank you! Your rating and review have been saved.'
+      });
+    } catch (err: any) {
+      setReviewFeedback({
+        type: 'error',
+        text: err?.message || 'Could not submit your review. Please try again.'
+      });
+    } finally {
+      setIsSubmittingReview(false);
+    }
+  };
+
+  const confirmCancelOrder = async () => {
+    if (!order || order.status !== 'pending' || isCancelling) return;
+    setIsCancelling(true);
+    try {
+      const updated = await orderService.cancelPendingOrder(
+        order.id,
+        'Cancelled by customer from app',
+        userToken
+      );
+      setOrder(updated);
+      setCancelModalVisible(false);
+      setCancelBanner({
+        type: 'success',
+        title: 'Order Cancelled',
+        message: 'Your order has been cancelled.'
+      });
+      if (onOrderCancelled) {
+        onOrderCancelled(updated);
+      }
+    } catch (err: any) {
+      setCancelModalVisible(false);
+      setCancelBanner({
+        type: 'error',
+        title: 'Cancellation Error',
+        message: err.message || 'Could not cancel order.'
+      });
+    } finally {
+      setIsCancelling(false);
+    }
   };
 
   const shortId = String(order?.id || orderId || '').slice(-6).toUpperCase();
@@ -148,10 +223,56 @@ export const OrderDetailsScreen: React.FC<OrderDetailsScreenProps> = ({
         </View>
       ) : order ? (
         <ScrollView
+          ref={scrollViewRef}
           style={styles.scrollList}
-          contentContainerStyle={[styles.scrollContent, { paddingBottom: Math.max(insets.bottom, 24) + 16 }]}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={[
+            styles.scrollContent,
+            { paddingBottom: Math.max(insets.bottom, 24) + 16 + (keyboardHeight > 0 ? keyboardHeight + 24 : 0) }
+          ]}
           showsVerticalScrollIndicator={false}
         >
+          {/* Custom In-App Cancellation Status Banner */}
+          {cancelBanner && (
+            <View
+              style={[
+                styles.statusFeedbackBanner,
+                cancelBanner.type === 'success' ? styles.statusFeedbackSuccess : styles.statusFeedbackError
+              ]}
+            >
+              <Icon
+                name={cancelBanner.type === 'success' ? 'checkmark-circle' : 'alert-circle'}
+                size={20}
+                color={cancelBanner.type === 'success' ? '#047857' : '#B91C1C'}
+                style={{ marginRight: 10, marginTop: 1 }}
+              />
+              <View style={{ flex: 1 }}>
+                <Text
+                  style={[
+                    styles.statusFeedbackTitle,
+                    { color: cancelBanner.type === 'success' ? '#065F46' : '#991B1B' }
+                  ]}
+                >
+                  {cancelBanner.title}
+                </Text>
+                <Text
+                  style={[
+                    styles.statusFeedbackMessage,
+                    { color: cancelBanner.type === 'success' ? '#047857' : '#B91C1C' }
+                  ]}
+                >
+                  {cancelBanner.message}
+                </Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => setCancelBanner(null)}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
+                <Icon name="close" size={16} color="#6B7280" />
+              </TouchableOpacity>
+            </View>
+          )}
+
           {/* Top Status & Store Card */}
           <View style={styles.topCard}>
             <View style={styles.topCardHeader}>
@@ -264,6 +385,8 @@ export const OrderDetailsScreen: React.FC<OrderDetailsScreenProps> = ({
             deliveryFee={order.deliveryFee}
             totalBeforeCoins={order.totalBeforeCoins}
             coinDiscount={order.coinDiscount || order.coinsApplied || 0}
+            couponCode={(order as any).couponCode || ''}
+            couponDiscount={(order as any).couponDiscount || 0}
             totalAmount={order.totalAmount}
             paymentMethod={order.payment?.method || 'COD'}
             paymentStatus={order.payment?.status || 'pending'}
@@ -284,8 +407,157 @@ export const OrderDetailsScreen: React.FC<OrderDetailsScreenProps> = ({
               )}
             </TouchableOpacity>
           )}
+
+          {/* Post-Delivery Rating & Written Review Card */}
+          {order.status === 'delivered' && (
+            <View style={styles.reviewCard}>
+              <View style={styles.reviewHeaderRow}>
+                <Text style={styles.cardTitle}>Rate &amp; Review</Text>
+                {ratingValue > 0 && (
+                  <Text style={styles.reviewRatingWord}>
+                    {({ 1: 'Very Bad', 2: 'Bad', 3: 'Okay', 4: 'Good', 5: 'Very Good' } as Record<number, string>)[ratingValue]}
+                  </Text>
+                )}
+              </View>
+
+              <View style={styles.reviewStarsRow}>
+                {[1, 2, 3, 4, 5].map((starNum) => {
+                  const selected = starNum <= ratingValue;
+                  return (
+                    <TouchableOpacity
+                      key={starNum}
+                      activeOpacity={0.7}
+                      onPress={() => {
+                        setRatingValue(starNum);
+                        setReviewFeedback(null);
+                      }}
+                      style={styles.reviewStarBtn}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Select ${starNum} star${starNum > 1 ? 's' : ''}`}
+                    >
+                      <Icon
+                        name={selected ? 'star' : 'star-outline'}
+                        size={30}
+                        color={selected ? '#15803D' : '#9CA3AF'}
+                      />
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <TextInput
+                value={reviewText}
+                onFocus={() => {
+                  reviewFocusedRef.current = true;
+                  setTimeout(() => {
+                    scrollViewRef.current?.scrollToEnd({ animated: true });
+                  }, 120);
+                }}
+                onBlur={() => {
+                  reviewFocusedRef.current = false;
+                }}
+                onChangeText={(txt) => {
+                  setReviewText(txt);
+                  if (reviewFeedback) setReviewFeedback(null);
+                }}
+                placeholder="Write a review about product quality and delivery..."
+                placeholderTextColor="#9CA3AF"
+                multiline
+                maxLength={1000}
+                textAlignVertical="top"
+                style={styles.reviewInput}
+              />
+
+              {reviewFeedback && (
+                <View
+                  style={[
+                    styles.reviewFeedbackBanner,
+                    reviewFeedback.type === 'success' ? styles.reviewFeedbackSuccess : styles.reviewFeedbackError
+                  ]}
+                >
+                  <Icon
+                    name={reviewFeedback.type === 'success' ? 'checkmark-circle' : 'alert-circle'}
+                    size={16}
+                    color={reviewFeedback.type === 'success' ? '#15803D' : '#DC2626'}
+                    style={{ marginRight: 6 }}
+                  />
+                  <Text
+                    style={[
+                      styles.reviewFeedbackText,
+                      { color: reviewFeedback.type === 'success' ? '#15803D' : '#991B1B' }
+                    ]}
+                  >
+                    {reviewFeedback.text}
+                  </Text>
+                </View>
+              )}
+
+              <TouchableOpacity
+                activeOpacity={0.85}
+                onPress={handleSubmitReview}
+                disabled={isSubmittingReview}
+                style={[styles.reviewSubmitBtn, isSubmittingReview && { opacity: 0.7 }]}
+                accessibilityRole="button"
+                accessibilityLabel="Submit review"
+              >
+                {isSubmittingReview ? (
+                  <ActivityIndicator size="small" color="#171717" />
+                ) : (
+                  <Text style={styles.reviewSubmitText}>
+                    {order.customerRating ? 'Update Review' : 'Submit Review'}
+                  </Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          )}
         </ScrollView>
       ) : null}
+
+      {/* Custom Cancel Order Confirmation Modal */}
+      <Modal
+        visible={cancelModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!isCancelling) setCancelModalVisible(false);
+        }}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalIconCircle}>
+              <Icon name="close-circle-outline" size={28} color="#DC2626" />
+            </View>
+            <Text style={styles.modalTitle}>Cancel Order?</Text>
+            <Text style={styles.modalSubtitle}>
+              Since the store has not yet confirmed this order, cancellation is completely free.
+            </Text>
+
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                activeOpacity={0.85}
+                disabled={isCancelling}
+                onPress={() => setCancelModalVisible(false)}
+                style={styles.modalKeepBtn}
+              >
+                <Text style={styles.modalKeepBtnText}>Keep Order</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                activeOpacity={0.85}
+                disabled={isCancelling}
+                onPress={confirmCancelOrder}
+                style={styles.modalConfirmCancelBtn}
+              >
+                {isCancelling ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.modalConfirmCancelBtnText}>Yes, Cancel</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 };
@@ -550,6 +822,166 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '800',
     color: '#B91C1C'
+  },
+  statusFeedbackBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    borderRadius: 14,
+    padding: 14,
+    marginBottom: 14
+  },
+  statusFeedbackSuccess: {
+    backgroundColor: '#ECFDF5'
+  },
+  statusFeedbackError: {
+    backgroundColor: '#FEF2F2'
+  },
+  statusFeedbackTitle: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    marginBottom: 2
+  },
+  statusFeedbackMessage: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    lineHeight: 17
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(17, 24, 39, 0.55)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 24
+  },
+  modalCard: {
+    width: '100%',
+    maxWidth: 360,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    padding: 22,
+    alignItems: 'center'
+  },
+  modalIconCircle: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: '#FEF2F2',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 14
+  },
+  modalTitle: {
+    fontSize: 18,
+    fontWeight: '900',
+    color: BRAND_COLORS.charcoal,
+    marginBottom: 6,
+    textAlign: 'center'
+  },
+  modalSubtitle: {
+    fontSize: 13,
+    color: '#6B7280',
+    textAlign: 'center',
+    lineHeight: 19,
+    marginBottom: 20
+  },
+  modalActions: {
+    flexDirection: 'row',
+    gap: 10,
+    width: '100%'
+  },
+  modalKeepBtn: {
+    flex: 1,
+    paddingVertical: 13,
+    borderRadius: 12,
+    backgroundColor: '#F3F4F6',
+    alignItems: 'center',
+    justifyContent: 'center'
+  },
+  modalKeepBtnText: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: BRAND_COLORS.charcoal
+  },
+  modalConfirmCancelBtn: {
+    flex: 1,
+    paddingVertical: 13,
+    borderRadius: 12,
+    backgroundColor: '#DC2626',
+    alignItems: 'center',
+    justifyContent: 'center'
+  },
+  modalConfirmCancelBtnText: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#FFFFFF'
+  },
+  reviewCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 16,
+    marginTop: 8,
+    marginBottom: 16
+  },
+  reviewHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10
+  },
+  reviewRatingWord: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#15803D'
+  },
+  reviewStarsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 14
+  },
+  reviewStarBtn: {
+    padding: 2
+  },
+  reviewInput: {
+    minHeight: 88,
+    backgroundColor: '#F9FAFB',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 13,
+    color: '#171717',
+    marginBottom: 12
+  },
+  reviewFeedbackBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginBottom: 12
+  },
+  reviewFeedbackSuccess: {
+    backgroundColor: '#ECFDF5'
+  },
+  reviewFeedbackError: {
+    backgroundColor: '#FEF2F2'
+  },
+  reviewFeedbackText: {
+    fontSize: 12,
+    fontWeight: '700',
+    flex: 1
+  },
+  reviewSubmitBtn: {
+    height: 46,
+    borderRadius: 12,
+    backgroundColor: BRAND_COLORS.yellow,
+    alignItems: 'center',
+    justifyContent: 'center'
+  },
+  reviewSubmitText: {
+    fontSize: 14,
+    fontWeight: '900',
+    color: BRAND_COLORS.charcoal
   }
 });
 

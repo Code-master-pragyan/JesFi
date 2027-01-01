@@ -1,6 +1,9 @@
 import { Platform } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { requireOptionalNativeModule } from 'expo';
 import { request, networkConfig } from './api';
+
+const ORDER_SUCCESS_MUTE_KEY = '@jesfi_order_success_sound_muted_v1';
 
 // Bundled default celebration music asset
 const defaultCelebrationAudio = require('../../assets/audio/order-success.mp3');
@@ -70,10 +73,38 @@ export const orderSuccessAudioService = {
   },
 
   /**
+   * Reads persisted customer mute preference for the order placed celebration sound.
+   */
+  async isCelebrationSoundMuted(): Promise<boolean> {
+    try {
+      const val = await AsyncStorage.getItem(ORDER_SUCCESS_MUTE_KEY);
+      return val === 'true';
+    } catch {
+      return false;
+    }
+  },
+
+  /**
+   * Persists customer mute preference across future orders.
+   */
+  async setCelebrationSoundMuted(muted: boolean): Promise<void> {
+    try {
+      await AsyncStorage.setItem(ORDER_SUCCESS_MUTE_KEY, muted ? 'true' : 'false');
+    } catch {
+      // Non-blocking storage fallback
+    }
+  },
+
+  /**
    * Plays the celebration sound once and returns a cleanup function to stop playback.
    */
   async playOrderCelebrationSound(): Promise<() => void> {
     try {
+      const muted = await this.isCelebrationSoundMuted();
+      if (muted) {
+        return () => {};
+      }
+
       // 1. Check server configuration
       const remoteConfig = await this.fetchActiveSoundConfig();
 
@@ -117,17 +148,27 @@ export const orderSuccessAudioService = {
           const { createVideoPlayer } = require('expo-video');
           if (typeof createVideoPlayer === 'function') {
             const player = createVideoPlayer(audioSource);
+            let released = false;
+            const cleanup = () => {
+              if (released) return;
+              released = true;
+              try {
+                endSub?.remove?.();
+                statusSub?.remove?.();
+                player.pause();
+                player.release?.();
+              } catch {}
+            };
+            const endSub = player.addListener?.('playToEnd', cleanup);
+            const statusSub = player.addListener?.('statusChange', ({ status }: { status?: string }) => {
+              if (status === 'error') cleanup();
+            });
             player.loop = false;
             player.muted = false;
             player.volume = 1.0;
             player.play();
 
-            return () => {
-              try {
-                player.pause();
-                player.release?.();
-              } catch {}
-            };
+            return cleanup;
           }
         } catch (playerErr) {
           console.warn('[orderSuccessAudioService] Native player initialization error:', playerErr);

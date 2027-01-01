@@ -16,6 +16,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '../../design-system/theme/ThemeContext';
 import { wishlistService, WishlistItem, WishlistProduct } from '../../services/wishlistService';
+import { optimizeCloudinaryImageUrl } from '../../utils/mediaUrl';
 
 export interface WishlistScreenProps {
   token?: string | null;
@@ -175,7 +176,7 @@ export const WishlistScreen: React.FC<WishlistScreenProps> = ({
         >
           {product.image || product.imageUrl ? (
             <Image
-              source={{ uri: product.image || product.imageUrl }}
+              source={{ uri: optimizeCloudinaryImageUrl(product.image || product.imageUrl, 360) }}
               style={styles.productImage}
               resizeMode="contain"
             />

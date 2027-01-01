@@ -1,5 +1,24 @@
-import { request } from './api';
+import { request, isCancellationError } from './api';
 import { ShopItemData } from './shopDiscoveryService';
+import {
+  SearchMatchMeta,
+  SEARCH_CAPABILITY_HEADER,
+  CURRENT_SEARCH_CONTRACT_VERSION,
+  SEARCH_BUSY_USER_MESSAGE,
+  SEARCH_BUDGET_USER_MESSAGE,
+  isSearchBudgetError,
+  isSearchTemporarilyBusyError,
+  parseValidSearchMatchMeta
+} from '../utils/matchedSearchSelection';
+
+export interface SearchSuggestionsStatusResult {
+  suggestions: SearchSuggestionItem[];
+  status: 'ok' | 'empty' | 'busy' | 'error';
+  errorMessage?: string;
+  errorCode?: string;
+}
+
+export type { SearchMatchMeta };
 
 export type ProductSortOption = 'name_asc' | 'price_asc' | 'price_desc' | 'distance_asc';
 
@@ -8,12 +27,29 @@ export interface ProductShopInfo {
   name?: string;
   category?: string;
   address?: string;
+  isAcceptingOrders?: boolean;
 }
 
 export interface ProductTownInfo {
   id: string;
   name?: string;
   district?: string;
+}
+
+export interface ProductVariantItem {
+  label: string;
+  price: number;
+  originalPrice?: number | null;
+  stock?: number | null;
+}
+
+export interface ColorVariantItem {
+  colorName: string;
+  images?: string[];
+  price: number;
+  originalPrice?: number | null;
+  stock?: number | null;
+  variants?: ProductVariantItem[];
 }
 
 export interface ShopProductItem {
@@ -28,6 +64,10 @@ export interface ShopProductItem {
   stock: number;
   image?: string;
   imageUrl?: string;
+  images?: string[];
+  variants?: ProductVariantItem[];
+  defaultColorName?: string;
+  colorVariants?: ColorVariantItem[];
   isAvailable: boolean;
   shop: ProductShopInfo;
   town: ProductTownInfo;
@@ -37,6 +77,17 @@ export interface ShopProductItem {
   rating?: number;
   reviewCount?: number | string;
   ratingCount?: number | string;
+  soldCount?: number;
+  openBoxDelivery?: boolean;
+  isReturnable?: boolean;
+  reviews?: Array<{
+    id?: string;
+    customerName: string;
+    rating: number;
+    comment: string;
+    createdAt?: string;
+  }>;
+  searchMatchMeta?: SearchMatchMeta | null;
 }
 
 export interface FetchProductsParams {
@@ -50,6 +101,7 @@ export interface FetchProductsParams {
   page?: number;
   limit?: number;
   bypassCache?: boolean;
+  signal?: AbortSignal;
 }
 
 export interface FetchProductsResponse {
@@ -67,16 +119,38 @@ export interface SearchSuggestionItem {
   price?: number;
   unit?: string;
   shopName?: string;
+  shopIsAcceptingOrders?: boolean;
   distanceKm?: number | null;
 }
 
-// In-memory cache with 30s TTL
+// Bounded in-memory cache with 30s TTL
 interface CacheEntry<T> {
   data: T;
   timestamp: number;
 }
 const cache = new Map<string, CacheEntry<any>>();
+const inFlightRequests = new Map<string, Promise<any>>();
 const CACHE_TTL_MS = 30000;
+const MAX_CACHE_ENTRIES = 120;
+
+function setBoundedCache<T>(key: string, data: T): void {
+  if (cache.has(key)) {
+    cache.delete(key);
+  }
+  cache.set(key, { data, timestamp: Date.now() });
+  while (cache.size > MAX_CACHE_ENTRIES) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey === undefined) break;
+    cache.delete(oldestKey);
+  }
+}
+
+function createAbortError(): Error & { isAborted?: boolean } {
+  const err: Error & { isAborted?: boolean } = new Error('Request cancelled');
+  err.name = 'AbortError';
+  err.isAborted = true;
+  return err;
+}
 
 /**
  * Curated offline fallback products strictly scoped by shop ID.
@@ -391,8 +465,12 @@ export const JESFI_SHOP_FALLBACK_PRODUCTS: Record<string, ShopProductItem[]> = {
 };
 
 export const productDiscoveryService = {
+  clearCache(): void {
+    cache.clear();
+  },
+
   /**
-   * Fetches products scoped strictly to the selected shop.
+   * Fetches products scoped strictly to the selected shop (or town-wide global search).
    * Calls GET /api/products?shopId=:shopId&townId=:townId&category=:category&search=:search&sort=:sort
    */
   async getShopProducts(params: FetchProductsParams): Promise<FetchProductsResponse> {
@@ -406,13 +484,27 @@ export const productDiscoveryService = {
       lng,
       page = 1,
       limit = 10,
-      bypassCache = false
+      bypassCache = false,
+      signal
     } = params;
 
-    const cacheKey = `products_${shopId || 'all'}_${townId || 'all'}_${category || 'all'}_${search || ''}_${sort}_${lat ?? 'x'}_${lng ?? 'y'}_${page}_${limit}`;
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
+
+    const normSearch = (search || '').trim().toLowerCase();
+    const normCategory = category && category !== 'All' ? category.trim() : 'all';
+    const hasSearchQuery = normSearch.length > 0 ? 'q1' : 'q0';
+    const quantLat = lat !== undefined && lat !== null && Number.isFinite(lat) ? lat.toFixed(3) : 'x';
+    const quantLng = lng !== undefined && lng !== null && Number.isFinite(lng) ? lng.toFixed(3) : 'y';
+    const cacheKey = `products_${hasSearchQuery}_${shopId || 'all'}_${townId || 'all'}_${normCategory}_${encodeURIComponent(normSearch)}_${sort}_${quantLat}_${quantLng}_${page}_${limit}`;
     const cached = cache.get(cacheKey);
     if (!bypassCache && cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
       return cached.data;
+    }
+
+    if (!bypassCache && !signal && inFlightRequests.has(cacheKey)) {
+      return inFlightRequests.get(cacheKey)!;
     }
 
     const q = new URLSearchParams();
@@ -428,36 +520,68 @@ export const productDiscoveryService = {
       q.set('lng', String(lng));
     }
 
-    try {
-      const res = await request(`/products?${q.toString()}`);
+    const execFetch = (async () => {
+      const reqOpts: any = {
+        headers: {
+          [SEARCH_CAPABILITY_HEADER]: CURRENT_SEARCH_CONTRACT_VERSION
+        }
+      };
+      if (signal) reqOpts.signal = signal;
+      const res = await request(`/products?${q.toString()}`, reqOpts);
+      if (signal?.aborted) {
+        throw createAbortError();
+      }
       const rawProducts: any[] = Array.isArray(res) ? res : (Array.isArray(res?.data) ? res.data : []);
       
-      const products: ShopProductItem[] = rawProducts.map(p => ({
-        id: p._id || p.id,
-        _id: p._id || p.id,
-        name: p.name,
-        category: p.category,
-        description: p.description || '',
-        unit: p.unit || '1 unit',
-        price: p.price,
-        originalPrice: p.originalPrice !== undefined && p.originalPrice !== null ? p.originalPrice : null,
-        stock: p.stock !== undefined ? p.stock : 10,
-        image: p.image || '',
-        imageUrl: p.imageUrl || p.image || '',
-        isAvailable: p.isAvailable !== undefined ? p.isAvailable : true,
-        shop: {
-          id: p.shop?.id || p.shop?._id || (typeof p.shop === 'string' ? p.shop : ''),
-          name: p.shop?.name || '',
-          category: p.shop?.category || '',
-          address: p.shop?.address || ''
-        },
-        town: {
-          id: p.town?.id || p.town?._id || (typeof p.town === 'string' ? p.town : ''),
-          name: p.town?.name || '',
-          district: p.town?.district || ''
-        },
-        distanceKm: p.distanceKm !== undefined ? p.distanceKm : null
-      }));
+      const products: ShopProductItem[] = rawProducts.map(p => {
+        const mapped: ShopProductItem = {
+          id: p._id || p.id,
+          _id: p._id || p.id,
+          name: p.name,
+          category: p.category,
+          description: p.description || '',
+          unit: p.unit || '1 unit',
+          price: p.price,
+          originalPrice: p.originalPrice !== undefined && p.originalPrice !== null ? p.originalPrice : null,
+          stock: p.stock !== undefined ? p.stock : 10,
+          image: p.image || (Array.isArray(p.images) && p.images[0]) || '',
+          imageUrl: p.imageUrl || p.image || (Array.isArray(p.images) && p.images[0]) || '',
+          images: Array.isArray(p.images) && p.images.length > 0 ? p.images : (p.image ? [p.image] : []),
+          variants: Array.isArray(p.variants) ? p.variants : [],
+          defaultColorName: p.defaultColorName || '',
+          colorVariants: Array.isArray(p.colorVariants) ? p.colorVariants : [],
+          isAvailable: p.isAvailable !== undefined ? p.isAvailable : true,
+          openBoxDelivery: Boolean(p.openBoxDelivery),
+          isReturnable: p.isReturnable !== false,
+          rating: p.rating,
+          ratingCount: p.ratingCount,
+          reviewCount: p.reviewCount,
+          soldCount: p.soldCount,
+          reviews: Array.isArray(p.reviews) ? p.reviews : [],
+          shop: {
+            id: p.shop?.id || p.shop?._id || (typeof p.shop === 'string' ? p.shop : ''),
+            name: p.shop?.name || '',
+            category: p.shop?.category || '',
+            address: p.shop?.address || '',
+            ...(p.shop && typeof p.shop === 'object' && p.shop.isAcceptingOrders !== undefined
+              ? { isAcceptingOrders: p.shop.isAcceptingOrders }
+              : {})
+          },
+          town: {
+            id: p.town?.id || p.town?._id || (typeof p.town === 'string' ? p.town : ''),
+            name: p.town?.name || '',
+            district: p.town?.district || ''
+          },
+          distanceKm: p.distanceKm !== undefined ? p.distanceKm : null
+        };
+        if (normSearch.length > 0 && p.searchMatchMeta) {
+          const validMatch = parseValidSearchMatchMeta(p.searchMatchMeta, mapped);
+          if (validMatch) {
+            mapped.searchMatchMeta = validMatch;
+          }
+        }
+        return mapped;
+      });
 
       const total = res?.pagination?.total !== undefined ? res.pagination.total : products.length;
       const totalPages = res?.pagination?.totalPages !== undefined ? res.pagination.totalPages : Math.ceil(total / limit);
@@ -469,11 +593,26 @@ export const productDiscoveryService = {
         totalPages
       };
 
-      cache.set(cacheKey, { data: result, timestamp: Date.now() });
+      setBoundedCache(cacheKey, result);
       return result;
+    })();
+
+    if (!signal) {
+      inFlightRequests.set(cacheKey, execFetch);
+    }
+
+    try {
+      return await execFetch;
     } catch (err: any) {
+      if (isCancellationError(err) || signal?.aborted) {
+        throw err;
+      }
       // Phase E: Propagate real error so UI displays genuine error/retry state rather than disguising failures
       throw err;
+    } finally {
+      if (!signal && inFlightRequests.get(cacheKey) === execFetch) {
+        inFlightRequests.delete(cacheKey);
+      }
     }
   },
 
@@ -481,7 +620,10 @@ export const productDiscoveryService = {
    * Fetches distinct categories available for the selected shop.
    * Calls GET /api/products/categories?shopId=:shopId&townId=:townId
    */
-  async getShopCategories(shopId?: string, townId?: string): Promise<string[]> {
+  async getShopCategories(shopId?: string, townId?: string, signal?: AbortSignal): Promise<string[]> {
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
     const cacheKey = `categories_${shopId || 'all'}_${townId || 'all'}`;
     const cached = cache.get(cacheKey);
     if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
@@ -493,14 +635,20 @@ export const productDiscoveryService = {
     if (townId) q.set('townId', townId);
 
     try {
-      const res = await request(`/products/categories?${q.toString()}`);
+      const res = await request(`/products/categories?${q.toString()}`, signal ? { signal } : {});
+      if (signal?.aborted) {
+        throw createAbortError();
+      }
       const raw: string[] = Array.isArray(res) ? res : (Array.isArray(res?.data) ? res.data : []);
       const clean = raw.filter(Boolean);
       const sorted = clean.includes('All') ? clean : ['All', ...clean];
 
-      cache.set(cacheKey, { data: sorted, timestamp: Date.now() });
+      setBoundedCache(cacheKey, sorted);
       return sorted;
-    } catch {
+    } catch (err: any) {
+      if (isCancellationError(err) || signal?.aborted) {
+        throw err;
+      }
       // Fallback categories from fallback products
       const fallbackList = (shopId && JESFI_SHOP_FALLBACK_PRODUCTS[shopId])
         ? JESFI_SHOP_FALLBACK_PRODUCTS[shopId]
@@ -511,24 +659,36 @@ export const productDiscoveryService = {
   },
 
   /**
-   * Fetches live search suggestions for autocomplete.
-   * Debounced by caller, cancelled when stale.
-   * Calls GET /api/products/suggestions?q=:q&townId=:townId&lat=:lat&lng=:lng&limit=:limit
+   * Status-aware autocomplete suggestions: cleanly distinguishes empty vs busy (HTTP 503) vs network error,
+   * never caches failed/cancelled responses, and propagates cancellation so callers ignore stale requests.
    */
-  async getSearchSuggestions(params: {
+  async getSearchSuggestionsWithStatus(params: {
     q: string;
     townId?: string;
     lat?: number | null;
     lng?: number | null;
     limit?: number;
-  }): Promise<SearchSuggestionItem[]> {
-    const { q, townId, lat, lng, limit = 8 } = params;
+    signal?: AbortSignal;
+    bypassCache?: boolean;
+  }): Promise<SearchSuggestionsStatusResult> {
+    const { q, townId, lat, lng, limit = 8, signal, bypassCache = false } = params;
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
     if (!q || q.trim().length < 2) {
-      return [];
+      return { suggestions: [], status: 'empty' };
+    }
+
+    const cleanQ = q.trim();
+    const cacheKey = `suggestions_${townId || 'all'}_${cleanQ.toLowerCase()}_${lat ?? 'x'}_${lng ?? 'y'}_${limit}`;
+    const cached = cache.get(cacheKey);
+    if (!bypassCache && cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
+      const list = Array.isArray(cached.data) ? cached.data : [];
+      return { suggestions: list, status: list.length > 0 ? 'ok' : 'empty' };
     }
 
     const query = new URLSearchParams();
-    query.set('q', q.trim());
+    query.set('q', cleanQ);
     if (townId) query.set('townId', townId);
     if (lat !== undefined && lat !== null && lng !== undefined && lng !== null) {
       query.set('lat', String(lat));
@@ -537,34 +697,66 @@ export const productDiscoveryService = {
     if (limit) query.set('limit', String(limit));
 
     try {
-      const res = await request(`/products/suggestions?${query.toString()}`);
-      return Array.isArray(res) ? res : (Array.isArray(res?.data) ? res.data : []);
-    } catch {
-      // Offline fallback: match against curated offline catalog
-      const cleanQ = q.trim().toLowerCase();
-      const allFallbackProducts = Object.values(JESFI_SHOP_FALLBACK_PRODUCTS).flat();
-      const matched = allFallbackProducts.filter(p =>
-        p.name.toLowerCase().includes(cleanQ) || p.category.toLowerCase().includes(cleanQ)
-      );
-      const seen = new Set<string>();
-      const results: SearchSuggestionItem[] = [];
-      for (const p of matched) {
-        if (!seen.has(p.name.toLowerCase())) {
-          seen.add(p.name.toLowerCase());
-          results.push({
-            id: p.id,
-            name: p.name,
-            category: p.category,
-            image: p.image || p.imageUrl || '',
-            price: p.price,
-            unit: p.unit,
-            shopName: p.shop?.name || ''
-          });
-          if (results.length >= limit) break;
+      const reqOpts: any = {
+        headers: {
+          [SEARCH_CAPABILITY_HEADER]: CURRENT_SEARCH_CONTRACT_VERSION
         }
+      };
+      if (signal) reqOpts.signal = signal;
+      const res = await request(`/products/suggestions?${query.toString()}`, reqOpts);
+      if (signal?.aborted) {
+        throw createAbortError();
       }
-      return results;
+      const list = Array.isArray(res) ? res : (Array.isArray(res?.data) ? res.data : []);
+      setBoundedCache(cacheKey, list);
+      return {
+        suggestions: list,
+        status: list.length > 0 ? 'ok' : 'empty'
+      };
+    } catch (err: any) {
+      if (isCancellationError(err) || signal?.aborted) {
+        throw err;
+      }
+      if (isSearchTemporarilyBusyError(err)) {
+        return {
+          suggestions: [],
+          status: 'busy',
+          errorMessage: SEARCH_BUSY_USER_MESSAGE,
+          errorCode: err?.code || err?.data?.code
+        };
+      }
+      if (isSearchBudgetError(err)) {
+        return {
+          suggestions: [],
+          status: 'busy',
+          errorMessage: SEARCH_BUDGET_USER_MESSAGE,
+          errorCode: err?.code || err?.data?.code
+        };
+      }
+      return {
+        suggestions: [],
+        status: 'error',
+        errorMessage: 'Could not load live suggestions. Check connection or search directly.'
+      };
     }
+  },
+
+  /**
+   * Fetches live search suggestions for autocomplete.
+   * Debounced by caller, cancelled when stale. Never fabricates live products offline.
+   * Calls GET /api/products/suggestions?q=:q&townId=:townId&lat=:lat&lng=:lng&limit=:limit
+   */
+  async getSearchSuggestions(params: {
+    q: string;
+    townId?: string;
+    lat?: number | null;
+    lng?: number | null;
+    limit?: number;
+    signal?: AbortSignal;
+    bypassCache?: boolean;
+  }): Promise<SearchSuggestionItem[]> {
+    const res = await this.getSearchSuggestionsWithStatus(params);
+    return res.suggestions;
   },
 
   /**
@@ -593,19 +785,30 @@ export const productDiscoveryService = {
         price: p.price,
         originalPrice: p.originalPrice !== undefined && p.originalPrice !== null ? p.originalPrice : null,
         stock: p.stock !== undefined ? p.stock : 10,
-        image: p.image || '',
-        imageUrl: p.imageUrl || p.image || '',
+        image: p.image || (Array.isArray(p.images) && p.images[0]) || '',
+        imageUrl: p.imageUrl || p.image || (Array.isArray(p.images) && p.images[0]) || '',
+        images: Array.isArray(p.images) && p.images.length > 0 ? p.images : (p.image ? [p.image] : []),
+        variants: Array.isArray(p.variants) ? p.variants : [],
+        defaultColorName: p.defaultColorName || '',
+        colorVariants: Array.isArray(p.colorVariants) ? p.colorVariants : [],
         isAvailable: p.isAvailable !== undefined ? p.isAvailable : true,
+        openBoxDelivery: Boolean(p.openBoxDelivery),
+        isReturnable: p.isReturnable !== false,
         rating: p.rating,
         ratingCount: p.ratingCount,
         reviewCount: p.reviewCount,
+        soldCount: p.soldCount,
+        reviews: Array.isArray(p.reviews) ? p.reviews : [],
         deliveryEstimate: p.deliveryEstimate,
         deliveryTime: p.deliveryTime,
         shop: {
           id: p.shop?.id || p.shop?._id || (typeof p.shop === 'string' ? p.shop : ''),
           name: p.shop?.name || '',
           category: p.shop?.category || '',
-          address: p.shop?.address || ''
+          address: p.shop?.address || '',
+          ...(p.shop && typeof p.shop === 'object' && p.shop.isAcceptingOrders !== undefined
+            ? { isAcceptingOrders: p.shop.isAcceptingOrders }
+            : {})
         },
         town: {
           id: p.town?.id || p.town?._id || (typeof p.town === 'string' ? p.town : ''),
@@ -617,12 +820,5 @@ export const productDiscoveryService = {
     } catch {
       return null;
     }
-  },
-
-  /**
-   * Clears in-memory product cache.
-   */
-  clearCache(): void {
-    cache.clear();
   }
 };

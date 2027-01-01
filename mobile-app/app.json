@@ -2,12 +2,12 @@
   "expo": {
     "name": "JesFi",
     "slug": "jesfi",
-    "version": "1.0.0",
+    "version": "1.0.17",
+    "icon": "./assets/branding/icon.png",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "newArchEnabled": false,
     "splash": {
-      "image": "./assets/branding/jesfi-logo.png",
       "resizeMode": "contain",
       "backgroundColor": "#FFE600"
     },
@@ -15,27 +15,27 @@
       "supportsTablet": true,
       "bundleIdentifier": "com.jesfi.grocery",
       "splash": {
-        "image": "./assets/branding/jesfi-logo.png",
         "resizeMode": "contain",
         "backgroundColor": "#FFE600"
       }
     },
     "android": {
       "package": "com.jesfi.grocery",
+      "versionCode": 18,
+      "googleServicesFile": "./google-services.json",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/branding/adaptive-icon.png",
+        "backgroundColor": "#FFD413"
+      },
       "splash": {
-        "image": "./assets/branding/jesfi-logo.png",
         "resizeMode": "contain",
         "backgroundColor": "#FFE600"
       },
       "permissions": [
-        "android.permission.ACCESS_FINE_LOCATION",
         "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION",
         "android.permission.CAMERA",
-        "android.permission.READ_EXTERNAL_STORAGE",
-        "android.permission.WRITE_EXTERNAL_STORAGE",
-        "android.permission.ACCESS_COARSE_LOCATION",
-        "android.permission.ACCESS_FINE_LOCATION",
-        "android.permission.RECORD_AUDIO"
+        "android.permission.POST_NOTIFICATIONS"
       ]
     },
     "plugins": [
@@ -54,9 +54,7 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#FFE600",
-          "image": "./assets/branding/jesfi-logo.png",
-          "imageWidth": 200
+          "backgroundColor": "#FFE600"
         }
       ],
       [
@@ -72,7 +70,14 @@
           "cameraPermission": "JesFi needs access to your camera to photograph grocery shopping slips."
         }
       ],
-      "expo-video"
+      "expo-video",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/branding/jesfi-logo.png",
+          "color": "#FFE600"
+        }
+      ]
     ],
     "extra": {
       "eas": {

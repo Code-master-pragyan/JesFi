@@ -225,11 +225,67 @@ it('ShopProductCard renders ADD button when not in cart and stepper (- [qty] +) 
   assert(cardSrc.includes('onDecrement'), 'Must bind onDecrement');
 });
 
-it('App.js enforces single-shop order rule and prompts confirmation dialog on cross-shop add', () => {
+it('App.js enforces same-town multi-shop cart rule and prompts cross-town confirmation dialog', () => {
   assert(appSrc.includes('cartShop'), 'App.js must track cartShop state');
-  assert(appSrc.includes('Replace Cart Items?'), 'App.js must prompt Replace Cart Items? confirmation dialog');
+  assert(appSrc.includes('Start Cart in New Town?'), 'App.js must prompt Start Cart in New Town? confirmation dialog');
   assert(appSrc.includes('Keep Current Cart'), 'Confirmation dialog must provide Keep Current Cart cancel action');
   assert(appSrc.includes('Start New Cart'), 'Confirmation dialog must provide Start New Cart replacement action');
+  assert(appSrc.includes('currentTownId && pTownId && currentTownId !== pTownId'), 'Must only prompt replacement across different towns');
+
+  // Behavioral verification: same-town multi-shop add succeeds without dialog; cross-town triggers dialog cleanly
+  let cart = [];
+  let cartShop = null;
+  let pendingDialog = null;
+
+  const simAdd = (p) => {
+    const pid = p.productId || p._id || p.id;
+    const pShopId = p.shop?.id || p.shop?._id || p.shopId || '';
+    const pTownId = p.townId || p.town?.id || '';
+    const item = {
+      productId: pid,
+      name: p.name,
+      shopId: pShopId,
+      townId: pTownId,
+      colorName: (p.colorName || '').trim(),
+      variantLabel: (p.variantLabel || '').trim(),
+      price: p.price,
+      quantity: 1
+    };
+    const currentTownId = cartShop?.townId || cart.find(x => x.townId)?.townId || '';
+    if (cart.length > 0 && currentTownId && pTownId && currentTownId !== pTownId) {
+      pendingDialog = {
+        title: 'Start Cart in New Town?',
+        onCancel: () => { pendingDialog = null; },
+        onConfirm: () => {
+          cartShop = { id: pShopId, townId: pTownId };
+          cart = [item];
+          pendingDialog = null;
+        }
+      };
+      return;
+    }
+    if (cart.length === 0 && pShopId) cartShop = { id: pShopId, townId: pTownId };
+    cart = [...cart, item];
+  };
+
+  // Same-town Shop A + Shop B succeed without replacing cart
+  simAdd({ id: 'p1', name: 'Milk', price: 38, shop: { id: 'shop_a' }, town: { id: 'mangaldai' } });
+  simAdd({ id: 'p2', name: 'Soap', price: 45, shop: { id: 'shop_b' }, town: { id: 'mangaldai' } });
+  assert.strictEqual(pendingDialog, null, 'Same-town multi-shop add must NOT prompt replacement');
+  assert.strictEqual(cart.length, 2, 'Same-town multi-shop items must coexist in cart');
+
+  // Cross-town Shop C prompts Start Cart in New Town?
+  simAdd({ id: 'p3', name: 'Rice', price: 90, shop: { id: 'shop_c' }, town: { id: 'kharupetia' } });
+  assert(pendingDialog && pendingDialog.title === 'Start Cart in New Town?', 'Cross-town add must prompt Start Cart in New Town?');
+  pendingDialog.onCancel();
+  assert.strictEqual(cart.length, 2, 'Canceling cross-town dialog preserves existing cart');
+
+  // Re-trigger and confirm replacement
+  simAdd({ id: 'p3', name: 'Rice', price: 90, shop: { id: 'shop_c' }, town: { id: 'kharupetia' } });
+  pendingDialog.onConfirm();
+  assert.strictEqual(cart.length, 1);
+  assert.strictEqual(cart[0].productId, 'p3');
+  assert.strictEqual(cartShop.townId, 'kharupetia');
 });
 
 it('App.js maintains consistent cart count badge without duplication', () => {

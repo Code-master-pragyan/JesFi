@@ -98,6 +98,7 @@ export const ProductSectionFoundation: React.FC<ProductSectionFoundationProps> =
         coords={coords}
         locationAddress={locationAddress}
         isLocationPermissionDenied={isLocationPermissionDenied}
+        selectedCategory={selectedCategory}
         shops={shops}
         onSelectShop={onSelectShop}
         onSeeAll={onSeeAllShops}

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { View, Text, StyleSheet, ScrollView, Alert, Modal } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, spacing, typography, radii } from '../../design-system/tokens';
@@ -6,11 +6,31 @@ import { Card } from '../../design-system/Card';
 import { Badge } from '../../design-system/Badge';
 import { Button } from '../../design-system/Button';
 import { useAuth } from '../../context/AuthContext';
+import apiClient from '../../api/client';
 
 export const ProfileScreen: React.FC = () => {
   const { user, logout } = useAuth();
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
+  const [riderPoints, setRiderPoints] = useState<number>(user?.riderPoints ?? 0);
+  const [totalDeliveries, setTotalDeliveries] = useState<number>(user?.totalDeliveries ?? 0);
+
+  useEffect(() => {
+    let mounted = true;
+    apiClient
+      .get<any>('/auth/me')
+      .then((res) => {
+        if (!mounted) return;
+        const me = res?.user || res?.data || res;
+        if (typeof me?.riderPoints === 'number') setRiderPoints(me.riderPoints);
+        if (typeof me?.totalDeliveries === 'number') setTotalDeliveries(me.totalDeliveries);
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   const townName =
     user?.town && typeof user.town === 'object'
@@ -31,6 +51,35 @@ export const ProfileScreen: React.FC = () => {
     }
   };
 
+  const handleDeleteAccount = () => {
+    Alert.alert(
+      'Delete Rider Account?',
+      'This will permanently delete your rider profile and personal information. You cannot delete your account while you have active deliveries.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Permanently Delete',
+          style: 'destructive',
+          onPress: async () => {
+            if (isDeletingAccount) return;
+            setIsDeletingAccount(true);
+            try {
+              await apiClient.delete('/auth/me');
+              await logout();
+            } catch (err: any) {
+              Alert.alert(
+                'Unable to Delete Account',
+                err?.message || 'Please complete any active deliveries before deleting your account.'
+              );
+            } finally {
+              setIsDeletingAccount(false);
+            }
+          },
+        },
+      ]
+    );
+  };
+
   return (
     <ScrollView contentContainerStyle={styles.container} showsVerticalScrollIndicator={false}>
       {/* 1. Account Identity Card */}
@@ -45,6 +94,29 @@ export const ProfileScreen: React.FC = () => {
           <View style={styles.badgeRow}>
             <Badge label="Delivery Partner" variant="ready" />
             <Badge label={user?.isActive ? 'Active' : 'Inactive'} variant={user?.isActive ? 'delivered' : 'cancelled'} />
+          </View>
+        </View>
+      </Card>
+
+      {/* 1.5 Rider Performance & Points Card */}
+      <Card variant="outlined" style={styles.pointsCard}>
+        <View style={styles.pointsHeader}>
+          <View style={styles.pointsIconBox}>
+            <Ionicons name="trophy" size={20} color={colors.charcoal} />
+          </View>
+          <View style={styles.infoCol}>
+            <Text style={styles.sectionHeader}>JESFI RIDER REWARDS</Text>
+            <Text style={styles.pointsSubtitle}>+5 points earned per completed delivery</Text>
+          </View>
+        </View>
+        <View style={styles.pointsStatsRow}>
+          <View style={styles.pointsStatBox}>
+            <Text style={styles.pointsStatValue}>{riderPoints}</Text>
+            <Text style={styles.pointsStatLabel}>Total Points</Text>
+          </View>
+          <View style={styles.pointsStatBox}>
+            <Text style={styles.pointsStatValue}>{totalDeliveries}</Text>
+            <Text style={styles.pointsStatLabel}>Deliveries Done</Text>
           </View>
         </View>
       </Card>
@@ -92,12 +164,22 @@ export const ProfileScreen: React.FC = () => {
         </Text>
       </View>
 
-      {/* 4. Logout Action Button */}
+      {/* 4. Logout & Account Deletion Actions */}
       <Button
         title="Log Out of Rider App"
         onPress={() => setShowLogoutConfirm(true)}
         variant="destructive"
         icon={<Ionicons name="log-out-outline" size={18} color={colors.white} />}
+        style={styles.logoutButton}
+      />
+
+      <Button
+        title={isDeletingAccount ? 'Deleting Account...' : 'Delete Account'}
+        onPress={handleDeleteAccount}
+        loading={isDeletingAccount}
+        disabled={isDeletingAccount}
+        variant="secondary"
+        icon={<Ionicons name="trash-outline" size={18} color={colors.primaryRed} />}
         style={styles.logoutButton}
       />
 
@@ -183,6 +265,53 @@ const styles = StyleSheet.create({
   detailsCard: {
     padding: spacing.lg,
     gap: spacing.md,
+  },
+  pointsCard: {
+    padding: spacing.lg,
+    backgroundColor: '#FFFBEB',
+    borderColor: '#FFE066',
+    gap: spacing.md,
+  },
+  pointsHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  pointsIconBox: {
+    width: 38,
+    height: 38,
+    borderRadius: radii.md,
+    backgroundColor: colors.primaryYellow,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pointsSubtitle: {
+    fontSize: typography.sizes.xs,
+    color: colors.textSecondary,
+    marginTop: 2,
+  },
+  pointsStatsRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+  },
+  pointsStatBox: {
+    flex: 1,
+    backgroundColor: colors.white,
+    borderRadius: radii.md,
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.md,
+    borderWidth: 1,
+    borderColor: colors.borderGrey,
+  },
+  pointsStatValue: {
+    fontSize: typography.sizes.xl,
+    fontWeight: typography.weights.heavy,
+    color: colors.charcoal,
+  },
+  pointsStatLabel: {
+    fontSize: typography.sizes.xs,
+    color: colors.textSecondary,
+    marginTop: 2,
   },
   sectionHeader: {
     fontSize: typography.sizes.xs,

@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef, useCallback } from 'react';
+import React, { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import {
   ScrollView,
   StyleSheet,
@@ -13,6 +13,7 @@ import { SectionHeader } from '../../../design-system/components/Surface/Section
 import {
   ShopItemData,
   shopDiscoveryService,
+  doesShopMatchCategory,
   isValidCoordinate
 } from '../../../services/shopDiscoveryService';
 import { NearbyShopCard } from './NearbyShopCard';
@@ -26,6 +27,7 @@ export interface NearbyShopsSectionProps {
   coords?: { lat: number; lng: number } | null;
   locationAddress?: string;
   isLocationPermissionDenied?: boolean;
+  selectedCategory?: string;
   shops?: ShopItemData[];
   onSelectShop?: (shop: ShopItemData) => void;
   onSeeAll?: () => void;
@@ -49,6 +51,7 @@ export const NearbyShopsSection: React.FC<NearbyShopsSectionProps> = ({
   coords,
   locationAddress,
   isLocationPermissionDenied = false,
+  selectedCategory = 'All',
   shops: externalShops,
   onSelectShop,
   onSeeAll,
@@ -85,32 +88,13 @@ export const NearbyShopsSection: React.FC<NearbyShopsSectionProps> = ({
     setErrorMessage(null);
 
     try {
-      // 1. Resolve active town if townId not directly supplied
-      let activeTownId = townId;
-      if (!activeTownId) {
-        const towns = await shopDiscoveryService.getActiveTowns();
-        if (coords && isValidCoordinate(coords.lat, coords.lng)) {
-          const resolved = shopDiscoveryService.resolveTownForCoordinates(coords.lat, coords.lng, towns);
-          activeTownId = resolved?.id || towns[0]?.id;
-        } else {
-          activeTownId = towns[0]?.id;
-        }
-      }
-
-      if (!activeTownId) {
-        if (isMountedRef.current && currentRequestId === requestIdRef.current) {
-          setInternalShops([]);
-          setIsLoading(false);
-        }
-        return;
-      }
-
-      // 2. Fetch shops with real coordinates if available
+      // Fetch active shops across all active towns (or scoped town if townId is explicitly passed)
+      // sorted nearest-first from the customer's current coordinates.
       const lat = coords?.lat ?? null;
       const lng = coords?.lng ?? null;
 
       const results = await shopDiscoveryService.getNearbyShops({
-        townId: activeTownId,
+        townId: townId || undefined,
         lat,
         lng
       });
@@ -155,8 +139,18 @@ export const NearbyShopsSection: React.FC<NearbyShopsSectionProps> = ({
     };
   }, []);
 
-  // Determine current active shop list
-  const shops = externalShops !== undefined ? externalShops : internalShops;
+  // Determine current active shop list filtered by selected category
+  const allShops = externalShops !== undefined ? externalShops : internalShops;
+  const shops = useMemo(
+    () => allShops.filter((s) => doesShopMatchCategory(s, selectedCategory)),
+    [allShops, selectedCategory]
+  );
+
+  const normalizedCategory = String(selectedCategory || 'All').trim();
+  const hasActiveCategory = Boolean(normalizedCategory && normalizedCategory.toLowerCase() !== 'all');
+  const resolvedSubtitle = hasActiveCategory
+    ? `${normalizedCategory} stores delivering to your location`
+    : subtitle;
 
   // Determine visual state
   const hasNoLocation = !coords && !locationAddress && !townId && !isLocationPermissionDenied && externalShops === undefined;
@@ -178,7 +172,7 @@ export const NearbyShopsSection: React.FC<NearbyShopsSectionProps> = ({
       <View style={styles.headerRow}>
         <View style={styles.headerTextWrapper}>
           <Text style={styles.sectionTitle}>{title}</Text>
-          <Text style={styles.sectionSubtitle}>{subtitle}</Text>
+          <Text style={styles.sectionSubtitle}>{resolvedSubtitle}</Text>
         </View>
 
         {Boolean(onSeeAll && shops.length > 0) && (
@@ -201,7 +195,12 @@ export const NearbyShopsSection: React.FC<NearbyShopsSectionProps> = ({
       ) : emptyStateKind ? (
         <NearbyShopsEmptyState
           state={emptyStateKind}
-          errorMessage={errorMessage || undefined}
+          errorMessage={
+            errorMessage ||
+            (emptyStateKind === 'no_shops' && hasActiveCategory
+              ? `No ${normalizedCategory} shops are currently available in this area.`
+              : undefined)
+          }
           onAction={emptyStateKind === 'error' || emptyStateKind === 'no_shops' ? fetchShops : onSelectLocation}
         />
       ) : (
@@ -214,16 +213,39 @@ export const NearbyShopsSection: React.FC<NearbyShopsSectionProps> = ({
           scrollEventThrottle={16}
           contentContainerStyle={styles.scrollContent}
         >
-          {shops.map((shop, idx) => {
-            const key = shop.id || shop._id || `shop-${idx}`;
-            return (
-              <NearbyShopCard
-                key={key}
-                shop={shop}
-                onPress={onSelectShop}
-              />
-            );
-          })}
+          {shops
+            .slice()
+            .sort((a, b) => {
+              const dA = typeof a.distanceKm === 'number' ? a.distanceKm : Number.POSITIVE_INFINITY;
+              const dB = typeof b.distanceKm === 'number' ? b.distanceKm : Number.POSITIVE_INFINITY;
+              return dA - dB;
+            })
+            .slice(0, 3)
+            .map((shop, idx) => {
+              const key = shop.id || shop._id || `shop-${idx}`;
+              return (
+                <NearbyShopCard
+                  key={key}
+                  shop={shop}
+                  onPress={onSelectShop}
+                />
+              );
+            })}
+          {Boolean(onSeeAll && shops.length > 0) && (
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={onSeeAll}
+              style={styles.viewAllEndCard}
+              accessibilityRole="button"
+              accessibilityLabel="View all nearby shops"
+            >
+              <View style={styles.viewAllCircle}>
+                <Icon name="arrow-forward" size={20} color={BRAND_COLORS.charcoal} />
+              </View>
+              <Text style={styles.viewAllTitle}>See All</Text>
+              <Text style={styles.viewAllSub}>{shops.length} stores</Text>
+            </TouchableOpacity>
+          )}
         </ScrollView>
       )}
     </View>
@@ -243,8 +265,35 @@ const styles = StyleSheet.create({
     marginBottom: 10
   },
   headerTextWrapper: {
-    flex: 1,
-    marginRight: 8
+    flex: 1
+  },
+  viewAllEndCard: {
+    width: 108,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 16
+  },
+  viewAllCircle: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: BRAND_COLORS.yellow,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 8
+  },
+  viewAllTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: BRAND_COLORS.charcoal
+  },
+  viewAllSub: {
+    fontSize: 11,
+    color: '#6B7280',
+    marginTop: 2
   },
   sectionTitle: {
     fontSize: 18,

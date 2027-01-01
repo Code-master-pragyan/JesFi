@@ -29,7 +29,7 @@ import {
 import { coinService } from '../../services/coinService';
 import { DeliveryAddressSection } from './components/DeliveryAddressSection';
 import { CheckoutCoinsCard } from './components/CheckoutCoinsCard';
-import { CheckoutPaymentMethod, PaymentMethodType } from './components/CheckoutPaymentMethod';
+import { CheckoutCouponCard, AppliedCouponInfo } from './components/CheckoutCouponCard';
 import { CheckoutOrderSummary } from './components/CheckoutOrderSummary';
 import { PlaceOrderButton } from './components/PlaceOrderButton';
 
@@ -52,6 +52,10 @@ export interface CheckoutScreenProps {
     distanceKm: number;
     address: string;
     coords: { lat: number; lng: number };
+    applyCoins?: boolean;
+    coinsToRedeem?: number;
+    couponCode?: string;
+    couponDiscount?: number;
   }) => void;
   onOrderPlaced: (order: CreatedOrderData) => void;
   style?: ViewStyle;
@@ -72,45 +76,47 @@ const extractShopCoords = (shopLoc: any): { lat: number; lng: number } | null =>
   return null;
 };
 
-// TODO: Restore to 8 after payment testing
-const TEST_DELIVERY_RATE_PER_KM = 0;
-
 const calculateDynamicDeliveryPricing = (
   customerCoords: { lat: number; lng: number } | null,
   shopLoc: any,
-  knownDistance?: number | null
+  knownDistance?: number | null,
+  ratePerKm: number = 8,
+  maxRadiusKm?: number | null
 ): { deliveryFee: number; distanceKm: number; isOutOfZone: boolean; warning: string | null } => {
+  const safeRate = Number.isFinite(Number(ratePerKm)) && Number(ratePerKm) >= 0 ? Number(ratePerKm) : 8;
+  const hasExplicitCap = typeof maxRadiusKm === 'number' && Number.isFinite(maxRadiusKm) && maxRadiusKm > 0;
+
   if (typeof knownDistance === 'number' && Number.isFinite(knownDistance) && knownDistance > 0) {
-    if (knownDistance > 20) {
+    if (hasExplicitCap && knownDistance > maxRadiusKm!) {
       return {
         deliveryFee: 0,
         distanceKm: knownDistance,
         isOutOfZone: true,
-        warning: `Delivery unavailable: Selected address is ${knownDistance} km away, outside our 20 km bike delivery zone in Darrang District.`
+        warning: `Delivery unavailable: Selected address is ${knownDistance} km away, outside our ${maxRadiusKm} km delivery zone.`
       };
     }
-    const fee = TEST_DELIVERY_RATE_PER_KM === 0 ? 0 : Math.max(8, Math.round(knownDistance * TEST_DELIVERY_RATE_PER_KM));
+    const fee = Math.round(knownDistance * safeRate);
     return { deliveryFee: fee, distanceKm: knownDistance, isOutOfZone: false, warning: null };
   }
 
   if (!customerCoords || !Number.isFinite(customerCoords.lat) || !Number.isFinite(customerCoords.lng)) {
-    return { deliveryFee: TEST_DELIVERY_RATE_PER_KM === 0 ? 0 : 8, distanceKm: 1.0, isOutOfZone: false, warning: null };
+    return { deliveryFee: Math.round(1.0 * safeRate), distanceKm: 1.0, isOutOfZone: false, warning: null };
   }
   const sCoords = extractShopCoords(shopLoc);
   if (!sCoords) {
-    return { deliveryFee: TEST_DELIVERY_RATE_PER_KM === 0 ? 0 : 8, distanceKm: 1.0, isOutOfZone: false, warning: null };
+    return { deliveryFee: Math.round(1.0 * safeRate), distanceKm: 1.0, isOutOfZone: false, warning: null };
   }
   const straightKm = calculateHaversineKm(customerCoords.lat, customerCoords.lng, sCoords.lat, sCoords.lng);
   const roadKm = Math.round(straightKm * 1.25 * 10) / 10;
-  if (roadKm > 20) {
+  if (hasExplicitCap && roadKm > maxRadiusKm!) {
     return {
       deliveryFee: 0,
       distanceKm: roadKm,
       isOutOfZone: true,
-      warning: `Delivery unavailable: Selected address is ${roadKm} km away, outside our 20 km bike delivery zone in Darrang District.`
+      warning: `Delivery unavailable: Selected address is ${roadKm} km away, outside our ${maxRadiusKm} km delivery zone.`
     };
   }
-  const fee = TEST_DELIVERY_RATE_PER_KM === 0 ? 0 : Math.max(8, Math.round(roadKm * TEST_DELIVERY_RATE_PER_KM));
+  const fee = Math.round(roadKm * safeRate);
   return { deliveryFee: fee, distanceKm: roadKm, isOutOfZone: false, warning: null };
 };
 
@@ -137,20 +143,43 @@ export const CheckoutScreen: React.FC<CheckoutScreenProps> = ({
 }) => {
   const insets = useSafeAreaInsets();
   const [currentShop, setCurrentShop] = useState<CartShopContext | null>(shop);
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethodType>('UPI');
+  const [paymentMethod, setPaymentMethod] = useState<'UPI' | 'COD'>('UPI');
   const [pendingUpiOrder, setPendingUpiOrder] = useState<CreatedOrderData | null>(null);
   const [upiNotice, setUpiNotice] = useState<string | null>(null);
+  const [deliveryRatePerKm, setDeliveryRatePerKm] = useState<number>(8);
   const idempotencyKeyRef = useRef<string>(generateIdempotencyKey());
+  const proceedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const itemsSignature = Array.isArray(items)
+    ? items.map((it) => `${it.productId}:${it.quantity}:${it.colorName || ''}:${it.variantLabel || ''}`).join('|')
+    : '';
+
+  useEffect(() => {
+    let mounted = true;
+    checkoutService.getDeliveryRate(true).then((fetchedRate) => {
+      if (mounted && Number.isFinite(fetchedRate)) {
+        setDeliveryRatePerKm(fetchedRate);
+      }
+    }).catch(() => {});
+    return () => {
+      mounted = false;
+      if (proceedTimerRef.current) {
+        clearTimeout(proceedTimerRef.current);
+        proceedTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     idempotencyKeyRef.current = generateIdempotencyKey();
-  }, [shop?.id, items]);
+  }, [shop?.id, itemsSignature]);
 
   useEffect(() => {
     setCurrentShop(shop);
     if (shop) {
-      const updatedPricing = calculateDynamicDeliveryPricing(selectedCoords, shop.location, (shop as any)?.distanceKm);
-      setDeliveryFee(updatedPricing.deliveryFee);
+      const updatedPricing = calculateDynamicDeliveryPricing(selectedCoords, shop.location, (shop as any)?.distanceKm, deliveryRatePerKm);
+      if (!isFixedDeliveryFee) {
+        setDeliveryFee(updatedPricing.deliveryFee);
+      }
       setDeliveryDistanceKm(updatedPricing.distanceKm);
       setIsOutOfZone(updatedPricing.isOutOfZone);
       setServiceabilityWarning(updatedPricing.warning);
@@ -227,21 +256,23 @@ export const CheckoutScreen: React.FC<CheckoutScreenProps> = ({
   const initialTargetCoords = hasActiveHomeLocation
     ? initialCoords
     : (defaultAddr ? { lat: defaultAddr.lat, lng: defaultAddr.lng } : null);
-  const initialPricing = calculateDynamicDeliveryPricing(initialTargetCoords, currentShop?.location, currentShop?.distanceKm);
+  const initialPricing = calculateDynamicDeliveryPricing(initialTargetCoords, currentShop?.location, currentShop?.distanceKm, deliveryRatePerKm);
 
   // Submission & serviceability states
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [serviceabilityWarning, setServiceabilityWarning] = useState<string | null>(initialPricing.warning);
   const [isOutOfZone, setIsOutOfZone] = useState<boolean>(initialPricing.isOutOfZone);
 
-  // Delivery pricing state (dynamic ₹8/km one-way road distance policy)
+  // Delivery pricing state (dynamic ₹8/km or category fixed delivery fee override)
   const [deliveryFee, setDeliveryFee] = useState<number>(() => initialPricing.deliveryFee);
   const [deliveryDistanceKm, setDeliveryDistanceKm] = useState<number>(() => initialPricing.distanceKm);
+  const [isFixedDeliveryFee, setIsFixedDeliveryFee] = useState<boolean>(false);
 
   // JesFi Coins wallet & redemption state
   const [availableCoins, setAvailableCoins] = useState<number>(Math.max(0, Math.floor(Number(userCoins) || 0)));
   const [isLoadingCoins, setIsLoadingCoins] = useState<boolean>(Boolean(userToken));
   const [applyCoins, setApplyCoins] = useState<boolean>(false);
+  const [appliedCoupon, setAppliedCoupon] = useState<AppliedCouponInfo | null>(null);
 
   useEffect(() => {
     let isMounted = true;
@@ -267,56 +298,73 @@ export const CheckoutScreen: React.FC<CheckoutScreenProps> = ({
     };
   }, [userToken]);
 
-  // Calculations
+  // Calculations (Coupon deducted at the end from total including delivery charge & coins)
   const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
   const totalBeforeCoins = Math.round(subtotal + deliveryFee);
   const redeemableCoins = Math.max(0, Math.min(availableCoins, totalBeforeCoins));
   const coinsApplied = applyCoins ? redeemableCoins : 0;
-  const totalAmount = Math.max(0, totalBeforeCoins - coinsApplied);
+  const afterCoins = Math.max(0, totalBeforeCoins - coinsApplied);
+  const couponDiscount = appliedCoupon
+    ? Math.max(0, Math.min(afterCoins, Math.round(Number(appliedCoupon.discountAmount) || 0)))
+    : 0;
+  const totalAmount = Math.max(0, afterCoins - couponDiscount);
   const earnedCoinsPreview = calculateEarnedCoinsPreview(subtotal);
 
   // Real-time authoritative delivery fee calculation from backend
   useEffect(() => {
     let isMounted = true;
     async function updateFee() {
-      if (!currentShop?.id || !selectedCoords || !Number.isFinite(selectedCoords.lat) || !Number.isFinite(selectedCoords.lng)) {
+      const resolvedShopId = currentShop?.id || (currentShop as any)?._id;
+      if (!resolvedShopId || !selectedCoords || !Number.isFinite(selectedCoords.lat) || !Number.isFinite(selectedCoords.lng)) {
         return;
       }
+      let activeRate = deliveryRatePerKm;
+      try {
+        activeRate = await checkoutService.getDeliveryRate(true);
+        if (isMounted && Number.isFinite(activeRate)) {
+          setDeliveryRatePerKm(activeRate);
+        }
+      } catch {}
+
       try {
         const preview = await checkoutService.getDeliveryFeePreview(
-          currentShop.id,
+          resolvedShopId,
           selectedCoords.lat,
           selectedCoords.lng,
           userToken
         );
         if (isMounted) {
-          if (preview.isOutOfZone || preview.distanceKm > 20 || preview.isAvailable === false) {
+          if (preview.isOutOfZone || preview.isAvailable === false) {
             setIsOutOfZone(true);
             setDeliveryFee(0);
             setDeliveryDistanceKm(preview.distanceKm || 0);
             setServiceabilityWarning(
-              preview.message || `Delivery unavailable: Selected address is outside our 20 km bike delivery zone in Darrang District.`
+              preview.message || 'Delivery unavailable: Selected address is outside our operational delivery zone.'
             );
-          } else {
+          } else if (preview.distanceKm > 0) {
             setIsOutOfZone(false);
             setServiceabilityWarning(null);
-            if (typeof preview.deliveryFee === 'number' && preview.deliveryFee >= 0) {
-              setDeliveryFee(Math.round(preview.deliveryFee));
-              setDeliveryDistanceKm(preview.distanceKm);
-            } else if (preview.distanceKm > 0) {
-              setDeliveryDistanceKm(preview.distanceKm);
-              setDeliveryFee(
-                TEST_DELIVERY_RATE_PER_KM === 0 ? 0 : Math.max(8, Math.round(preview.distanceKm * TEST_DELIVERY_RATE_PER_KM))
-              );
-            }
+            const finalRate = typeof preview.ratePerKm === 'number' ? preview.ratePerKm : activeRate;
+            setDeliveryRatePerKm(finalRate);
+            setDeliveryDistanceKm(preview.distanceKm);
+            setIsFixedDeliveryFee(Boolean(preview.isFixedDeliveryFee));
+            const resolvedFee =
+              typeof preview.deliveryFee === 'number' && preview.deliveryFee >= 0
+                ? Math.round(preview.deliveryFee)
+                : Math.round(preview.distanceKm * finalRate);
+            setDeliveryFee(resolvedFee);
+          } else {
+            throw new Error('Empty preview distance');
           }
         }
       } catch (err) {
         // Safe local estimation fallback using road tortuosity
         if (isMounted) {
-          const fallback = calculateDynamicDeliveryPricing(selectedCoords, currentShop?.location);
+          const fallback = calculateDynamicDeliveryPricing(selectedCoords, currentShop?.location, undefined, activeRate);
           setIsOutOfZone(fallback.isOutOfZone);
-          setDeliveryFee(fallback.deliveryFee);
+          if (!isFixedDeliveryFee) {
+            setDeliveryFee(fallback.deliveryFee);
+          }
           setDeliveryDistanceKm(fallback.distanceKm);
           setServiceabilityWarning(fallback.warning);
         }
@@ -326,7 +374,7 @@ export const CheckoutScreen: React.FC<CheckoutScreenProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [currentShop?.id, selectedCoords?.lat, selectedCoords?.lng, userToken]);
+  }, [currentShop?.id, (currentShop as any)?._id, selectedCoords?.lat, selectedCoords?.lng, userToken]);
 
   // Address selection handler
   const handleSelectSavedAddress = (addr: AddressItem) => {
@@ -336,8 +384,10 @@ export const CheckoutScreen: React.FC<CheckoutScreenProps> = ({
     setSelectedCoords(newCoords);
     setCustomAddress(addr.address);
     setLocationError(null);
-    const immediatePricing = calculateDynamicDeliveryPricing(newCoords, currentShop?.location);
-    setDeliveryFee(immediatePricing.deliveryFee);
+    const immediatePricing = calculateDynamicDeliveryPricing(newCoords, currentShop?.location, undefined, deliveryRatePerKm);
+    if (!isFixedDeliveryFee) {
+      setDeliveryFee(immediatePricing.deliveryFee);
+    }
     setDeliveryDistanceKm(immediatePricing.distanceKm);
     setIsOutOfZone(immediatePricing.isOutOfZone);
     setServiceabilityWarning(immediatePricing.warning);
@@ -354,8 +404,10 @@ export const CheckoutScreen: React.FC<CheckoutScreenProps> = ({
       if (result.formattedAddress) {
         setCustomAddress(result.formattedAddress);
       }
-      const immediatePricing = calculateDynamicDeliveryPricing(result.coords, currentShop?.location);
-      setDeliveryFee(immediatePricing.deliveryFee);
+      const immediatePricing = calculateDynamicDeliveryPricing(result.coords, currentShop?.location, undefined, deliveryRatePerKm);
+      if (!isFixedDeliveryFee) {
+        setDeliveryFee(immediatePricing.deliveryFee);
+      }
       setDeliveryDistanceKm(immediatePricing.distanceKm);
       setIsOutOfZone(immediatePricing.isOutOfZone);
       setServiceabilityWarning(immediatePricing.warning);
@@ -382,11 +434,12 @@ export const CheckoutScreen: React.FC<CheckoutScreenProps> = ({
       return;
     }
 
-    // 2.5 Validate delivery zone boundary
-    if (isOutOfZone || deliveryDistanceKm > 20) {
+    // 2.5 Validate delivery zone boundary (enforced authoritatively by town.serviceRadiusKm via backend preview)
+    if (isOutOfZone) {
       Alert.alert(
         'Delivery Not Available',
-        `Your selected address is ${deliveryDistanceKm ? deliveryDistanceKm.toFixed(1) + ' km away, ' : ''}outside our operational bike delivery zone (max 20 km in Darrang District). You can browse the app freely, but orders cannot be placed for this address.`
+        serviceabilityWarning ||
+          `Your selected address${deliveryDistanceKm ? ` (${deliveryDistanceKm.toFixed(1)} km away)` : ''} is outside the store's operational delivery zone. You can browse the app freely, but orders cannot be placed for this address.`
       );
       return;
     }
@@ -429,7 +482,9 @@ export const CheckoutScreen: React.FC<CheckoutScreenProps> = ({
     // If separate payment selection step is enabled, smoothly transition after swipe animation
     if (onProceedToPayment) {
       setIsSubmitting(true);
-      setTimeout(() => {
+      if (proceedTimerRef.current) clearTimeout(proceedTimerRef.current);
+      proceedTimerRef.current = setTimeout(() => {
+        proceedTimerRef.current = null;
         setIsSubmitting(false);
         onProceedToPayment({
           shop: currentShop,
@@ -438,7 +493,10 @@ export const CheckoutScreen: React.FC<CheckoutScreenProps> = ({
           deliveryFee: Math.round(deliveryFee),
           distanceKm: deliveryDistanceKm,
           address: finalAddress,
-          coords: selectedCoords
+          coords: selectedCoords,
+          applyCoins: Boolean(applyCoins && coinsApplied > 0),
+          coinsToRedeem: coinsApplied,
+          ...(appliedCoupon ? { couponCode: appliedCoupon.code, couponDiscount } : {})
         });
       }, 700);
       return;
@@ -508,24 +566,26 @@ export const CheckoutScreen: React.FC<CheckoutScreenProps> = ({
         // Reconcile once with backend in case payment captured right before modal closed
         try {
           const statusRes = await checkoutService.getPaymentStatus(orderId, userToken);
-          const pStatus = statusRes?.data?.payment?.status;
-          const oStatus = statusRes?.data?.status;
+          const payStatus = statusRes?.data?.payment?.status || statusRes?.data?.status;
+          const ordStatus = statusRes?.data?.orderStatus;
           const isAlreadyPaid =
-            pStatus === 'paid' ||
-            pStatus === 'collected' ||
-            ['confirmed', 'preparing', 'ready', 'out_for_delivery', 'delivered'].includes(String(oStatus || ''));
+            Boolean(statusRes?.success) &&
+            (payStatus === 'paid' || payStatus === 'collected') &&
+            ordStatus !== 'awaiting_payment' &&
+            ordStatus !== 'cancelled' &&
+            statusRes?.data?.isEligibleForFulfillment !== false;
 
-          if (statusRes?.success && isAlreadyPaid) {
+          if (isAlreadyPaid) {
             setPendingUpiOrder(null);
             setUpiNotice(null);
             const reconciledOrder: CreatedOrderData = {
               ...order,
-              status: oStatus || 'confirmed',
+              status: ordStatus || 'pending',
               payment: {
                 ...((order as any).payment || {}),
                 ...(statusRes.data?.payment || {}),
-                method: 'UPI',
-                status: pStatus || 'paid'
+                method: statusRes.data?.method || 'UPI',
+                status: payStatus || 'paid'
               }
             } as CreatedOrderData;
             onOrderPlaced(reconciledOrder);
@@ -538,11 +598,14 @@ export const CheckoutScreen: React.FC<CheckoutScreenProps> = ({
         const formatted = formatRazorpayCheckoutError(rzpErr);
         if (formatted.isCancelled) {
           console.info('[CheckoutScreen] UPI checkout cancelled by user');
+          await checkoutService.cancelUnpaidUpiOrder(orderId, userToken);
+          setPendingUpiOrder(null);
+          idempotencyKeyRef.current = generateIdempotencyKey();
         } else {
           console.warn('[CheckoutScreen] UPI checkout failed:', formatted.message);
+          setPendingUpiOrder(order);
         }
 
-        setPendingUpiOrder(order);
         setUpiNotice(formatted.message);
         setIsSubmitting(false);
       }
@@ -559,7 +622,9 @@ export const CheckoutScreen: React.FC<CheckoutScreenProps> = ({
         items: items.map(item => ({
           productId: item.productId,
           quantity: item.quantity,
-          shopId: item.shopId || currentShop?.id
+          shopId: item.shopId || currentShop?.id,
+          ...(item.variantLabel ? { variantLabel: item.variantLabel } : {}),
+          ...(item.colorName ? { colorName: item.colorName } : {})
         })),
         customerName: userName,
         phone: userPhone,
@@ -570,6 +635,7 @@ export const CheckoutScreen: React.FC<CheckoutScreenProps> = ({
         },
         applyCoins: Boolean(applyCoins && coinsApplied > 0),
         coinsToRedeem: coinsApplied,
+        ...(appliedCoupon ? { couponCode: appliedCoupon.code } : {}),
         paymentMethod
       };
 
@@ -693,44 +759,26 @@ export const CheckoutScreen: React.FC<CheckoutScreenProps> = ({
           onToggleApply={() => setApplyCoins(prev => !prev)}
         />
 
-        {/* 3. Payment Method Selection (UPI / COD) */}
-        <CheckoutPaymentMethod
-          selectedMethod={paymentMethod}
-          onSelectMethod={(method) => {
-            setPaymentMethod(method);
-            if (method === 'COD') {
-              setUpiNotice(null);
-            }
+        {/* 2B. Coupon Code Box (below JesFi Coins, locks once applied) */}
+        <CheckoutCouponCard
+          appliedCoupon={appliedCoupon}
+          disabled={isSubmitting || Boolean(isShopClosed)}
+          onApplyCoupon={async (code) => {
+            const validated = await checkoutService.validateCoupon(code, userToken);
+            setAppliedCoupon({ code: validated.code, discountAmount: validated.discountAmount });
           }}
-          disabled={isSubmitting}
         />
 
-        {/* Non-destructive UPI Retry Banner if payment was cancelled or failed */}
-        {Boolean(upiNotice && pendingUpiOrder && paymentMethod === 'UPI') && (
-          <View style={styles.upiRetryBanner}>
-            <View style={styles.upiRetryTextRow}>
-              <Icon name="alert-circle-outline" size={18} color="#92400E" style={{ marginRight: 8, marginTop: 1 }} />
-              <Text style={styles.upiRetryText}>{upiNotice}</Text>
-            </View>
-            <TouchableOpacity
-              activeOpacity={0.85}
-              disabled={isSubmitting}
-              onPress={handleRetryUpiPayment}
-              style={styles.upiRetryBtn}
-            >
-              <Icon name="refresh-outline" size={15} color={BRAND_COLORS.charcoal} style={{ marginRight: 6 }} />
-              <Text style={styles.upiRetryBtnText}>Retry UPI Payment</Text>
-            </TouchableOpacity>
-          </View>
-        )}
-
-        {/* 4. Order Items & Bill Details */}
+        {/* 3. Order Items & Bill Details */}
         <CheckoutOrderSummary
           shop={currentShop}
           items={items}
           deliveryFee={deliveryFee}
           deliveryDistanceKm={deliveryDistanceKm}
+          deliveryRatePerKm={deliveryRatePerKm}
+          isFixedDeliveryFee={isFixedDeliveryFee}
           coinsApplied={coinsApplied}
+          appliedCoupon={appliedCoupon}
         />
       </ScrollView>
 
@@ -824,14 +872,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     borderRadius: 14,
     padding: 12,
-    marginBottom: 16,
-    borderWidth: 1.5,
-    borderColor: '#E5E7EB',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.03,
-    shadowRadius: 2,
-    elevation: 1
+    marginBottom: 16
   },
   contactIconCircle: {
     width: 34,

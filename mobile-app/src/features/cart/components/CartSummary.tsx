@@ -14,6 +14,8 @@ export interface CartSummaryProps {
   subtotal: number;
   deliveryFee?: number;
   deliveryDistanceKm?: number;
+  deliveryRatePerKm?: number;
+  isFixedDeliveryFee?: boolean;
   isSubmitting?: boolean;
   disabled?: boolean;
   disabledMessage?: string;
@@ -35,12 +37,15 @@ export const CartSummary: React.FC<CartSummaryProps> = ({
   subtotal,
   deliveryFee = STANDARD_DELIVERY_FEE,
   deliveryDistanceKm,
+  deliveryRatePerKm = DELIVERY_RATE_PER_KM,
+  isFixedDeliveryFee = false,
   isSubmitting = false,
   disabled = false,
   disabledMessage,
   onProceedToCheckout,
   style
 }) => {
+  const activeRate = Number.isFinite(Number(deliveryRatePerKm)) ? Number(deliveryRatePerKm) : DELIVERY_RATE_PER_KM;
   const roundedDeliveryFee = Math.round(deliveryFee);
   const estimatedTotal = Math.round(subtotal + deliveryFee);
   const isCtaDisabled = isSubmitting || subtotal <= 0 || disabled;
@@ -66,7 +71,9 @@ export const CartSummary: React.FC<CartSummaryProps> = ({
           <View style={styles.labelWithIcon}>
             <Text style={styles.summaryLabel}>Delivery Partner Fee</Text>
             <Text style={styles.feeBadge}>
-              {deliveryDistanceKm ? `${deliveryDistanceKm} km · ₹8/km` : '₹8/km'}
+              {isFixedDeliveryFee
+                ? (deliveryDistanceKm ? `${deliveryDistanceKm} km · Fixed Fee` : 'Fixed Fee')
+                : (deliveryDistanceKm ? `${deliveryDistanceKm} km · ₹${activeRate}/km` : `₹${activeRate}/km`)}
             </Text>
           </View>
           <Text style={styles.summaryValue}>₹{roundedDeliveryFee}</Text>
@@ -89,7 +96,13 @@ export const CartSummary: React.FC<CartSummaryProps> = ({
       <View style={styles.disclaimerBox}>
         <Icon name="information-circle-outline" size={13} color="#6B7280" style={{ marginRight: 4, marginTop: 1 }} />
         <Text style={styles.disclaimerText}>
-          Delivery fee is calculated at ₹8 per km of one-way road distance from the shop. Final inventory and delivery availability confirmed at checkout.
+          {isFixedDeliveryFee
+            ? (roundedDeliveryFee === 0
+                ? 'Free delivery offer active (₹0 fixed delivery charge). Final inventory and delivery availability confirmed at checkout.'
+                : `Fixed delivery charge of ₹${roundedDeliveryFee} applied for this store. Final inventory and delivery availability confirmed at checkout.`)
+            : (activeRate === 0
+                ? 'Free delivery offer active (₹0/km) on one-way road distance from the shop. Final inventory and delivery availability confirmed at checkout.'
+                : `Delivery fee is calculated at ₹${activeRate} per km of one-way road distance from the shop. Final inventory and delivery availability confirmed at checkout.`)}
         </Text>
       </View>
 
@@ -110,7 +123,11 @@ export const CartSummary: React.FC<CartSummaryProps> = ({
         ) : disabled ? (
           <View style={styles.checkoutBtnCentered}>
             <Icon name="alert-circle-outline" size={16} color="#6B7280" style={{ marginRight: 6 }} />
-            <Text style={styles.checkoutBtnDisabledText}>Store Temporarily Closed</Text>
+            <Text style={styles.checkoutBtnDisabledText} numberOfLines={1}>
+              {disabledMessage && disabledMessage.toLowerCase().includes('zone')
+                ? 'Outside Delivery Zone'
+                : 'Store Temporarily Closed'}
+            </Text>
           </View>
         ) : (
           <>

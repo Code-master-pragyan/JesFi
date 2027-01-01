@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   NativeModules,
   Platform,
   SafeAreaView,
@@ -27,11 +28,16 @@ export interface PaymentSelectionScreenProps {
   deliveryFee: number;
   deliveryAddress: string;
   deliveryCoords: { lat: number; lng: number } | null;
+  applyCoins?: boolean;
+  coinsToRedeem?: number;
+  couponCode?: string;
+  couponDiscount?: number;
   userToken: string;
   userName?: string;
   userPhone?: string;
   onBack: () => void;
   onOrderPlaced: (order: CreatedOrderData) => void;
+  onSubmittingChange?: (isSubmitting: boolean) => void;
   style?: ViewStyle;
 }
 
@@ -49,23 +55,101 @@ export const PaymentSelectionScreen: React.FC<PaymentSelectionScreenProps> = ({
   deliveryFee,
   deliveryAddress,
   deliveryCoords,
+  applyCoins = false,
+  coinsToRedeem = 0,
+  couponCode,
+  couponDiscount = 0,
   userToken,
   userName = 'Customer',
   userPhone = '',
   onBack,
   onOrderPlaced,
+  onSubmittingChange,
   style
 }) => {
   const insets = useSafeAreaInsets();
   const [selectedMethod, setSelectedMethod] = useState<'cod' | 'razorpay'>('cod');
+  const isBelowUpiMinimum = Math.round(Number(totalAmount) || 0) < 1;
+
+  useEffect(() => {
+    if (isBelowUpiMinimum && selectedMethod === 'razorpay') {
+      setSelectedMethod('cod');
+    }
+  }, [isBelowUpiMinimum, selectedMethod]);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [isCheckingStatus, setIsCheckingStatus] = useState<boolean>(false);
   const [pendingUpiOrder, setPendingUpiOrder] = useState<CreatedOrderData | null>(null);
   const [upiNotice, setUpiNotice] = useState<string | null>(null);
   const idempotencyKeyRef = useRef<string>(generateIdempotencyKey());
+  const itemsSignature = Array.isArray(items)
+    ? items.map((it) => `${it.productId}:${it.quantity}:${it.colorName || ''}:${it.variantLabel || ''}`).join('|')
+    : '';
 
   useEffect(() => {
     idempotencyKeyRef.current = generateIdempotencyKey();
-  }, [shop?.id, items]);
+  }, [shop?.id, itemsSignature]);
+
+  useEffect(() => {
+    onSubmittingChange?.(isSubmitting);
+    return () => {
+      onSubmittingChange?.(false);
+    };
+  }, [isSubmitting, onSubmittingChange]);
+
+  const reconcilePendingUpiOrder = async (order: CreatedOrderData, silent = true): Promise<boolean> => {
+    const orderId = order.id || (order as any)._id;
+    if (!orderId || !userToken) return false;
+    try {
+      if (!silent) setIsCheckingStatus(true);
+      const statusRes = await checkoutService.getPaymentStatus(orderId, userToken);
+      const payStatus = statusRes?.data?.payment?.status || statusRes?.data?.status;
+      const ordStatus = statusRes?.data?.orderStatus;
+      const isAlreadyPaid =
+        Boolean(statusRes?.success) &&
+        (payStatus === 'paid' || payStatus === 'collected') &&
+        ordStatus !== 'awaiting_payment' &&
+        ordStatus !== 'cancelled' &&
+        statusRes?.data?.isEligibleForFulfillment !== false;
+
+      if (isAlreadyPaid) {
+        setPendingUpiOrder(null);
+        setUpiNotice(null);
+        setIsSubmitting(false);
+        const reconciledOrder: CreatedOrderData = {
+          ...order,
+          status: ordStatus || 'pending',
+          payment: {
+            ...((order as any).payment || {}),
+            ...(statusRes.data?.payment || {}),
+            method: statusRes.data?.method || 'UPI',
+            status: payStatus || 'paid'
+          }
+        } as CreatedOrderData;
+        onOrderPlaced(reconciledOrder);
+        return true;
+      }
+      if (!silent) {
+        setUpiNotice('Payment is still pending. If money was debited, wait a few seconds and tap Check Status again.');
+      }
+    } catch (reconcileErr) {
+      if (!silent) {
+        console.warn('[PaymentSelectionScreen] Payment reconciliation check failed:', reconcileErr);
+      }
+    } finally {
+      if (!silent) setIsCheckingStatus(false);
+    }
+    return false;
+  };
+
+  useEffect(() => {
+    if (!pendingUpiOrder) return;
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active' && !isSubmitting) {
+        reconcilePendingUpiOrder(pendingUpiOrder, true);
+      }
+    });
+    return () => sub.remove();
+  }, [pendingUpiOrder, isSubmitting, userToken]);
 
   const launchRazorpayForOrder = async (order: CreatedOrderData) => {
     const orderId = order.id || (order as any)._id;
@@ -147,36 +231,16 @@ export const PaymentSelectionScreen: React.FC<PaymentSelectionScreenProps> = ({
       }
 
       // Reconcile once with backend in case payment captured right before modal dismissal
-      try {
-        const statusRes = await checkoutService.getPaymentStatus(orderId, userToken);
-        const pStatus = statusRes?.data?.payment?.status;
-        const oStatus = statusRes?.data?.status;
-        const isAlreadyPaid =
-          pStatus === 'paid' ||
-          pStatus === 'collected' ||
-          ['confirmed', 'preparing', 'ready', 'out_for_delivery', 'delivered'].includes(String(oStatus || ''));
+      const alreadyPaid = await reconcilePendingUpiOrder(order, true);
+      if (alreadyPaid) return;
 
-        if (statusRes?.success && isAlreadyPaid) {
-          setPendingUpiOrder(null);
-          setUpiNotice(null);
-          const reconciledOrder: CreatedOrderData = {
-            ...order,
-            status: oStatus || 'confirmed',
-            payment: {
-              ...((order as any).payment || {}),
-              ...(statusRes.data?.payment || {}),
-              method: 'UPI',
-              status: pStatus || 'paid'
-            }
-          } as CreatedOrderData;
-          onOrderPlaced(reconciledOrder);
-          return;
-        }
-      } catch (reconcileErr) {
-        console.warn('[PaymentSelectionScreen] Payment reconciliation check failed:', reconcileErr);
+      if (formatted.isCancelled) {
+        await checkoutService.cancelUnpaidUpiOrder(orderId, userToken);
+        setPendingUpiOrder(null);
+        idempotencyKeyRef.current = generateIdempotencyKey();
+      } else {
+        setPendingUpiOrder(order);
       }
-
-      setPendingUpiOrder(order);
       setUpiNotice(formatted.message);
       setIsSubmitting(false);
     }
@@ -214,12 +278,35 @@ export const PaymentSelectionScreen: React.FC<PaymentSelectionScreenProps> = ({
         return;
       }
 
+      // If user previously initiated UPI and is now switching to COD, verify UPI didn't succeed
+      // and cancel the awaiting_payment UPI order before creating a COD order.
+      if (activeMethod === 'cod' && pendingUpiOrder) {
+        const alreadyPaid = await reconcilePendingUpiOrder(pendingUpiOrder, true);
+        if (alreadyPaid) return;
+        const pendingUpiOrderId = pendingUpiOrder.id || (pendingUpiOrder as any)._id;
+        if (pendingUpiOrderId) {
+          await checkoutService.cancelUnpaidUpiOrder(
+            pendingUpiOrderId,
+            userToken,
+            'Customer switched from UPI to Cash on Delivery'
+          );
+        }
+        const paidAfterCancel = await reconcilePendingUpiOrder(pendingUpiOrder, true);
+        if (paidAfterCancel) return;
+        setPendingUpiOrder(null);
+      }
+
+      const methodSuffix = activeMethod === 'razorpay' ? 'upi' : 'cod';
+      const scopedIdempotencyKey = `${idempotencyKeyRef.current}:${methodSuffix}`;
+
       const payload = {
         shopId: shop?.id || items[0]?.shopId,
         items: items.map(item => ({
           productId: item.productId,
           quantity: item.quantity,
-          shopId: item.shopId || shop?.id
+          shopId: item.shopId || shop?.id,
+          ...(item.variantLabel ? { variantLabel: item.variantLabel } : {}),
+          ...(item.colorName ? { colorName: item.colorName } : {})
         })),
         customerName: userName,
         phone: userPhone,
@@ -228,10 +315,13 @@ export const PaymentSelectionScreen: React.FC<PaymentSelectionScreenProps> = ({
           lat: deliveryCoords.lat,
           lng: deliveryCoords.lng
         },
+        applyCoins: Boolean(applyCoins && coinsToRedeem > 0),
+        coinsToRedeem: Number(coinsToRedeem) || 0,
+        ...(couponCode ? { couponCode } : {}),
         paymentMethod: (activeMethod === 'razorpay' ? 'UPI' : 'COD') as 'UPI' | 'COD'
       };
 
-      const result = await checkoutService.createOrder(payload, userToken, idempotencyKeyRef.current);
+      const result = await checkoutService.createOrder(payload, userToken, scopedIdempotencyKey);
       if (result && result.success && result.data) {
         if (activeMethod === 'razorpay') {
           setPendingUpiOrder(result.data);
@@ -297,6 +387,15 @@ export const PaymentSelectionScreen: React.FC<PaymentSelectionScreenProps> = ({
               {deliveryAddress}
             </Text>
           </View>
+
+          {Boolean(couponCode && couponDiscount > 0) && (
+            <View style={[styles.addressRow, { marginTop: 8 }]}>
+              <Icon name="pricetag" size={15} color="#047857" style={{ marginRight: 6 }} />
+              <Text style={[styles.addressText, { color: '#047857', fontWeight: '700' }]}>
+                Coupon {couponCode} applied (-₹{Math.round(couponDiscount)} off)
+              </Text>
+            </View>
+          )}
         </View>
 
         {/* Section Heading */}
@@ -364,9 +463,15 @@ export const PaymentSelectionScreen: React.FC<PaymentSelectionScreenProps> = ({
 
         {/* 2. UPI / Online Payment (Razorpay) Card */}
         <TouchableOpacity
-          style={[styles.paymentCard, selectedMethod === 'razorpay' && styles.paymentCardSelected]}
-          onPress={() => setSelectedMethod('razorpay')}
-          disabled={isSubmitting}
+          style={[
+            styles.paymentCard,
+            selectedMethod === 'razorpay' && styles.paymentCardSelected,
+            isBelowUpiMinimum && { opacity: 0.55 }
+          ]}
+          onPress={() => {
+            if (!isBelowUpiMinimum) setSelectedMethod('razorpay');
+          }}
+          disabled={isSubmitting || isBelowUpiMinimum}
           activeOpacity={0.9}
         >
           <View style={styles.cardTopRow}>
@@ -379,7 +484,9 @@ export const PaymentSelectionScreen: React.FC<PaymentSelectionScreenProps> = ({
                   <Text style={styles.paymentTitle}>UPI / Online Payment (GPay, PhonePe, Paytm, BHIM)</Text>
                 </View>
                 <Text style={styles.paymentSubtitle}>
-                  Pay instantly using any UPI app
+                  {isBelowUpiMinimum
+                    ? 'Requires minimum ₹1.00 — place this ₹0 order using Cash on Delivery.'
+                    : 'Pay instantly using any UPI app'}
                 </Text>
               </View>
             </View>
@@ -424,25 +531,30 @@ export const PaymentSelectionScreen: React.FC<PaymentSelectionScreenProps> = ({
               <Icon name="alert-circle-outline" size={18} color="#92400E" style={{ marginRight: 8, marginTop: 1 }} />
               <Text style={styles.upiRetryText}>{upiNotice}</Text>
             </View>
-            <TouchableOpacity
-              activeOpacity={0.85}
-              disabled={isSubmitting}
-              onPress={() => handlePlaceOrder('razorpay')}
-              style={styles.upiRetryBtn}
-            >
-              <Icon name="refresh-outline" size={15} color={BRAND_COLORS.charcoal} style={{ marginRight: 6 }} />
-              <Text style={styles.upiRetryBtnText}>Retry UPI Payment</Text>
-            </TouchableOpacity>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              <TouchableOpacity
+                activeOpacity={0.85}
+                disabled={isSubmitting || isCheckingStatus}
+                onPress={() => handlePlaceOrder('razorpay')}
+                style={styles.upiRetryBtn}
+              >
+                <Icon name="refresh-outline" size={15} color={BRAND_COLORS.charcoal} style={{ marginRight: 6 }} />
+                <Text style={styles.upiRetryBtnText}>Retry UPI Payment</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                activeOpacity={0.85}
+                disabled={isSubmitting || isCheckingStatus}
+                onPress={() => pendingUpiOrder && reconcilePendingUpiOrder(pendingUpiOrder, false)}
+                style={styles.upiRetryBtn}
+              >
+                <Icon name="checkmark-circle-outline" size={15} color={BRAND_COLORS.charcoal} style={{ marginRight: 6 }} />
+                <Text style={styles.upiRetryBtnText}>
+                  {isCheckingStatus ? 'Checking...' : 'Check Status'}
+                </Text>
+              </TouchableOpacity>
+            </View>
           </View>
         )}
-
-        {/* Informative Assurance Note */}
-        <View style={styles.infoBanner}>
-          <Icon name="shield-checkmark" size={18} color="#059669" style={{ marginRight: 8, marginTop: 1 }} />
-          <Text style={styles.infoBannerText}>
-            JesFi Zero-Risk Guarantee: No advance online charges needed. Inspect your fresh groceries at your door before making payment.
-          </Text>
-        </View>
       </ScrollView>
     </SafeAreaView>
   );
@@ -501,14 +613,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     borderRadius: 16,
     padding: 16,
-    marginBottom: 20,
-    borderWidth: 1.5,
-    borderColor: '#E5E7EB',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 6,
-    elevation: 2
+    marginBottom: 20
   },
   summaryRow: {
     flexDirection: 'row',
@@ -575,18 +680,11 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     borderRadius: 16,
     padding: 16,
-    marginBottom: 14,
-    borderWidth: 1.5,
-    borderColor: '#E5E7EB',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.03,
-    shadowRadius: 4,
-    elevation: 1
+    marginBottom: 14
   },
   paymentCardSelected: {
     borderColor: '#16A34A',
-    borderWidth: 2,
+    borderWidth: 1.5,
     backgroundColor: '#FFFFFF'
   },
   paymentCardDisabled: {
@@ -682,12 +780,7 @@ const styles = StyleSheet.create({
     alignSelf: 'stretch',
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: 14,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.08,
-    shadowRadius: 4,
-    elevation: 2
+    marginTop: 14
   },
   codPlaceOrderBtnDisabled: {
     backgroundColor: '#E5E7EB'

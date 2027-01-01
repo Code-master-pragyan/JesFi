@@ -330,10 +330,10 @@ async function runTests() {
     assert(summarySrc.includes('borderRadius: 28'), 'Proceed to checkout CTA button must have rounded corners (borderRadius: 28)');
   });
 
-  it('CartScreen calculates dynamic Delivery Partner Fee at ₹8 per km based on distance', () => {
+  it('CartScreen calculates dynamic Delivery Partner Fee using server distance preview and configurable rate', () => {
     assert(cartScreenSrc.includes('checkoutService.getDeliveryFeePreview'), 'CartScreen must query dynamic delivery fee preview');
-    assert(cartScreenSrc.includes('Math.round(roadKm * 8)') || cartScreenSrc.includes('dist * 8'),
-           'CartScreen must calculate delivery fee at ₹8 per km');
+    assert(cartScreenSrc.includes('preview.deliveryFee') || cartScreenSrc.includes('activeRate'),
+           'CartScreen must apply server deliveryFee / configurable per-km rate');
     assert(cartScreenSrc.includes('deliveryFee={deliveryFee}'), 'CartScreen must pass dynamic deliveryFee to CartSummary');
     assert(cartScreenSrc.includes('deliveryDistanceKm={deliveryDistanceKm}'), 'CartScreen must pass dynamic deliveryDistanceKm to CartSummary');
   });

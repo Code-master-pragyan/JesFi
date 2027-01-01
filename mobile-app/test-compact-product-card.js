@@ -61,10 +61,25 @@ console.log('\n--- 3. Component Scenarios & Architectural Assertions ---');
 
 const cardSrc = fs.readFileSync(compactCardFile, 'utf8');
 
+const matchUtilFile = path.join(__dirname, 'src', 'utils', 'matchedSearchSelection.ts');
+const matchUtilSrc = fs.readFileSync(matchUtilFile, 'utf8');
+
+function loadMatchUtil() {
+  const res = ts.transpileModule(matchUtilSrc, {
+    compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, esModuleInterop: true }
+  }).outputText;
+  const mod = { exports: {} };
+  const fn = new Function('exports', 'require', 'module', '__filename', '__dirname', res);
+  fn(mod.exports, require, mod, matchUtilFile, path.dirname(matchUtilFile));
+  return mod.exports;
+}
+const { resolveProductCardPresentation } = loadMatchUtil();
+
 it('Scenario 1: Product with image renders image container with cover resizeMode', () => {
   assert(cardSrc.includes('resizeMode="cover"') || cardSrc.includes('resizeMode="contain"'), 'Must specify cover or contain resizeMode');
-  assert(cardSrc.includes('product.imageUrl || product.image'), 'Must support imageUrl or image');
+  assert(cardSrc.includes('presentation.imageUri') && matchUtilSrc.includes('product.imageUrl || product.image'), 'Must support imageUrl or image');
   assert(cardSrc.includes('styles.imageContainer'), 'Must have dedicated imageContainer');
+  assert.strictEqual(resolveProductCardPresentation({ id: '1', price: 50, imageUrl: 'https://a/img.jpg' }).imageUri, 'https://a/img.jpg');
 });
 
 it('Scenario 2: Product without image falls back gracefully to category Icon', () => {
@@ -75,8 +90,8 @@ it('Scenario 2: Product without image falls back gracefully to category Icon', (
 
 it('Scenario 3: Product with genuine discount displays discount percentage badge and strikethrough price', () => {
   assert(cardSrc.includes('hasGenuineDiscount'), 'Must check hasGenuineDiscount');
-  assert(cardSrc.includes('product.originalPrice > product.price'), 'Must strictly check originalPrice > price');
-  assert(cardSrc.includes('Math.round(((product.originalPrice - product.price) / product.originalPrice) * 100)'), 'Must calculate percentage discount');
+  assert(cardSrc.includes('presentation.displayOriginalPrice > presentation.displayPrice'), 'Must strictly check originalPrice > price');
+  assert(cardSrc.includes('Math.round(((presentation.displayOriginalPrice - presentation.displayPrice) / presentation.displayOriginalPrice) * 100)'), 'Must calculate percentage discount');
   assert(cardSrc.includes('discountBadge'), 'Must render discountBadge');
   assert(cardSrc.includes('originalPrice:'), 'Must have style for strikethrough originalPrice');
   assert(cardSrc.includes("textDecorationLine: 'line-through'"), 'Must apply line-through decoration');
@@ -85,9 +100,10 @@ it('Scenario 3: Product with genuine discount displays discount percentage badge
 it('Scenario 4: Product without discount does not render discount badge or strikethrough price', () => {
   assert(cardSrc.includes('{hasGenuineDiscount && ('), 'Discount badge must be guarded by hasGenuineDiscount');
   assert(
-    cardSrc.includes('{hasGenuineDiscount && (\n          <Text style={styles.originalPrice}>₹{product.originalPrice}</Text>\n        )}'),
+    cardSrc.includes('styles.originalPrice}>₹{presentation.displayOriginalPrice}</Text>'),
     'Original price strikethrough must be guarded by hasGenuineDiscount'
   );
+  assert.strictEqual(resolveProductCardPresentation({ id: '1', price: 50, originalPrice: 40 }).displayOriginalPrice, 40);
 });
 
 it('Scenario 5: Product without rating does not render rating container', () => {
@@ -114,7 +130,9 @@ it('Scenario 8: Product with delivery time renders delivery pill with time icon'
 });
 
 it('Scenario 9: Out-of-stock product renders OUT state and disables ADD action', () => {
-  assert(cardSrc.includes('isOutOfStock = product.isAvailable === false || (product.stock !== undefined && product.stock <= 0)'), 'Must evaluate stock and isAvailable');
+  assert(cardSrc.includes('presentation.isOutOfStock') && matchUtilSrc.includes('product.isAvailable === false || (product.stock !== undefined && product.stock <= 0)'), 'Must evaluate stock and isAvailable');
+  assert.strictEqual(resolveProductCardPresentation({ id: '1', price: 50, stock: 0 }).isOutOfStock, true);
+  assert.strictEqual(resolveProductCardPresentation({ id: '1', price: 50, isAvailable: false, stock: 5 }).isOutOfStock, true);
   assert(cardSrc.includes('outOfStockPill'), 'Must render out-of-stock pill');
   assert(cardSrc.includes('<Text style={styles.outOfStockText}>OUT</Text>'), 'Must render OUT text');
 });
@@ -122,7 +140,7 @@ it('Scenario 9: Out-of-stock product renders OUT state and disables ADD action',
 it('Scenario 10: In-stock product with zero cart quantity renders ADD button', () => {
   assert(cardSrc.includes('styles.addBtn'), 'Must define addBtn style');
   assert(cardSrc.includes('<Text style={styles.addBtnText}>ADD</Text>'), 'Must render ADD text');
-  assert(cardSrc.includes('onAddToCart?.(product)'), 'Must trigger onAddToCart with product');
+  assert(cardSrc.includes('onAddToCart?.(actionProduct)'), 'Must trigger onAddToCart with actionProduct');
 });
 
 it('Scenario 11: In-stock product with cart quantity > 0 renders stepper with correct count', () => {
@@ -133,8 +151,8 @@ it('Scenario 11: In-stock product with cart quantity > 0 renders stepper with co
 });
 
 it('Scenario 12: Stepper increment and decrement call correct callbacks with event stopPropagation', () => {
-  assert(cardSrc.includes('onDecrement?.(product)'), 'Must call onDecrement with product');
-  assert(cardSrc.includes('onIncrement?.(product)'), 'Must call onIncrement with product');
+  assert(cardSrc.includes('onDecrement?.(actionProduct)'), 'Must call onDecrement with actionProduct');
+  assert(cardSrc.includes('onIncrement?.(actionProduct)'), 'Must call onIncrement with actionProduct');
   assert(cardSrc.includes('e?.stopPropagation?.()'), 'Must prevent bubbling up to card onPress');
 });
 

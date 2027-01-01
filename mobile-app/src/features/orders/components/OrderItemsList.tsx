@@ -9,6 +9,7 @@ import {
 import { BRAND_COLORS } from '../../../design-system/theme/colors';
 import { Icon } from '../../../design-system/components/Navigation/Icon';
 import { OrderItemSnapshot } from '../../../services/orderService';
+import { optimizeCloudinaryImageUrl } from '../../../utils/mediaUrl';
 
 export interface OrderItemsListProps {
   items: OrderItemSnapshot[];
@@ -65,7 +66,7 @@ const OrderItemRow: React.FC<OrderItemRowProps> = ({ item, lineSubtotal, isLast 
       <View style={styles.imageBox}>
         {imageUri && !imageError ? (
           <Image
-            source={{ uri: imageUri }}
+            source={{ uri: optimizeCloudinaryImageUrl(imageUri, 320) }}
             style={styles.image}
             resizeMode="contain"
             onError={() => setImageError(true)}

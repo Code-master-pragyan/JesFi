@@ -124,7 +124,12 @@ export const Button: React.FC<ButtonProps> = ({
       ) : (
         <>
           {icon ? <>{icon}</> : null}
-          <Text style={[styles.text, getTextStyle(), textStyle]}>
+          <Text
+            style={[styles.text, getTextStyle(), textStyle]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.82}
+          >
             {title}
           </Text>
         </>
@@ -144,5 +149,6 @@ const styles = StyleSheet.create({
   text: {
     fontSize: typography.sizes.md,
     textAlign: 'center',
+    flexShrink: 1,
   },
 });

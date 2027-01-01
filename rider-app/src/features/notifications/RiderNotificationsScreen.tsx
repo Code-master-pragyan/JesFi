@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -20,6 +20,8 @@ export interface RiderNotificationsScreenProps {
   onUnreadCountChange?: (count: number) => void;
 }
 
+const PAGE_SIZE = 12;
+
 export const RiderNotificationsScreen: React.FC<RiderNotificationsScreenProps> = ({
   onSelectOrder,
   onUnreadCountChange,
@@ -27,13 +29,19 @@ export const RiderNotificationsScreen: React.FC<RiderNotificationsScreenProps> =
   const [items, setItems] = useState<RiderNotificationItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [loadingMore, setLoadingMore] = useState<boolean>(false);
+  const [page, setPage] = useState<number>(1);
+  const [hasMore, setHasMore] = useState<boolean>(false);
+  const loadingMoreRef = useRef<boolean>(false);
 
   const loadNotifications = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
     try {
-      const res = await riderNotificationService.fetchNotifications(1, 30);
+      const res = await riderNotificationService.fetchNotifications(1, PAGE_SIZE);
       setItems(res.notifications);
+      setPage(1);
+      setHasMore(res.pagination.hasMore);
       onUnreadCountChange?.(res.unreadCount);
     } catch (err) {
       console.warn('[RiderNotificationsScreen] Load failed:', err);
@@ -42,6 +50,29 @@ export const RiderNotificationsScreen: React.FC<RiderNotificationsScreenProps> =
       setRefreshing(false);
     }
   }, [onUnreadCountChange]);
+
+  const loadMoreNotifications = useCallback(async () => {
+    if (loading || refreshing || loadingMoreRef.current || !hasMore) return;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    try {
+      const nextPage = page + 1;
+      const res = await riderNotificationService.fetchNotifications(nextPage, PAGE_SIZE);
+      setItems((prev) => {
+        const seen = new Set(prev.map((n) => n._id));
+        const incoming = res.notifications.filter((n) => !seen.has(n._id));
+        return [...prev, ...incoming];
+      });
+      setPage(nextPage);
+      setHasMore(res.pagination.hasMore);
+      onUnreadCountChange?.(res.unreadCount);
+    } catch (err) {
+      console.warn('[RiderNotificationsScreen] Load more failed:', err);
+    } finally {
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
+    }
+  }, [hasMore, loading, onUnreadCountChange, page, refreshing]);
 
   useEffect(() => {
     loadNotifications();
@@ -91,8 +122,20 @@ export const RiderNotificationsScreen: React.FC<RiderNotificationsScreenProps> =
         data={items}
         keyExtractor={(item) => item._id}
         contentContainerStyle={styles.listContent}
+        onEndReached={loadMoreNotifications}
+        onEndReachedThreshold={0.3}
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={() => loadNotifications(true)} />
+        }
+        ListFooterComponent={
+          loadingMore ? (
+            <View style={styles.footerLoader}>
+              <ActivityIndicator size="small" color={colors.primaryYellow} />
+              <Text style={styles.footerLoaderText}>Loading older notifications...</Text>
+            </View>
+          ) : !hasMore && items.length > 0 ? (
+            <Text style={styles.footerEndText}>No more notifications</Text>
+          ) : null
         }
         ListEmptyComponent={
           <View style={styles.emptyBox}>
@@ -182,6 +225,24 @@ const styles = StyleSheet.create({
   listContent: {
     padding: spacing.lg,
     paddingBottom: 32,
+  },
+  footerLoader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.sm,
+    paddingVertical: spacing.md,
+  },
+  footerLoaderText: {
+    fontSize: typography.sizes.xs,
+    color: colors.textSecondary,
+    fontWeight: typography.weights.medium,
+  },
+  footerEndText: {
+    textAlign: 'center',
+    fontSize: typography.sizes.xs,
+    color: colors.textSecondary,
+    paddingVertical: spacing.md,
   },
   card: {
     flexDirection: 'row',

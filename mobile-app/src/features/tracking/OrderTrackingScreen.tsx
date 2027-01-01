@@ -106,6 +106,7 @@ export const OrderTrackingScreen: React.FC<OrderTrackingScreenProps> = ({
   const lastRiderUpdateTimestamp = useRef<number>(0);
   const previousConnectionState = useRef<TrackingConnectionState>('connecting');
   const lastRouteFetchTime = useRef<number>(0);
+  const inFlightRouteFetchRef = useRef<boolean>(false);
 
   const normStatus = String(order?.status || '').toLowerCase().trim();
   const isOutForDelivery = normStatus === 'out_for_delivery';
@@ -188,13 +189,20 @@ export const OrderTrackingScreen: React.FC<OrderTrackingScreenProps> = ({
 
   const isStale = isOutForDelivery && staleSeconds >= 45;
 
-  // Fetch authoritative road route from backend
+  // Fetch authoritative road route from backend (deduplicated)
   const fetchRoute = useCallback(
-    async (coords?: { lat?: number; lng?: number }) => {
+    async (coords?: { lat?: number; lng?: number }, force = false) => {
       if (!orderId || !token) return;
       if (coords && (!Number.isFinite(coords.lat) || !Number.isFinite(coords.lng))) {
         return;
       }
+      const now = Date.now();
+      if (inFlightRouteFetchRef.current) return;
+      if (!force && lastRouteFetchTime.current > 0 && now - lastRouteFetchTime.current < 15000) {
+        return;
+      }
+      inFlightRouteFetchRef.current = true;
+      lastRouteFetchTime.current = now;
       setRouteLoading(true);
       setRouteError(null);
       try {
@@ -216,6 +224,7 @@ export const OrderTrackingScreen: React.FC<OrderTrackingScreenProps> = ({
           setRouteError(err?.message || 'Route calculation unavailable');
         }
       } finally {
+        inFlightRouteFetchRef.current = false;
         if (mountedRef.current) {
           setRouteLoading(false);
         }
@@ -347,8 +356,7 @@ export const OrderTrackingScreen: React.FC<OrderTrackingScreenProps> = ({
 
           const now = Date.now();
           if (lastRouteFetchTime.current === 0 || now - lastRouteFetchTime.current >= 90000) {
-            lastRouteFetchTime.current = now;
-            fetchRoute({ lat: payload.location.lat, lng: payload.location.lng });
+            fetchRoute({ lat: payload.location.lat, lng: payload.location.lng }, true);
           }
         }
       },

@@ -64,8 +64,8 @@ export const HomeBottomNavigation: React.FC<HomeBottomNavigationProps> = ({
     {
       tab: 'categories',
       label: 'Categories',
-      icon: 'grid-outline',
-      activeIcon: 'grid'
+      icon: 'apps-outline',
+      activeIcon: 'apps'
     },
     {
       tab: 'orders',

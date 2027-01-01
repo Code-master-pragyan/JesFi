@@ -10,6 +10,7 @@ import {
 import { BRAND_COLORS } from '../../../design-system/theme/colors';
 import { Icon, IconName } from '../../../design-system/components/Navigation/Icon';
 import { CartItem } from '../../../services/cartStorageService';
+import { optimizeCloudinaryImageUrl } from '../../../utils/mediaUrl';
 
 export interface CartItemRowProps {
   item: CartItem;
@@ -65,7 +66,7 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({
       <View style={styles.imageSlot}>
         {imageUri && !imageError ? (
           <Image
-            source={{ uri: imageUri }}
+            source={{ uri: optimizeCloudinaryImageUrl(imageUri, 300) }}
             style={styles.image}
             resizeMode="contain"
             onError={() => setImageError(true)}
@@ -84,7 +85,7 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({
         </Text>
 
         <Text style={styles.unitText} numberOfLines={1}>
-          {item.unit || '1 unit'}
+          {[item.colorName, item.unit || '1 unit'].filter(Boolean).join(' · ')}
           {Boolean(item.shopName) && ` · 🏬 ${item.shopName}`}
         </Text>
 
@@ -159,15 +160,8 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     paddingVertical: 12,
     paddingHorizontal: 14,
-    borderRadius: 14,
-    marginBottom: 10,
-    borderWidth: 1,
-    borderColor: '#F3F4F6',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 3,
-    elevation: 1
+    borderBottomWidth: 1,
+    borderBottomColor: '#F3F4F6'
   },
   imageSlot: {
     width: 60,

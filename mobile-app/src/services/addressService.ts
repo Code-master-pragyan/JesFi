@@ -190,6 +190,9 @@ export const addressService = {
 
         if (alreadyExists) {
           addressId = alreadyExists.id || alreadyExists._id;
+          if (addressId && !alreadyExists.isDefault) {
+            await addressService.setDefaultAddress(addressId, token).catch(() => {});
+          }
           autoSaved = true;
         } else {
           const created = await addressService.createAddress({

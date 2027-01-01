@@ -50,27 +50,29 @@ export const AddressHeader: React.FC<AddressHeaderProps> = ({
   onProfilePress,
   style
 }) => {
-  const isOutOfZone = deliveryTimeEstimate === 'Out of Zone' || deliveryTimeEstimate === 'Unavailable';
+  const safeDeliveryEstimate = typeof deliveryTimeEstimate === 'string' ? deliveryTimeEstimate : String(deliveryTimeEstimate || '15 minutes');
+  const safeDeliveryDistance = typeof deliveryDistance === 'string' ? deliveryDistance : String(deliveryDistance || '');
+  const isOutOfZone = safeDeliveryEstimate === 'Out of Zone' || safeDeliveryEstimate === 'Unavailable';
 
   // Extract or format town name and distance
-  let resolvedTown = nearestTownName;
+  let resolvedTown = typeof nearestTownName === 'string' ? nearestTownName : '';
   if (!resolvedTown) {
-    if (deliveryDistance.includes('from ')) {
-      resolvedTown = deliveryDistance.split('from ')[1]?.trim();
-    } else if (deliveryDistance.includes('·')) {
-      resolvedTown = deliveryDistance.split('·')[0]?.trim();
+    if (safeDeliveryDistance.includes('from ')) {
+      resolvedTown = safeDeliveryDistance.split('from ')[1]?.trim() || '';
+    } else if (safeDeliveryDistance.includes('·')) {
+      resolvedTown = safeDeliveryDistance.split('·')[0]?.trim() || '';
     }
   }
 
   let distLabel = '';
-  if (nearestTownDistanceKm !== undefined && Number.isFinite(nearestTownDistanceKm)) {
+  if (nearestTownDistanceKm !== undefined && nearestTownDistanceKm !== null && Number.isFinite(nearestTownDistanceKm)) {
     distLabel = `${nearestTownDistanceKm.toFixed(1)} km`;
-  } else if (deliveryDistance.includes('km')) {
-    distLabel = deliveryDistance.includes('·')
-      ? deliveryDistance.split('·')[1]?.trim()
-      : deliveryDistance.split('from')[0]?.trim();
+  } else if (safeDeliveryDistance.includes('km')) {
+    distLabel = safeDeliveryDistance.includes('·')
+      ? (safeDeliveryDistance.split('·')[1]?.trim() || '')
+      : (safeDeliveryDistance.split('from')[0]?.trim() || '');
   } else {
-    distLabel = deliveryDistance;
+    distLabel = safeDeliveryDistance;
   }
 
   const pillText = isOutOfZone
@@ -95,7 +97,7 @@ export const AddressHeader: React.FC<AddressHeaderProps> = ({
         {/* Left: Estimated Delivery Time + KM Badge on the right side of the time */}
         <View style={styles.estimateRow}>
           <Text style={[styles.estimateTime, isOutOfZone && styles.estimateTimeOutOfZone]}>
-            {deliveryTimeEstimate}
+            {safeDeliveryEstimate}
           </Text>
           <View style={[styles.estimatePill, isOutOfZone && styles.estimatePillOutOfZone]}>
             <Icon
@@ -145,6 +147,7 @@ export const AddressHeader: React.FC<AddressHeaderProps> = ({
       <TouchableOpacity
         activeOpacity={0.7}
         onPress={onSelectAddress}
+        hitSlop={{ top: 10, bottom: 12, left: 10, right: 14 }}
         style={styles.locationButton}
         accessibilityRole="button"
         accessibilityLabel={`Selected location: ${locationLabel}, ${locationAddress}. Tap to change.`}
@@ -267,8 +270,10 @@ const styles = StyleSheet.create({
   locationButton: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginTop: 4,
-    maxWidth: '92%'
+    marginTop: 2,
+    paddingVertical: 5,
+    paddingRight: 8,
+    maxWidth: '94%'
   },
   locationText: {
     fontSize: 12,

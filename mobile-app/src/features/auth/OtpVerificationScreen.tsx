@@ -20,6 +20,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BRAND_COLORS } from '../../design-system/theme/colors';
+import { INITIAL_AUTH_MODE } from '../../config/authConfig';
 import { Icon } from '../../design-system/components/Navigation/Icon';
 import { authService, CustomerUser } from './authService';
 
@@ -29,29 +30,49 @@ export interface OtpVerificationScreenProps {
   authType?: 'phone' | 'email';
   identifier?: string;
   phoneNumber: string;
+  deliveryChannel?: 'whatsapp' | 'email';
   onBack: () => void;
   onVerificationSuccess: (user: CustomerUser, token: string) => void;
 }
 
 export const OtpVerificationScreen: React.FC<OtpVerificationScreenProps> = ({
-  authType = 'phone',
+  authType = INITIAL_AUTH_MODE,
   identifier,
   phoneNumber,
+  deliveryChannel,
   onBack,
   onVerificationSuccess
 }) => {
   const resolvedIdentifier = identifier || phoneNumber;
   const insets = useSafeAreaInsets();
+  const [activeChannel, setActiveChannel] = useState<'whatsapp' | 'email'>(
+    deliveryChannel || (authType === 'email' ? 'email' : 'whatsapp')
+  );
   const [otp, setOtp] = useState<string[]>(['', '', '', '', '', '']);
   const [activeIdx, setActiveIdx] = useState<number>(0);
   const [errorMessage, setErrorMessage] = useState<string>('');
   const [isVerifying, setIsVerifying] = useState<boolean>(false);
+  const [isResending, setIsResending] = useState<boolean>(false);
   const [countdown, setCountdown] = useState<number>(30);
   const [canResend, setCanResend] = useState<boolean>(false);
   const [isSuccess, setIsSuccess] = useState<boolean>(false);
 
+  useEffect(() => {
+    setActiveChannel(deliveryChannel || (authType === 'email' ? 'email' : 'whatsapp'));
+  }, [deliveryChannel, authType]);
+
   // References to 6 input fields for auto-advancing
   const inputRefs = useRef<Array<TextInput | null>>([]);
+  const verifyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (verifyTimerRef.current) {
+        clearTimeout(verifyTimerRef.current);
+        verifyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Animated value for smooth hardware-accelerated keyboard tracking
   const keyboardShiftAnim = useRef(new Animated.Value(0)).current;
@@ -133,9 +154,11 @@ export const OtpVerificationScreen: React.FC<OtpVerificationScreenProps> = ({
     }
   };
 
-  // Resend OTP action
-  const handleResend = async () => {
-    if (!canResend) return;
+  // Resend OTP action (respects 30s cooldown & prevents double-tap while in-flight)
+  const handleResend = async (overrideChannel?: 'whatsapp' | 'email') => {
+    if (!canResend || isResending) return;
+    const requestedChannel = overrideChannel || (authType === 'email' ? 'email' : activeChannel);
+    setIsResending(true);
     setCanResend(false);
     setCountdown(30);
     setErrorMessage('');
@@ -144,21 +167,38 @@ export const OtpVerificationScreen: React.FC<OtpVerificationScreenProps> = ({
         type: authType,
         identifier: resolvedIdentifier,
         phone: phoneNumber,
-        channel: authType === 'email' ? 'email' : 'whatsapp'
+        channel: requestedChannel
       });
       if (res.success) {
+        const usedChannel = res.channel || requestedChannel;
+        setActiveChannel(usedChannel);
+        const formattedPhone = phoneNumber.length === 10
+          ? `+91 ${phoneNumber.slice(0, 5)} ${phoneNumber.slice(5)}`
+          : `+91 ${phoneNumber}`;
         Alert.alert(
           'Code Resent',
-          res.message ||
-            (authType === 'email'
-              ? `A new verification code has been sent to ${resolvedIdentifier}.`
-              : `A new verification code has been sent to +91 ${phoneNumber}.`)
+          usedChannel === 'whatsapp'
+            ? `OTP sent to your WhatsApp (${formattedPhone})`
+            : authType === 'phone'
+            ? 'WhatsApp unavailable — OTP sent to your email'
+            : `OTP sent to your email (${resolvedIdentifier})`
         );
       } else {
+        if (typeof res.remainingSeconds === 'number' && res.remainingSeconds > 0) {
+          setCountdown(res.remainingSeconds);
+          setCanResend(false);
+        } else {
+          setCanResend(true);
+          setCountdown(0);
+        }
         setErrorMessage(res.error || 'Failed to resend code.');
       }
     } catch {
+      setCanResend(true);
+      setCountdown(0);
       setErrorMessage('Failed to resend code.');
+    } finally {
+      setIsResending(false);
     }
   };
 
@@ -182,8 +222,9 @@ export const OtpVerificationScreen: React.FC<OtpVerificationScreenProps> = ({
       });
       if (result.success && result.user && result.token) {
         setIsSuccess(true);
-        // Small delay for success animation
-        setTimeout(() => {
+        if (verifyTimerRef.current) clearTimeout(verifyTimerRef.current);
+        verifyTimerRef.current = setTimeout(() => {
+          verifyTimerRef.current = null;
           onVerificationSuccess(result.user!, result.token!);
         }, 600);
       } else {
@@ -226,7 +267,11 @@ export const OtpVerificationScreen: React.FC<OtpVerificationScreenProps> = ({
               style={styles.backButton}
               activeOpacity={0.7}
               accessibilityRole="button"
-              accessibilityLabel="Go back to phone input"
+              accessibilityLabel={
+                authType === 'email'
+                  ? 'Go back to email and phone input'
+                  : 'Go back to phone input'
+              }
             >
               <Icon name="arrow-back" size={22} color={BRAND_COLORS.charcoal} />
             </TouchableOpacity>
@@ -261,9 +306,11 @@ export const OtpVerificationScreen: React.FC<OtpVerificationScreenProps> = ({
               {authType === 'email' ? 'Verify Email Address' : 'Verify Phone Number'}
             </Text>
             <Text style={styles.instruction}>
-              {authType === 'email'
-                ? 'Enter the 6-digit code sent to'
-                : 'Enter the 6-digit code sent on WhatsApp to'}
+              {activeChannel === 'email'
+                ? authType === 'phone'
+                  ? 'WhatsApp unavailable — OTP sent to your email'
+                  : 'OTP sent to your email'
+                : `OTP sent to your WhatsApp (+91 ${phoneNumber.length === 10 ? `${phoneNumber.slice(0, 5)} ${phoneNumber.slice(5)}` : phoneNumber})`}
             </Text>
 
             {/* Destination Identifier & Edit Action */}
@@ -361,10 +408,17 @@ export const OtpVerificationScreen: React.FC<OtpVerificationScreenProps> = ({
 
             {/* Resend OTP Section */}
             <View style={styles.resendRow}>
-              {canResend ? (
-                <TouchableOpacity onPress={handleResend} activeOpacity={0.7}>
-                  <Text style={styles.resendActiveText}>Resend Code</Text>
-                </TouchableOpacity>
+              {canResend && !isResending ? (
+                <View style={{ alignItems: 'center', gap: 8 }}>
+                  <TouchableOpacity onPress={() => handleResend()} activeOpacity={0.7}>
+                    <Text style={styles.resendActiveText}>Resend Code</Text>
+                  </TouchableOpacity>
+                  {activeChannel === 'whatsapp' && (
+                    <TouchableOpacity onPress={() => handleResend('email')} activeOpacity={0.7}>
+                      <Text style={styles.editPhoneText}>Send via Email instead</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
               ) : (
                 <Text style={styles.resendTimerText}>
                   Resend code in <Text style={styles.timerNumber}>{countdown}s</Text>

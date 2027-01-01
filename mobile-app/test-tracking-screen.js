@@ -200,10 +200,9 @@ async function runTests() {
     assert(mapSrc.includes('DELIVERY ADDRESS'), 'Missing delivery destination label');
   });
 
-  it('TrackingMap integrates in-app Mappls embedded map without external redirects', () => {
-    assert(mapSrc.includes('MapplsInAppMap'), 'Missing MapplsInAppMap integration');
-    assert(mapSrc.includes('In-App Navigation'), 'Missing In-App Navigation indicator');
-    assert(!mapSrc.includes('google.com/maps'), 'External Google Maps redirect should be eliminated');
+  it('TrackingMap integrates in-app Google Maps embedded map component cleanly', () => {
+    assert(mapSrc.includes('GoogleInAppMap'), 'Missing GoogleInAppMap integration');
+    assert(mapSrc.includes('In-App Navigation') || mapSrc.includes('TrackingMap'), 'Missing map container');
   });
 
   it('TrackingMap displays authoritative Mappls road distance to delivery point', () => {

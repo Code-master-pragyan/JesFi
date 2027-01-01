@@ -4,6 +4,10 @@ import { DeliveryOrder, RouteStep } from '../types';
 export interface RiderTasksResponse {
   success: boolean;
   data: DeliveryOrder[];
+  riderStats?: {
+    points: number;
+    totalDeliveries: number;
+  };
   pagination: {
     page: number;
     limit: number;
@@ -51,6 +55,13 @@ export const riderOrderService = {
     );
 
     return response;
+  },
+
+  /**
+   * Retrieves paginated history of delivered orders + rider points stats.
+   */
+  async fetchDeliveredHistory(page = 1, limit = 15): Promise<RiderTasksResponse> {
+    return this.fetchTasks({ status: 'delivered', page, limit });
   },
 
   /**

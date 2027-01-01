@@ -14,6 +14,7 @@ import { HomeSearchBar } from './components/HomeSearchBar';
 import { CategoryRail, JESFI_DEFAULT_CATEGORIES } from './components/CategoryRail';
 import { WelcomeHeading } from './components/WelcomeHeading';
 import { HomepageShowcaseBanner } from './components/HomepageShowcaseBanner';
+import { PopularCategoriesShowcase } from './components/PopularCategoriesShowcase';
 import { HomePullRefreshLoader } from './components/HomePullRefreshLoader';
 import { HomeScreenSlipBanner } from './components/HomeScreenSlipBanner';
 import { ProductSectionFoundation, ProductItemData } from './components/ProductSectionFoundation';
@@ -85,8 +86,10 @@ export interface HomeScreenProps {
   // Dynamic Homepage Showcase Banner Props
   showcaseBanner?: ShowcaseBannerData | null;
   onShowcaseBannerPress?: (banner: ShowcaseBannerData) => void;
+  onOpenPopularCategory?: (categoryId: string) => void;
   // Stage 3.3.2A: Pull-to-Refresh Indicator & Action
   onRefresh?: () => void | Promise<void>;
+  isVisible?: boolean;
 }
 
 /**
@@ -152,7 +155,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onToggleWishlist,
   showcaseBanner,
   onShowcaseBannerPress,
-  onRefresh
+  onOpenPopularCategory,
+  onRefresh,
+  isVisible = true
 }) => {
   const insets = useSafeAreaInsets();
   const topInset = Math.max(insets.top, Platform.OS === 'android' ? (StatusBar.currentHeight || 24) : 0);
@@ -169,6 +174,19 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isLocationModalVisible, setIsLocationModalVisible] = useState(false);
   const feedRef = useRef<HomeContinuousProductFeedRef>(null);
+  const scrollRef = useRef<ScrollView>(null);
+  const lastScrollYRef = useRef<number>(0);
+  const wasVisibleRef = useRef<boolean>(isVisible);
+
+  useEffect(() => {
+    if (isVisible && !wasVisibleRef.current && lastScrollYRef.current > 0) {
+      const targetY = lastScrollYRef.current;
+      requestAnimationFrame(() => {
+        scrollRef.current?.scrollTo({ y: targetY, animated: false });
+      });
+    }
+    wasVisibleRef.current = isVisible;
+  }, [isVisible]);
 
   // Position the Android pull-to-refresh spinner strictly below the category line
   const categoryLineOffset = headerHeight + stickyHeight - 30;
@@ -295,6 +313,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         ========================================================================
       */}
       <ScrollView
+        ref={scrollRef}
         style={styles.foregroundScrollView}
         contentContainerStyle={styles.scrollContent}
         stickyHeaderIndices={[1]}
@@ -304,6 +323,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         showsVerticalScrollIndicator={false}
         onScroll={({ nativeEvent }) => {
           const { layoutMeasurement, contentOffset, contentSize } = nativeEvent;
+          if (isVisible && contentOffset && Number.isFinite(contentOffset.y)) {
+            lastScrollYRef.current = contentOffset.y;
+          }
           const isCloseToEnd = layoutMeasurement.height + contentOffset.y >= contentSize.height - 350;
           if (isCloseToEnd) {
             feedRef.current?.loadNextPage();
@@ -391,6 +413,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             onChangeText={handleSearchTextChange}
             onPress={onSearchPress}
             placeholder="Search groceries"
+            isVisible={isVisible}
           />
 
           <CategoryRail
@@ -424,6 +447,19 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         <HomepageShowcaseBanner
           banners={activeShowcaseBanners}
           onPress={onShowcaseBannerPress}
+          isVisible={isVisible}
+        />
+
+        {/* Connected Popular Categories Showcase Block (Top Yellow Curve -> Bottom White Gradient) */}
+        <PopularCategoriesShowcase
+          hasBannerAbove={activeShowcaseBanners.length > 0}
+          onSelectCategory={(catId) => {
+            if (onOpenPopularCategory) {
+              onOpenPopularCategory(catId);
+            } else {
+              handleCategorySelect(catId);
+            }
+          }}
         />
 
         {/* Child 3.5: Handwritten Shopping Slip Entry Banner (moved to Profile screen per user request; non-rendered on Home by default) */}
@@ -436,6 +472,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
         {/* Child 4: Professional White Product Discovery Content Area */}
         <ProductSectionFoundation
+          style={styles.productFoundationSeamless}
           onAddToCart={onAddToCart}
           onIncrement={onIncrement}
           onDecrement={onDecrement}
@@ -563,6 +600,11 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     flexGrow: 1
+  },
+  productFoundationSeamless: {
+    borderTopLeftRadius: 0,
+    borderTopRightRadius: 0,
+    paddingTop: 4
   }
 });
 

@@ -289,9 +289,9 @@ it('HomeScreen preserves sticky search bar, sticky categories and blurry edge fe
   assert(homeSrc.includes('LinearGradient'), 'Must preserve LinearGradient feathering edge');
 });
 
-it('HomeScreen preserves JesFi Red Offers for You section', () => {
-  assert(homeSrc.includes('<OffersSection'), 'Must preserve OffersSection');
-  assert(homeSrc.includes('JESFI_DEFAULT_OFFERS'), 'Must preserve JESFI_DEFAULT_OFFERS');
+it('HomeScreen renders dynamic HomepageShowcaseBanner and ProductSectionFoundation discovery flow', () => {
+  assert(homeSrc.includes('<HomepageShowcaseBanner'), 'Must render HomepageShowcaseBanner');
+  assert(homeSrc.includes('<ProductSectionFoundation'), 'Must render ProductSectionFoundation');
 });
 
 // 12. Hybrid Discovery Model (Criterion 16)

@@ -92,6 +92,30 @@ export const OrdersScreen: React.FC<OrdersScreenProps> = ({
     loadOrders(false);
   };
 
+  const handleRateOrder = async (targetOrder: CustomerOrderData, rating: number) => {
+    if (!userToken || !targetOrder?.id) return;
+    const prevRating = targetOrder.customerRating ?? null;
+    setOrders((prev) =>
+      prev.map((o) => (o.id === targetOrder.id ? { ...o, customerRating: rating } : o))
+    );
+    try {
+      const res = await orderService.rateDeliveredOrder(
+        targetOrder.id,
+        { rating, comment: targetOrder.customerReview || '' },
+        userToken
+      );
+      if (res?.order) {
+        setOrders((prev) =>
+          prev.map((o) => (o.id === targetOrder.id ? { ...o, ...res.order } : o))
+        );
+      }
+    } catch {
+      setOrders((prev) =>
+        prev.map((o) => (o.id === targetOrder.id ? { ...o, customerRating: prevRating } : o))
+      );
+    }
+  };
+
   // Segregate orders by active vs past
   const activeOrders = orders.filter(o => isOrderActive(o.status));
   const pastOrders = orders.filter(o => isOrderPast(o.status));
@@ -208,6 +232,7 @@ export const OrdersScreen: React.FC<OrdersScreenProps> = ({
                 order={order}
                 onPress={onSelectOrder}
                 onTrack={onTrackOrder}
+                onRateOrder={handleRateOrder}
               />
             ))
           )}

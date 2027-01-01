@@ -82,11 +82,13 @@ class RiderSocketService {
       extraHeaders: {
         Authorization: `Bearer ${token}`,
       },
-      transports: ['polling', 'websocket'],
+      transports: ['websocket', 'polling'],
       reconnection: true,
-      reconnectionAttempts: 15,
-      reconnectionDelay: 2000,
-      timeout: 10000,
+      reconnectionAttempts: 25,
+      reconnectionDelay: 1500,
+      reconnectionDelayMax: 15000,
+      randomizationFactor: 0.5,
+      timeout: 12000,
     });
 
     this.socket.on('connect', () => {

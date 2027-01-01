@@ -135,21 +135,25 @@ export const GoogleInAppMap: React.FC<GoogleInAppMapProps> = ({
   const animateToRiderPov = useCallback(
     (ref: React.RefObject<MapView | null>) => {
       if (!ref.current) return;
-      if (hasRider) {
-        ref.current.animateCamera(
-          {
-            center: { latitude: currentLocation!.lat, longitude: currentLocation!.lng },
-            heading: isValidNum(currentLocation?.heading) ? currentLocation!.heading : 0,
-            pitch: isLiveTracking ? 45 : 30,
-            zoom: isLiveTracking ? 17.8 : 16.8,
-          },
-          { duration: 600 }
-        );
-      } else if (routeCoordinates.length >= 2) {
-        ref.current.fitToCoordinates(routeCoordinates, {
-          edgePadding: { top: 48, right: 48, bottom: 48, left: 48 },
-          animated: true,
-        });
+      try {
+        if (hasRider) {
+          ref.current.animateCamera(
+            {
+              center: { latitude: currentLocation!.lat, longitude: currentLocation!.lng },
+              heading: isValidNum(currentLocation?.heading) ? currentLocation!.heading : 0,
+              pitch: isLiveTracking ? 45 : 30,
+              zoom: isLiveTracking ? 17.8 : 16.8,
+            },
+            { duration: 600 }
+          );
+        } else if (routeCoordinates.length >= 2) {
+          ref.current.fitToCoordinates(routeCoordinates, {
+            edgePadding: { top: 48, right: 48, bottom: 48, left: 48 },
+            animated: true,
+          });
+        }
+      } catch {
+        // Ignore transient native map errors during unmount or before layout
       }
     },
     [hasRider, currentLocation, routeCoordinates, isLiveTracking]
@@ -231,6 +235,7 @@ export const GoogleInAppMap: React.FC<GoogleInAppMapProps> = ({
             title="You (Rider)"
             rotation={isValidNum(currentLocation?.heading) ? currentLocation!.heading : 0}
             flat
+            tracksViewChanges={false}
             anchor={{ x: 0.5, y: 0.5 }}
           >
             <View style={styles.riderMarker}>
@@ -312,16 +317,18 @@ export const GoogleInAppMap: React.FC<GoogleInAppMapProps> = ({
 
   return (
     <View style={[styles.container, borderless && styles.containerBorderless, style]}>
-      {renderMapContent(mapRef, height)}
+      {!isFullscreen && renderMapContent(mapRef, height)}
 
       <Modal
         visible={isFullscreen}
         animationType="slide"
         onRequestClose={() => setIsFullscreen(false)}
       >
-        <View style={styles.modalSafeArea}>
-          {renderMapContent(fullMapRef, '100%')}
-        </View>
+        {isFullscreen ? (
+          <View style={styles.modalSafeArea}>
+            {renderMapContent(fullMapRef, '100%')}
+          </View>
+        ) : null}
       </Modal>
     </View>
   );

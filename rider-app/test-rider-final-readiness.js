@@ -69,12 +69,13 @@ console.log('\n--- TEST GROUP 2: Authentication & Demo Data Safety ---');
 const loginContent = fs.readFileSync(path.join(riderDir, 'src/features/auth/LoginScreen.tsx'), 'utf8');
 
 assert(
-  loginContent.includes('isDevMode && (') || loginContent.includes('__DEV__'),
-  'Demo rider login card is strictly gated behind __DEV__ / development environment'
+  !loginContent.includes('DEMO_RIDER_CREDENTIALS') &&
+  (loginContent.includes('Contact your hub supervisor') || loginContent.includes('JesFi Admin')),
+  'Production LoginScreen avoids exposed demo credentials and directs partners to hub provisioning'
 );
 assert(
-  loginContent.includes('Development tool only') || loginContent.includes('DEMO MODE') || loginContent.includes('DEV MODE'),
-  'Demo login is explicitly labeled as development-only and provisioned by Super Admin'
+  loginContent.includes('Rider accounts are created and managed by JesFi Admin') || loginContent.includes('Super Admin'),
+  'Production login clearly communicates Super Admin / hub provisioning without test credential shortcuts'
 );
 assert(
   authServiceContent.includes("user.role !== 'rider'"),
@@ -145,16 +146,16 @@ assert(
   'Backend defines PATCH /:orderId/collect-cod'
 );
 assert(
-  backendOrdersRoute.includes("payment.status = 'collected'") &&
-  backendOrdersRoute.includes("payment.depositStatus = 'held_by_rider'"),
+  backendOrdersRoute.includes("'payment.status': 'collected'") &&
+  backendOrdersRoute.includes("'payment.depositStatus': 'held_by_rider'"),
   'Backend updates payment.status to collected and depositStatus to held_by_rider'
 );
 assert(
-  backendOrdersRoute.includes("order.payment?.status !== 'collected'"),
+  backendOrdersRoute.includes("payMethod === 'COD' && !['collected', 'paid'].includes(payStatus)"),
   'Backend strictly rejects delivery completion if COD has not been collected'
 );
 assert(
-  backendOrdersRoute.includes('Cannot mark order as delivered before collecting Cash on Delivery payment.'),
+  backendOrdersRoute.includes('Cannot mark COD order as delivered before collecting cash or verifying UPI QR payment.'),
   'Backend returns explicit financial validation error message'
 );
 

@@ -217,11 +217,13 @@ export const shoppingSlipService = {
       throw new Error('Image URI is required for upload.');
     }
 
-    const filename = imageUri.split('/').pop() || `slip_${Date.now()}.jpg`;
-    let ext = filename.split('.').pop()?.toLowerCase() || 'jpg';
+    const rawSegment = imageUri.split('?')[0].split('/').pop() || '';
+    let ext = rawSegment.includes('.') ? (rawSegment.split('.').pop()?.toLowerCase() || 'jpg') : 'jpg';
     if (!['jpg', 'jpeg', 'png', 'webp'].includes(ext)) {
       ext = 'jpg';
     }
+    const baseName = rawSegment.replace(/\.[^.]+$/, '') || `slip_${Date.now()}`;
+    const filename = `${baseName}.${ext}`;
     const mimeType = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
 
     const formData = new FormData();
@@ -231,16 +233,38 @@ export const shoppingSlipService = {
       type: mimeType,
     } as any);
 
-    const uploadUrl = `${API_URL}/uploads/slip`;
-    const response = await fetch(uploadUrl, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
-      body: formData,
-    });
+    const baseRoot = String(API_URL || '').replace(/\/+$/, '').replace(/\/api$/i, '');
+    const uploadUrl = `${baseRoot}/api/uploads/slip`;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    let timedOut = false;
+    const timeoutId = controller
+      ? setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, 45000)
+      : null;
 
-    const data = await response.json().catch(() => ({}));
+    let response: Response;
+    try {
+      response = await fetch(uploadUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+        body: formData,
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+    } catch (err: any) {
+      if (timedOut || err?.name === 'AbortError') {
+        throw new Error('Slip upload timed out on slow network. Please try again.');
+      }
+      throw err;
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+    }
+
+    const raw = await response.json().catch(() => ({}));
+    const data = raw && typeof raw === 'object' ? raw : {};
 
     if (!response.ok) {
       throw new Error(data.message || 'Failed to upload shopping slip image to cloud storage.');
@@ -331,10 +355,13 @@ export const shoppingSlipService = {
       throw new Error('Shopping slip ID is required.');
     }
 
+    const idempotencyKey = `slip_accept_${slipId}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const res = await request(
       `/slips/${slipId}/accept`,
       {
         method: 'POST',
+        timeoutMs: 30000,
+        headers: { 'Idempotency-Key': idempotencyKey },
         body: JSON.stringify({ paymentMethod }),
       },
       token
@@ -366,5 +393,30 @@ export const shoppingSlipService = {
     );
 
     return res;
+  },
+
+  /**
+   * Customer cancels an active shopping slip (/api/slips/:id/cancel).
+   */
+  async cancelSlip(
+    slipId: string,
+    reason: string,
+    token: string
+  ): Promise<{ success: boolean; message: string; data: ShoppingSlipData }> {
+    if (!token) {
+      throw new Error('Authentication required to cancel shopping slip.');
+    }
+    if (!slipId) {
+      throw new Error('Shopping slip ID is required.');
+    }
+
+    return request(
+      `/slips/${slipId}/cancel`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ reason: reason || 'Cancelled by customer' }),
+      },
+      token
+    );
   },
 };

@@ -182,15 +182,39 @@ export function subscribeToRiderNotificationTaps(
   };
 }
 
+export interface RiderNotificationPagination {
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  hasMore: boolean;
+}
+
 export const riderNotificationService = {
-  async fetchNotifications(page = 1, limit = 25): Promise<{
+  async fetchNotifications(page = 1, limit = 12): Promise<{
     notifications: RiderNotificationItem[];
     unreadCount: number;
+    pagination: RiderNotificationPagination;
   }> {
     const res = await apiClient.get(`/notifications?page=${page}&limit=${limit}`);
+    const notifications: RiderNotificationItem[] = Array.isArray(res?.notifications)
+      ? res.notifications
+      : [];
+    const rawPagination = res?.pagination;
+    const pagination: RiderNotificationPagination = {
+      total: typeof rawPagination?.total === 'number' ? rawPagination.total : notifications.length,
+      page: typeof rawPagination?.page === 'number' ? rawPagination.page : page,
+      limit: typeof rawPagination?.limit === 'number' ? rawPagination.limit : limit,
+      totalPages: typeof rawPagination?.totalPages === 'number' ? rawPagination.totalPages : page,
+      hasMore:
+        typeof rawPagination?.hasMore === 'boolean'
+          ? rawPagination.hasMore
+          : notifications.length >= limit,
+    };
     return {
-      notifications: Array.isArray(res?.notifications) ? res.notifications : [],
+      notifications,
       unreadCount: typeof res?.unreadCount === 'number' ? res.unreadCount : 0,
+      pagination,
     };
   },
 

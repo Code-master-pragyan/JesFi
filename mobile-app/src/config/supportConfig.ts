@@ -16,8 +16,8 @@ export interface SupportConfig {
   isConfigured: boolean;
 }
 
-const configuredEmail = process.env.EXPO_PUBLIC_SUPPORT_EMAIL || 'shahmdinjamamulalam5@gmail.com';
-const configuredPhone = process.env.EXPO_PUBLIC_SUPPORT_PHONE || '+91 9394059235';
+const configuredEmail = process.env.EXPO_PUBLIC_SUPPORT_EMAIL || 'jesfiofficial@gmail.com';
+const configuredPhone = process.env.EXPO_PUBLIC_SUPPORT_PHONE || '+91 8453131709';
 
 export const SUPPORT_CONFIG: SupportConfig = {
   email: configuredEmail,

@@ -17,13 +17,31 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BRAND_COLORS } from '../../design-system/theme/colors';
+import { useTheme } from '../../design-system/theme/ThemeContext';
 import { Icon, IconName } from '../../design-system/components/Navigation/Icon';
+import { optimizeCloudinaryImageUrl } from '../../utils/mediaUrl';
 import {
   productDiscoveryService,
   ShopProductItem,
   SearchSuggestionItem,
   ProductSortOption
 } from '../../services/productDiscoveryService';
+import {
+  SEARCH_BUDGET_USER_MESSAGE,
+  SEARCH_BUSY_USER_MESSAGE,
+  isSearchBudgetError,
+  isSearchTemporarilyBusyError,
+  isResourceBudgetExceededError,
+  resolveProductCardPresentation,
+  lookupCartQuantity
+} from '../../utils/matchedSearchSelection';
+import { isCancellationError } from '../../services/api';
+import {
+  DEFAULT_SEARCH_DEBOUNCE_MS,
+  createRequestChannel,
+  mergePaginatedProducts,
+  isClosedShopSuggestion
+} from './searchRequestController';
 import { searchHistoryService } from '../../services/searchHistoryService';
 import { CompactProductCard } from '../home/components/CompactProductCard';
 import { FloatingCartBar } from '../cart/components/FloatingCartBar';
@@ -32,6 +50,7 @@ import { CartShopContext } from '../../services/cartStorageService';
 export interface SearchScreenProps {
   initialQuery?: string;
   townId?: string;
+  isResolvingTown?: boolean;
   coords?: { lat: number; lng: number } | null;
   cartQuantities?: Record<string, number>;
   cartCount?: number;
@@ -46,6 +65,7 @@ export interface SearchScreenProps {
   onViewCart?: () => void;
   onPressProduct?: (product: any) => void;
   onSelectShop?: (shop: any) => void;
+  isVisible?: boolean;
   style?: ViewStyle;
 }
 
@@ -85,6 +105,7 @@ const POPULAR_CATEGORIES = [
 export const SearchScreen: React.FC<SearchScreenProps> = ({
   initialQuery = '',
   townId,
+  isResolvingTown = false,
   coords = null,
   cartQuantities = {},
   cartCount = 0,
@@ -99,13 +120,28 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
   onViewCart,
   onPressProduct,
   onSelectShop,
+  isVisible = true,
   style
 }) => {
   const insets = useSafeAreaInsets();
+  const { isDark, theme } = useTheme();
   const screenWidth = Dimensions.get('window').width;
   const columnWidth = Math.floor((screenWidth - 24 - 16) / 3);
 
   const inputRef = useRef<TextInput>(null);
+  const scrollRef = useRef<ScrollView>(null);
+  const lastScrollYRef = useRef<number>(0);
+  const wasVisibleRef = useRef<boolean>(isVisible);
+
+  useEffect(() => {
+    if (isVisible && !wasVisibleRef.current && lastScrollYRef.current > 0) {
+      const targetY = lastScrollYRef.current;
+      requestAnimationFrame(() => {
+        scrollRef.current?.scrollTo({ y: targetY, animated: false });
+      });
+    }
+    wasVisibleRef.current = isVisible;
+  }, [isVisible]);
 
   // Search input state
   const [query, setQuery] = useState<string>(initialQuery);
@@ -117,12 +153,18 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
   // Live suggestions state
   const [suggestions, setSuggestions] = useState<SearchSuggestionItem[]>([]);
   const [isLoadingSuggestions, setIsLoadingSuggestions] = useState<boolean>(false);
+  const [suggestionsStatus, setSuggestionsStatus] = useState<'idle' | 'ok' | 'empty' | 'busy' | 'error'>('idle');
+  const [suggestionsError, setSuggestionsError] = useState<string | null>(null);
 
   // Search results state
   const [products, setProducts] = useState<ShopProductItem[]>([]);
+  const [totalResults, setTotalResults] = useState<number>(0);
   const [isLoadingResults, setIsLoadingResults] = useState<boolean>(false);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isBudgetError, setIsBudgetError] = useState<boolean>(false);
+  const [isBusyError, setIsBusyError] = useState<boolean>(false);
+  const [paginationError, setPaginationError] = useState<string | null>(null);
   const [selectedSort, setSelectedSort] = useState<ProductSortOption>('distance_asc');
 
   // Pagination state
@@ -130,10 +172,19 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
   const [totalPages, setTotalPages] = useState<number>(1);
   const [isLoadingMore, setIsLoadingMore] = useState<boolean>(false);
 
-  // Debounce & Request Stale Check Refs
+  // Debounce & Independent Request Lifecycle Channels (Suggestions, Fresh Search, Pagination)
+  const SEARCH_DEBOUNCE_MS = DEFAULT_SEARCH_DEBOUNCE_MS;
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const suggestionRequestIdRef = useRef<number>(0);
   const searchRequestIdRef = useRef<number>(0);
+  const suggestionChannelRef = useRef(createRequestChannel());
+  const searchChannelRef = useRef(createRequestChannel());
+  const paginationChannelRef = useRef(createRequestChannel());
+  const isFetchingMoreRef = useRef<boolean>(false);
+  const prevTownIdRef = useRef<string | undefined>(townId);
+  const pendingSearchRef = useRef<{ query: string; sortOption: ProductSortOption } | null>(null);
+  const expandedAcrossTownsRef = useRef<boolean>(false);
+  const [showingNearbyTowns, setShowingNearbyTowns] = useState<boolean>(false);
   const isMountedRef = useRef<boolean>(true);
 
   useEffect(() => {
@@ -152,6 +203,9 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
       isMountedRef.current = false;
       clearTimeout(timer);
       if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+      suggestionChannelRef.current.dispose();
+      searchChannelRef.current.dispose();
+      paginationChannelRef.current.dispose();
     };
   }, []);
 
@@ -164,8 +218,65 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
   ) => {
     const trimmed = searchQuery.trim();
     if (!trimmed) {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      suggestionChannelRef.current.cancel();
+      searchChannelRef.current.cancel();
+      paginationChannelRef.current.cancel();
+      suggestionRequestIdRef.current += 1;
+      searchRequestIdRef.current += 1;
+      isFetchingMoreRef.current = false;
+      setSuggestions([]);
+      setIsLoadingSuggestions(false);
+      setIsLoadingResults(false);
+      setIsLoadingMore(false);
+      setIsRefreshing(false);
+      setErrorMessage(null);
+      setIsBudgetError(false);
+      setPaginationError(null);
+      pendingSearchRef.current = null;
+      expandedAcrossTownsRef.current = false;
+      setShowingNearbyTowns(false);
       setProducts([]);
+      setTotalResults(0);
+      setPage(1);
+      setTotalPages(1);
       setHasSubmitted(false);
+      return;
+    }
+
+    if (isResolvingTown) {
+      if (isFresh) {
+        searchChannelRef.current.cancel();
+        paginationChannelRef.current.cancel();
+        pendingSearchRef.current = { query: trimmed, sortOption };
+        setHasSubmitted(true);
+        setProducts([]);
+        setTotalResults(0);
+        setPage(1);
+        setTotalPages(1);
+        setErrorMessage(null);
+        setIsLoadingResults(true);
+      }
+      return;
+    }
+
+    pendingSearchRef.current = null;
+
+    if (isFresh) {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      suggestionChannelRef.current.cancel();
+      suggestionRequestIdRef.current += 1;
+      setIsLoadingSuggestions(false);
+      paginationChannelRef.current.cancel();
+      isFetchingMoreRef.current = false;
+      setIsLoadingMore(false);
+    } else if (isFetchingMoreRef.current) {
       return;
     }
 
@@ -177,64 +288,212 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
       if (isMountedRef.current) setRecentSearches(updated);
     });
 
-    const currentRequestId = ++searchRequestIdRef.current;
+    const channel = isFresh ? searchChannelRef.current : paginationChannelRef.current;
+    const attempt = channel.begin();
+    const currentRequestId = isFresh ? ++searchRequestIdRef.current : searchRequestIdRef.current;
 
     if (isFresh) {
+      expandedAcrossTownsRef.current = false;
+      setShowingNearbyTowns(false);
+      setProducts([]);
+      setTotalResults(0);
+      setPage(1);
+      setTotalPages(1);
       setIsLoadingResults(true);
       setErrorMessage(null);
+      setIsBudgetError(false);
+      setIsBusyError(false);
+      setPaginationError(null);
     } else {
+      isFetchingMoreRef.current = true;
       setIsLoadingMore(true);
+      setPaginationError(null);
     }
 
     try {
-      const response = await productDiscoveryService.getShopProducts({
+      const effectiveTownId = isFresh ? townId : (expandedAcrossTownsRef.current ? undefined : townId);
+      let response = await productDiscoveryService.getShopProducts({
         search: trimmed,
-        townId,
+        townId: effectiveTownId,
         lat: coords?.lat ?? null,
         lng: coords?.lng ?? null,
         sort: sortOption,
         page: targetPage,
-        limit: 10
+        limit: 24,
+        signal: attempt.signal
       });
 
-      if (!isMountedRef.current || currentRequestId !== searchRequestIdRef.current) return;
-
-      const incoming = response.products || [];
-      if (isFresh) {
-        setProducts(incoming);
-      } else {
-        setProducts(prev => {
-          const seen = new Set(prev.map(x => String(x.id || x._id)));
-          return [...prev, ...incoming.filter(x => !seen.has(String(x.id || x._id)))];
-        });
+      if (
+        !isMountedRef.current ||
+        !channel.isCurrent(attempt.requestId, attempt.signal) ||
+        (isFresh && currentRequestId !== searchRequestIdRef.current)
+      ) {
+        return;
       }
+
+      let incoming = response.products || [];
+      // Automatic cross-town fallback when single-town catalog has 0 matches
+      if (isFresh && effectiveTownId && incoming.length === 0) {
+        const fallbackRes = await productDiscoveryService.getShopProducts({
+          search: trimmed,
+          townId: undefined,
+          lat: coords?.lat ?? null,
+          lng: coords?.lng ?? null,
+          sort: sortOption,
+          page: 1,
+          limit: 24,
+          signal: attempt.signal
+        });
+
+        if (
+          !isMountedRef.current ||
+          !channel.isCurrent(attempt.requestId, attempt.signal) ||
+          currentRequestId !== searchRequestIdRef.current
+        ) {
+          return;
+        }
+
+        if ((fallbackRes.products || []).length > 0) {
+          response = fallbackRes;
+          incoming = fallbackRes.products || [];
+          expandedAcrossTownsRef.current = true;
+          setShowingNearbyTowns(true);
+        }
+      }
+
+      if (isFresh) {
+        setProducts(mergePaginatedProducts([], incoming, true));
+      } else {
+        setProducts(prev => mergePaginatedProducts(prev, incoming, false));
+      }
+      setTotalResults(typeof response.total === 'number' ? response.total : incoming.length);
       setPage(response.page || targetPage);
       setTotalPages(response.totalPages || 1);
     } catch (err: any) {
-      if (isMountedRef.current && currentRequestId === searchRequestIdRef.current) {
-        setErrorMessage(err.message || 'Unable to retrieve search results. Please try again.');
+      if (isCancellationError(err) || attempt.signal.aborted) {
+        return;
+      }
+      if (
+        isMountedRef.current &&
+        channel.isCurrent(attempt.requestId, attempt.signal) &&
+        (!isFresh || currentRequestId === searchRequestIdRef.current)
+      ) {
+        const busyError = isSearchTemporarilyBusyError(err);
+        const budgetExhausted = isSearchBudgetError(err) || (!busyError && isResourceBudgetExceededError(err));
+        const friendlyOverloadMsg = busyError
+          ? SEARCH_BUSY_USER_MESSAGE
+          : SEARCH_BUDGET_USER_MESSAGE;
+        if (isFresh) {
+          setIsBudgetError(budgetExhausted);
+          setIsBusyError(busyError);
+          setErrorMessage(
+            busyError || budgetExhausted
+              ? friendlyOverloadMsg
+              : (err.message || 'Unable to retrieve search results. Please try again.')
+          );
+        } else {
+          setPaginationError(
+            busyError || budgetExhausted
+              ? friendlyOverloadMsg
+              : 'Could not load additional results. Tap retry.'
+          );
+        }
       }
     } finally {
-      if (isMountedRef.current && currentRequestId === searchRequestIdRef.current) {
-        setIsLoadingResults(false);
-        setIsLoadingMore(false);
-        setIsRefreshing(false);
+      if (!isFresh && channel.isCurrent(attempt.requestId, attempt.signal)) {
+        isFetchingMoreRef.current = false;
+      }
+      if (
+        isMountedRef.current &&
+        channel.isCurrent(attempt.requestId, attempt.signal) &&
+        (!isFresh || currentRequestId === searchRequestIdRef.current)
+      ) {
+        if (isFresh) {
+          setIsLoadingResults(false);
+          setIsRefreshing(false);
+        } else {
+          setIsLoadingMore(false);
+        }
       }
     }
-  }, [townId, coords, selectedSort]);
+  }, [townId, isResolvingTown, coords, selectedSort]);
+
+  // Automatically resume pending search once town/GPS resolution completes
+  useEffect(() => {
+    if (!isResolvingTown && pendingSearchRef.current) {
+      const pending = pendingSearchRef.current;
+      pendingSearchRef.current = null;
+      executeSearch(pending.query, true, 1, pending.sortOption);
+    }
+  }, [isResolvingTown, executeSearch]);
+
+  // Reset pagination & cancel stale in-flight requests whenever resolved townId changes
+  useEffect(() => {
+    if (prevTownIdRef.current !== townId) {
+      prevTownIdRef.current = townId;
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      suggestionChannelRef.current.cancel();
+      searchChannelRef.current.cancel();
+      paginationChannelRef.current.cancel();
+      suggestionRequestIdRef.current += 1;
+      searchRequestIdRef.current += 1;
+      isFetchingMoreRef.current = false;
+      setSuggestions([]);
+      setSuggestionsStatus('idle');
+      setSuggestionsError(null);
+      setProducts([]);
+      setTotalResults(0);
+      setPage(1);
+      setTotalPages(1);
+      setErrorMessage(null);
+      setIsBudgetError(false);
+      setIsBusyError(false);
+      setPaginationError(null);
+      setIsLoadingSuggestions(false);
+      setIsLoadingMore(false);
+
+      if (hasSubmitted && query.trim() && !isResolvingTown) {
+        executeSearch(query, true, 1, selectedSort);
+      }
+    }
+  }, [townId, isResolvingTown, hasSubmitted, query, selectedSort, executeSearch]);
 
   // Fetch Live Suggestions with Debouncing (~300ms)
   const handleQueryChange = (text: string) => {
     setQuery(text);
     setHasSubmitted(false);
+    searchChannelRef.current.cancel();
+    paginationChannelRef.current.cancel();
+    searchRequestIdRef.current += 1;
+    isFetchingMoreRef.current = false;
+    setIsLoadingResults(false);
+    setIsLoadingMore(false);
+    setErrorMessage(null);
+    setIsBudgetError(false);
+    setIsBusyError(false);
+    setPaginationError(null);
+    setSuggestionsStatus('idle');
+    setSuggestionsError(null);
+    setProducts([]);
+    setTotalResults(0);
+    setPage(1);
+    setTotalPages(1);
 
     if (debounceTimerRef.current) {
       clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
     }
 
     const trimmed = text.trim();
     if (trimmed.length < 2) {
+      suggestionChannelRef.current.cancel();
+      suggestionRequestIdRef.current += 1;
       setSuggestions([]);
+      setSuggestionsStatus('idle');
+      setSuggestionsError(null);
       setIsLoadingSuggestions(false);
       return;
     }
@@ -243,28 +502,67 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
     const currentRequestId = ++suggestionRequestIdRef.current;
 
     debounceTimerRef.current = setTimeout(async () => {
+      const attempt = suggestionChannelRef.current.begin();
       try {
-        const results = await productDiscoveryService.getSearchSuggestions({
+        let res = await productDiscoveryService.getSearchSuggestionsWithStatus({
           q: trimmed,
           townId,
           lat: coords?.lat ?? null,
           lng: coords?.lng ?? null,
-          limit: 8
+          limit: 8,
+          signal: attempt.signal
         });
 
-        if (isMountedRef.current && currentRequestId === suggestionRequestIdRef.current) {
-          setSuggestions(results);
+        if (
+          isMountedRef.current &&
+          suggestionChannelRef.current.isCurrent(attempt.requestId, attempt.signal) &&
+          currentRequestId === suggestionRequestIdRef.current &&
+          townId &&
+          res.status === 'empty' &&
+          res.suggestions.length === 0
+        ) {
+          res = await productDiscoveryService.getSearchSuggestionsWithStatus({
+            q: trimmed,
+            townId: undefined,
+            lat: coords?.lat ?? null,
+            lng: coords?.lng ?? null,
+            limit: 8,
+            signal: attempt.signal
+          });
+        }
+
+        if (
+          isMountedRef.current &&
+          suggestionChannelRef.current.isCurrent(attempt.requestId, attempt.signal) &&
+          currentRequestId === suggestionRequestIdRef.current
+        ) {
+          setSuggestions(res.suggestions);
+          setSuggestionsStatus(res.status);
+          setSuggestionsError(res.errorMessage || null);
         }
       } catch (err) {
-        if (isMountedRef.current && currentRequestId === suggestionRequestIdRef.current) {
+        if (isCancellationError(err) || attempt.signal.aborted) {
+          return;
+        }
+        if (
+          isMountedRef.current &&
+          suggestionChannelRef.current.isCurrent(attempt.requestId, attempt.signal) &&
+          currentRequestId === suggestionRequestIdRef.current
+        ) {
           setSuggestions([]);
+          setSuggestionsStatus('error');
+          setSuggestionsError('Could not load live suggestions.');
         }
       } finally {
-        if (isMountedRef.current && currentRequestId === suggestionRequestIdRef.current) {
+        if (
+          isMountedRef.current &&
+          suggestionChannelRef.current.isCurrent(attempt.requestId, attempt.signal) &&
+          currentRequestId === suggestionRequestIdRef.current
+        ) {
           setIsLoadingSuggestions(false);
         }
       }
-    }, 300);
+    }, SEARCH_DEBOUNCE_MS || 300);
   };
 
   // Submit search from keyboard
@@ -282,9 +580,31 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
 
   // Clear search input
   const handleClearInput = () => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    suggestionChannelRef.current.cancel();
+    searchChannelRef.current.cancel();
+    paginationChannelRef.current.cancel();
+    suggestionRequestIdRef.current += 1;
+    searchRequestIdRef.current += 1;
+    isFetchingMoreRef.current = false;
     setQuery('');
     setSuggestions([]);
+    setSuggestionsStatus('idle');
+    setSuggestionsError(null);
     setProducts([]);
+    setTotalResults(0);
+    setPage(1);
+    setTotalPages(1);
+    setIsLoadingSuggestions(false);
+    setIsLoadingResults(false);
+    setIsLoadingMore(false);
+    setErrorMessage(null);
+    setIsBudgetError(false);
+    setIsBusyError(false);
+    setPaginationError(null);
     setHasSubmitted(false);
     inputRef.current?.focus();
   };
@@ -325,11 +645,11 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
   };
 
   return (
-    <View style={[styles.rootContainer, { paddingTop: insets.top }, style]}>
-      <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
+    <View style={[styles.rootContainer, { paddingTop: insets.top }, isDark && { backgroundColor: theme.colors.background }, style]}>
+      <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} backgroundColor={isDark ? theme.colors.background : '#FFFFFF'} />
 
       {/* 1. Top Search Header */}
-      <View style={styles.headerRow}>
+      <View style={[styles.headerRow, isDark && { backgroundColor: theme.colors.surface, borderBottomColor: theme.colors.border }]}>
         <TouchableOpacity
           onPress={onBack}
           activeOpacity={0.7}
@@ -338,15 +658,15 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
           accessibilityRole="button"
           accessibilityLabel="Back to previous screen"
         >
-          <Icon name="chevron-back" size={24} color={BRAND_COLORS.charcoal} />
+          <Icon name="chevron-back" size={24} color={isDark ? theme.colors.textPrimary : BRAND_COLORS.charcoal} />
         </TouchableOpacity>
 
         {/* Search Input Container */}
-        <View style={styles.searchInputWrapper}>
+        <View style={[styles.searchInputWrapper, isDark && { backgroundColor: theme.colors.surfaceElevated }]}>
           <Icon name="search-outline" size={17} color="#6B7280" style={{ marginRight: 6 }} />
           <TextInput
             ref={inputRef}
-            style={styles.input}
+            style={[styles.input, isDark && { color: theme.colors.textPrimary }]}
             value={query}
             onChangeText={handleQueryChange}
             onSubmitEditing={handleSubmitEditing}
@@ -355,7 +675,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
             returnKeyType="search"
             autoCapitalize="none"
             autoCorrect={false}
-            selectionColor={BRAND_COLORS.charcoal}
+            selectionColor={isDark ? theme.colors.textPrimary : BRAND_COLORS.charcoal}
             accessibilityLabel="Search products across nearby shops"
           />
 
@@ -391,6 +711,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
 
       {/* 2. Main Body Content Based on State */}
       <ScrollView
+        ref={scrollRef}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[
@@ -409,6 +730,9 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
         }
         onScroll={({ nativeEvent }) => {
           const { layoutMeasurement, contentOffset, contentSize } = nativeEvent;
+          if (isVisible && contentOffset && Number.isFinite(contentOffset.y)) {
+            lastScrollYRef.current = contentOffset.y;
+          }
           const isCloseToBottom = layoutMeasurement.height + contentOffset.y >= contentSize.height - 100;
           if (isCloseToBottom) {
             handleLoadMore();
@@ -519,7 +843,19 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                 <Text style={styles.suggestionLoaderText}>Finding matching products...</Text>
               </View>
             ) : suggestions.length > 0 ? (
-              suggestions.map((sug, idx) => (
+              <>
+                <TouchableOpacity
+                  activeOpacity={0.7}
+                  onPress={() => executeSearch(query, true, 1, selectedSort)}
+                  style={styles.directSearchRow}
+                >
+                  <Icon name="search-outline" size={18} color={BRAND_COLORS.red} style={{ marginRight: 10 }} />
+                  <Text style={styles.directSearchText}>
+                    Search all results for "<Text style={{ fontWeight: '800' }}>{query.trim()}</Text>"
+                  </Text>
+                </TouchableOpacity>
+
+                {suggestions.map((sug, idx) => (
                 <TouchableOpacity
                   key={`sug-${sug.id || idx}`}
                   activeOpacity={0.7}
@@ -529,7 +865,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                   <View style={styles.suggestionThumbnailWrapper}>
                     {sug.image ? (
                       <Image
-                        source={{ uri: sug.image }}
+                        source={{ uri: optimizeCloudinaryImageUrl(sug.image, 240) }}
                         style={styles.suggestionThumbnail}
                         resizeMode="contain"
                       />
@@ -550,6 +886,12 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                           <Text style={styles.suggestionShop}>{sug.shopName}</Text>
                         </>
                       )}
+                      {isClosedShopSuggestion(sug) && (
+                        <>
+                          <Text style={styles.dotSeparator}>·</Text>
+                          <Text style={styles.suggestionClosedTag}>Closed</Text>
+                        </>
+                      )}
                       {typeof sug.distanceKm === 'number' && (
                         <>
                           <Text style={styles.dotSeparator}>·</Text>
@@ -561,18 +903,33 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
 
                   <Icon name="arrow-forward" size={14} color="#9CA3AF" />
                 </TouchableOpacity>
-              ))
+                ))}
+              </>
             ) : (
-              <TouchableOpacity
-                activeOpacity={0.7}
-                onPress={() => executeSearch(query, true, 1, selectedSort)}
-                style={styles.directSearchRow}
-              >
-                <Icon name="search-outline" size={18} color={BRAND_COLORS.red} style={{ marginRight: 10 }} />
-                <Text style={styles.directSearchText}>
-                  Search for "<Text style={{ fontWeight: '800' }}>{query}</Text>"
-                </Text>
-              </TouchableOpacity>
+              <>
+                {(suggestionsStatus === 'busy' || suggestionsStatus === 'error') && Boolean(suggestionsError) && (
+                  <View style={styles.suggestionErrorBanner}>
+                    <Text style={styles.suggestionErrorText}>{suggestionsError}</Text>
+                    <TouchableOpacity
+                      activeOpacity={0.8}
+                      onPress={() => handleQueryChange(query)}
+                      style={styles.suggestionRetryBtn}
+                    >
+                      <Text style={styles.suggestionRetryBtnText}>Retry</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
+                <TouchableOpacity
+                  activeOpacity={0.7}
+                  onPress={() => executeSearch(query, true, 1, selectedSort)}
+                  style={styles.directSearchRow}
+                >
+                  <Icon name="search-outline" size={18} color={BRAND_COLORS.red} style={{ marginRight: 10 }} />
+                  <Text style={styles.directSearchText}>
+                    Search for "<Text style={{ fontWeight: '800' }}>{query}</Text>"
+                  </Text>
+                </TouchableOpacity>
+              </>
             )}
           </View>
         )}
@@ -585,7 +942,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
               <Text style={styles.resultsCountText}>
                 {isLoadingResults
                   ? 'Searching nearby stores...'
-                  : `${products.length} ${products.length === 1 ? 'result' : 'results'}`}
+                  : `${totalResults || products.length} ${(totalResults || products.length) === 1 ? 'result' : 'results'}`}
               </Text>
 
               <View style={styles.sortPillsWrapper}>
@@ -616,6 +973,16 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
               </View>
             </View>
 
+            {/* Optional Nearby-Towns Fallback Notice */}
+            {showingNearbyTowns && !isLoadingResults && products.length > 0 && (
+              <View style={styles.nearbyFallbackBanner}>
+                <Icon name="compass-outline" size={14} color="#B45309" style={{ marginRight: 6 }} />
+                <Text style={styles.nearbyFallbackText}>
+                  Showing matching products from nearby towns
+                </Text>
+              </View>
+            )}
+
             {/* Product Grid / Loading / Empty / Error */}
             {isLoadingResults ? (
               <View style={styles.skeletonGrid}>
@@ -629,22 +996,43 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                 ))}
               </View>
             ) : errorMessage ? (
-              <View style={styles.errorContainer}>
-                <Icon name="cloud-offline-outline" size={36} color="#DC2626" />
-                <Text style={styles.errorTitle}>Search Failed</Text>
-                <Text style={styles.errorMessage}>{errorMessage}</Text>
-                <TouchableOpacity
-                  activeOpacity={0.8}
-                  onPress={() => executeSearch(query, true, 1, selectedSort)}
-                  style={styles.retryBtn}
-                >
-                  <Text style={styles.retryBtnText}>Retry</Text>
-                </TouchableOpacity>
+              <View style={[styles.errorContainer, (isBudgetError || isBusyError) && styles.budgetErrorContainer]}>
+                <Icon
+                  name={(isBudgetError || isBusyError) ? 'time-outline' : 'cloud-offline-outline'}
+                  size={36}
+                  color={(isBudgetError || isBusyError) ? '#B45309' : '#DC2626'}
+                />
+                <Text style={[styles.errorTitle, (isBudgetError || isBusyError) && styles.budgetErrorTitle]}>
+                  {isBusyError ? 'Search Temporarily Busy' : (isBudgetError ? 'Search Needs More Detail' : 'Search Failed')}
+                </Text>
+                <Text style={[styles.errorMessage, (isBudgetError || isBusyError) && styles.budgetErrorMessage]}>
+                  {errorMessage}
+                </Text>
+                <View style={styles.errorActionsRow}>
+                  <TouchableOpacity
+                    activeOpacity={0.8}
+                    onPress={() => executeSearch(query, true, 1, selectedSort)}
+                    style={styles.retryBtn}
+                  >
+                    <Text style={styles.retryBtnText}>Retry</Text>
+                  </TouchableOpacity>
+                  {isBudgetError && (
+                    <TouchableOpacity
+                      activeOpacity={0.8}
+                      onPress={() => inputRef.current?.focus()}
+                      style={styles.refineBtn}
+                    >
+                      <Text style={styles.refineBtnText}>Refine Search</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
               </View>
             ) : products.length === 0 ? (
               <View style={styles.emptyContainer}>
                 <Icon name="search-outline" size={42} color="#9CA3AF" />
-                <Text style={styles.emptyTitle}>No Matching Products</Text>
+                <Text style={[styles.emptyTitle, isDark && { color: theme.colors.textPrimary }]}>
+                  No Matching Products
+                </Text>
                 <Text style={styles.emptyMessage}>
                   We couldn't find any products matching "{query}" in stores near you.
                 </Text>
@@ -655,13 +1043,28 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                 >
                   <Text style={styles.browseAllText}>Try Another Search</Text>
                 </TouchableOpacity>
+                <View style={styles.emptyCategoryPills}>
+                  {POPULAR_CATEGORIES.map((cat) => (
+                    <TouchableOpacity
+                      key={`empty-cat-${cat.name}`}
+                      activeOpacity={0.75}
+                      onPress={() => handleSelectQuery(cat.name)}
+                      style={[styles.emptyCategoryPill, isDark && { backgroundColor: theme.colors.surfaceElevated, borderColor: theme.colors.border }]}
+                    >
+                      <Text style={[styles.emptyCategoryPillText, isDark && { color: theme.colors.textSecondary }]}>
+                        {cat.name}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
               </View>
             ) : (
               <View style={styles.gridContainer}>
                 {products.map((product, idx) => {
-                  const pid = product.id || product._id || `search-prod-${idx}`;
-                  const qty = cartQuantities[pid] || 0;
-                  const isWishlisted = wishlistIds.includes(String(pid));
+                  const pid = String(product.id || product._id || `search-prod-${idx}`);
+                  const presentation = resolveProductCardPresentation(product);
+                  const qty = lookupCartQuantity(cartQuantities, product, presentation);
+                  const isWishlisted = wishlistIds.includes(pid);
                   const deliveryTime = product.deliveryEstimate || product.deliveryTime || (
                     typeof product.distanceKm === 'number'
                       ? (product.distanceKm < 1.5 ? '10 mins' : product.distanceKm < 3.0 ? '12 mins' : product.distanceKm < 5.0 ? '15 mins' : `${Math.round(product.distanceKm * 4 + 6)} mins`)
@@ -692,11 +1095,23 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
               </View>
             )}
 
-            {/* Pagination Loader */}
+            {/* Pagination Loader or Pagination Retry Bar */}
             {isLoadingMore && (
               <View style={styles.paginationLoader}>
                 <ActivityIndicator size="small" color={BRAND_COLORS.red} />
                 <Text style={styles.paginationText}>Loading more products...</Text>
+              </View>
+            )}
+            {Boolean(paginationError) && !isLoadingMore && products.length > 0 && (
+              <View style={styles.paginationErrorBar}>
+                <Text style={styles.paginationErrorText}>{paginationError}</Text>
+                <TouchableOpacity
+                  activeOpacity={0.8}
+                  onPress={() => executeSearch(query, false, page + 1, selectedSort)}
+                  style={styles.paginationRetryBtn}
+                >
+                  <Text style={styles.paginationRetryBtnText}>Retry</Text>
+                </TouchableOpacity>
               </View>
             )}
           </View>
@@ -933,6 +1348,11 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: '#6B7280'
   },
+  suggestionClosedTag: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#B91C1C'
+  },
   suggestionDistance: {
     fontSize: 11,
     color: '#15803D',
@@ -951,6 +1371,35 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: '#374151'
   },
+  suggestionErrorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#FFFBEB',
+    borderColor: '#FCD34D',
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginBottom: 8
+  },
+  suggestionErrorText: {
+    flex: 1,
+    fontSize: 11.5,
+    color: '#92400E',
+    marginRight: 8
+  },
+  suggestionRetryBtn: {
+    backgroundColor: '#B45309',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 6
+  },
+  suggestionRetryBtnText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#FFFFFF'
+  },
   resultsContainer: {
     paddingHorizontal: 12
   },
@@ -959,6 +1408,23 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     marginBottom: 10
+  },
+  nearbyFallbackBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    marginBottom: 12
+  },
+  nearbyFallbackText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#92400E',
+    flex: 1
   },
   resultsCountText: {
     fontSize: 12.5,
@@ -1106,6 +1572,76 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     color: '#6B7280',
     fontWeight: '600'
+  },
+  budgetErrorContainer: {
+    backgroundColor: '#FFFBEB',
+    borderColor: '#FDE68A',
+    borderWidth: 1
+  },
+  budgetErrorTitle: {
+    color: '#92400E'
+  },
+  budgetErrorMessage: {
+    color: '#78350F'
+  },
+  errorActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10
+  },
+  refineBtn: {
+    backgroundColor: '#111827',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 8
+  },
+  refineBtnText: {
+    color: '#FFE500',
+    fontSize: 12,
+    fontWeight: '700'
+  },
+  emptyCategoryPills: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 14
+  },
+  emptyCategoryPill: {
+    backgroundColor: '#F3F4F6',
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    borderRadius: 14,
+    paddingHorizontal: 10,
+    paddingVertical: 5
+  },
+  emptyCategoryPillText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: '#374151'
+  },
+  paginationErrorBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 12,
+    gap: 10
+  },
+  paginationErrorText: {
+    fontSize: 11.5,
+    color: '#B91C1C',
+    fontWeight: '600'
+  },
+  paginationRetryBtn: {
+    backgroundColor: '#DC2626',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 6
+  },
+  paginationRetryBtnText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '700'
   }
 });
 

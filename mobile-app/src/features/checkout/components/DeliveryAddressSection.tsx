@@ -178,13 +178,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     borderRadius: 14,
     padding: 14,
-    borderWidth: 1.5,
-    borderColor: '#E5E7EB',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 2,
-    elevation: 1,
     marginTop: 4,
     marginBottom: 14
   },
@@ -203,8 +196,6 @@ const styles = StyleSheet.create({
   textInput: {
     backgroundColor: '#F9FAFB',
     borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
     padding: 10,
     fontSize: 13,
     color: BRAND_COLORS.charcoal,

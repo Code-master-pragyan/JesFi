@@ -15,7 +15,10 @@ export interface CheckoutOrderSummaryProps {
   items: CartItem[];
   deliveryFee?: number;
   deliveryDistanceKm?: number;
+  deliveryRatePerKm?: number;
+  isFixedDeliveryFee?: boolean;
   coinsApplied?: number;
+  appliedCoupon?: { code: string; discountAmount: number } | null;
   style?: ViewStyle;
 }
 
@@ -28,14 +31,22 @@ export const CheckoutOrderSummary: React.FC<CheckoutOrderSummaryProps> = ({
   items = [],
   deliveryFee = STANDARD_DELIVERY_FEE,
   deliveryDistanceKm,
+  deliveryRatePerKm = 8,
+  isFixedDeliveryFee = false,
   coinsApplied = 0,
+  appliedCoupon = null,
   style
 }) => {
+  const activeRate = Number.isFinite(Number(deliveryRatePerKm)) ? Number(deliveryRatePerKm) : 8;
   const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
   const roundedDeliveryFee = Math.round(deliveryFee);
   const totalBeforeCoins = Math.round(subtotal + roundedDeliveryFee);
   const coinDiscount = Math.max(0, Math.min(Math.round(coinsApplied), totalBeforeCoins));
-  const estimatedTotal = Math.max(0, totalBeforeCoins - coinDiscount);
+  const afterCoins = Math.max(0, totalBeforeCoins - coinDiscount);
+  const couponDiscount = appliedCoupon
+    ? Math.max(0, Math.min(afterCoins, Math.round(Number(appliedCoupon.discountAmount) || 0)))
+    : 0;
+  const estimatedTotal = Math.max(0, afterCoins - couponDiscount);
 
   const shopNames = Array.from(
     new Set(items.map(it => it.shopName).filter(Boolean) as string[])
@@ -72,7 +83,9 @@ export const CheckoutOrderSummary: React.FC<CheckoutOrderSummaryProps> = ({
                     {item.name}
                   </Text>
                   <Text style={styles.itemUnit}>
-                    {item.unit ? `${item.unit} · ` : ''}₹{item.price} each
+                    {[item.colorName, item.unit].filter(Boolean).join(' · ')
+                      ? `${[item.colorName, item.unit].filter(Boolean).join(' · ')} · `
+                      : ''}₹{item.price} each
                     {Boolean(item.shopName && isMultiShop) && ` · 🏬 ${item.shopName}`}
                   </Text>
                 </View>
@@ -100,7 +113,9 @@ export const CheckoutOrderSummary: React.FC<CheckoutOrderSummaryProps> = ({
             <View style={styles.labelWithTag}>
               <Text style={styles.billLabel}>Delivery Partner Fee</Text>
               <Text style={styles.tagText}>
-                {deliveryDistanceKm ? `${deliveryDistanceKm} km · ₹8/km` : '₹8/km'}
+                {isFixedDeliveryFee
+                  ? (deliveryDistanceKm ? `${deliveryDistanceKm} km · Fixed Fee` : 'Fixed Fee')
+                  : (deliveryDistanceKm ? `${deliveryDistanceKm} km · ₹${activeRate}/km` : `₹${activeRate}/km`)}
               </Text>
             </View>
             <Text style={styles.billValue}>₹{roundedDeliveryFee}</Text>
@@ -118,6 +133,22 @@ export const CheckoutOrderSummary: React.FC<CheckoutOrderSummaryProps> = ({
               </View>
               <Text style={[styles.billValue, { color: '#047857', fontWeight: '800' }]}>
                 -₹{coinDiscount}
+              </Text>
+            </View>
+          )}
+
+          {couponDiscount > 0 && appliedCoupon && (
+            <View style={styles.billRow}>
+              <View style={styles.labelWithTag}>
+                <Text style={[styles.billLabel, { color: '#047857', fontWeight: '700' }]}>
+                  Coupon Applied
+                </Text>
+                <Text style={[styles.tagText, { backgroundColor: '#D1FAE5', color: '#047857' }]}>
+                  {appliedCoupon.code}
+                </Text>
+              </View>
+              <Text style={[styles.billValue, { color: '#047857', fontWeight: '800' }]}>
+                -₹{couponDiscount}
               </Text>
             </View>
           )}
@@ -150,14 +181,7 @@ const styles = StyleSheet.create({
   summaryCard: {
     backgroundColor: '#FFFFFF',
     borderRadius: 14,
-    padding: 14,
-    borderWidth: 1.5,
-    borderColor: '#E5E7EB',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 2,
-    elevation: 1
+    padding: 14
   },
   cardHeader: {
     flexDirection: 'row',

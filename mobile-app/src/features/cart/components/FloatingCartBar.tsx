@@ -11,6 +11,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Icon } from '../../../design-system/components/Navigation/Icon';
 import { CartShopContext } from '../../../services/cartStorageService';
+import { optimizeCloudinaryImageUrl } from '../../../utils/mediaUrl';
 
 export interface CartItemPreview {
   id?: string;
@@ -107,7 +108,7 @@ export const FloatingCartBar: React.FC<FloatingCartBarProps> = ({
             >
               {imgUri ? (
                 <Image
-                  source={{ uri: imgUri }}
+                  source={{ uri: optimizeCloudinaryImageUrl(imgUri, 320) }}
                   style={styles.avatarImage}
                   resizeMode="cover"
                 />

@@ -59,6 +59,8 @@ export const OrderConfirmationScreen: React.FC<OrderConfirmationScreenProps> = (
 }) => {
   const insets = useSafeAreaInsets();
   const [showVideo, setShowVideo] = useState<boolean>(playSuccessVideo);
+  const [isSoundMuted, setIsSoundMuted] = useState<boolean>(false);
+  const [soundPrefLoaded, setSoundPrefLoaded] = useState<boolean>(false);
   const resolvedOrderId = String(order.id || (order as any)._id || (order as any).orderId || '');
   const shortOrderId = resolvedOrderId.slice(-8).toUpperCase();
   const isUpiPayment =
@@ -67,26 +69,45 @@ export const OrderConfirmationScreen: React.FC<OrderConfirmationScreenProps> = (
   const hasPlayedAudioRef = useRef<boolean>(false);
   const stopAudioRef = useRef<(() => void) | null>(null);
 
-  // Preload sound config slightly after initial video frames settle to keep entry lag-free
+  // Load persisted mute preference & preload sound config
   useEffect(() => {
+    let active = true;
+    orderSuccessAudioService.isCelebrationSoundMuted().then((muted) => {
+      if (active) {
+        setIsSoundMuted(muted);
+        setSoundPrefLoaded(true);
+      }
+    });
     const timer = setTimeout(() => {
       orderSuccessAudioService.preloadConfig();
     }, 450);
-    return () => clearTimeout(timer);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, []);
 
-  // Play celebration music strictly once when the order success screen appears (after video finishes)
+  // Play celebration music strictly once when the order success screen appears (if not muted)
   useEffect(() => {
-    if (!showVideo && !hasPlayedAudioRef.current) {
+    if (!showVideo && soundPrefLoaded && !hasPlayedAudioRef.current) {
       hasPlayedAudioRef.current = true;
-      let isMounted = true;
-      orderSuccessAudioService.playOrderCelebrationSound().then((stopFn) => {
-        if (isMounted) {
-          stopAudioRef.current = stopFn;
-        } else if (stopFn) {
-          stopFn();
-        }
-      });
+      if (!isSoundMuted) {
+        let isMounted = true;
+        orderSuccessAudioService.playOrderCelebrationSound().then((stopFn) => {
+          if (isMounted) {
+            stopAudioRef.current = stopFn;
+          } else if (stopFn) {
+            stopFn();
+          }
+        });
+        return () => {
+          isMounted = false;
+          if (stopAudioRef.current) {
+            stopAudioRef.current();
+            stopAudioRef.current = null;
+          }
+        };
+      }
     }
 
     return () => {
@@ -95,7 +116,23 @@ export const OrderConfirmationScreen: React.FC<OrderConfirmationScreenProps> = (
         stopAudioRef.current = null;
       }
     };
-  }, [showVideo]);
+  }, [showVideo, soundPrefLoaded]);
+
+  const handleToggleSoundMute = async () => {
+    const nextMuted = !isSoundMuted;
+    setIsSoundMuted(nextMuted);
+    await orderSuccessAudioService.setCelebrationSoundMuted(nextMuted);
+
+    if (nextMuted) {
+      if (stopAudioRef.current) {
+        stopAudioRef.current();
+        stopAudioRef.current = null;
+      }
+    } else if (!stopAudioRef.current) {
+      const stopFn = await orderSuccessAudioService.playOrderCelebrationSound();
+      stopAudioRef.current = stopFn;
+    }
+  };
 
   const handleContinueShopping = () => {
     if (stopAudioRef.current) {
@@ -135,6 +172,26 @@ export const OrderConfirmationScreen: React.FC<OrderConfirmationScreenProps> = (
       )}
 
       <SafeAreaView style={styles.safeContainer}>
+        {/* Top-Right Sound On/Off Toggle Button */}
+        {!showVideo && (
+          <TouchableOpacity
+            activeOpacity={0.8}
+            onPress={handleToggleSoundMute}
+            style={[
+              styles.soundToggleBtn,
+              { top: (Platform.OS === 'android' ? Math.max(insets.top, 16) : 16) + 4 }
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel={isSoundMuted ? 'Unmute order placed sound' : 'Mute order placed sound'}
+          >
+            <Icon
+              name={isSoundMuted ? 'volume-mute-outline' : 'volume-high-outline'}
+              size={20}
+              color={isSoundMuted ? '#DC2626' : BRAND_COLORS.charcoal}
+            />
+          </TouchableOpacity>
+        )}
+
         <ScrollView
           style={styles.scrollList}
           contentContainerStyle={[
@@ -235,16 +292,20 @@ export const OrderConfirmationScreen: React.FC<OrderConfirmationScreenProps> = (
             </View>
           </View>
 
-          {/* JesFi Coins Reward & Savings Summary */}
-          {Boolean(order.coinsEarned || order.coinsApplied) && (
+          {/* JesFi Coins & Coupon Reward / Savings Summary */}
+          {Boolean(order.coinsEarned || order.coinsApplied || (order as any).couponDiscount > 0) && (
             <View style={[styles.infoRow, styles.lastInfoRow]}>
               <Icon name="sparkles" size={17} color="#D97706" style={styles.infoIcon} />
               <View style={styles.infoContent}>
-                <Text style={styles.infoLabel}>JesFi Coins</Text>
+                <Text style={styles.infoLabel}>Savings &amp; Rewards</Text>
                 <Text style={[styles.infoValue, { color: '#047857' }]}>
                   {order.coinsEarned ? `+${order.coinsEarned} Coins earned` : ''}
                   {order.coinsEarned && order.coinsApplied ? ' · ' : ''}
                   {order.coinsApplied ? `Saved ₹${order.coinsApplied} (${order.coinsApplied} Coins used)` : ''}
+                  {(order.coinsEarned || order.coinsApplied) && (order as any).couponDiscount > 0 ? ' · ' : ''}
+                  {(order as any).couponDiscount > 0
+                    ? `Coupon ${(order as any).couponCode || ''}: -₹${Math.round((order as any).couponDiscount)}`
+                    : ''}
                 </Text>
               </View>
             </View>
@@ -515,6 +576,17 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
     color: '#4B5563'
+  },
+  soundToggleBtn: {
+    position: 'absolute',
+    right: 16,
+    zIndex: 20,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: '#F3F4F6',
+    alignItems: 'center',
+    justifyContent: 'center'
   }
 });
 

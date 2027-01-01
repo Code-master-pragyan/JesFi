@@ -33,7 +33,8 @@ export const JESFI_DEFAULT_CATEGORIES: CategoryItem[] = [
   { id: 'Beauty & Fashion', label: 'Beauty & Fashion', icon: 'sparkles-outline' },
   { id: 'Electronics', label: 'Electronics', icon: 'hardware-chip-outline', badge: 'New' },
   { id: 'Furniture', label: 'Furniture', icon: 'bed-outline' },
-  { id: 'Gift & Cake', label: 'Gift & Cake', icon: 'gift-outline' }
+  { id: 'Gift & Cake', label: 'Gift & Cake', icon: 'gift-outline' },
+  { id: 'Others', label: 'Others', icon: 'shapes-outline' }
 ];
 
 export interface CategoryRailProps {

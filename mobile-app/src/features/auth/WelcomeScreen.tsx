@@ -21,16 +21,18 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BRAND_COLORS } from '../../design-system/theme/colors';
+import { ENABLE_WHATSAPP_AUTH, INITIAL_AUTH_MODE } from '../../config/authConfig';
 import { authService } from './authService';
 import { GroceryCollage } from './components/GroceryCollage';
 
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
+const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 const OFFICIAL_LOGO = require('../../../assets/branding/new-logo.png');
 
 export interface WelcomeAuthParams {
   authType: 'phone' | 'email';
   identifier: string;
   phone: string;
+  channel?: 'whatsapp' | 'email';
 }
 
 export interface WelcomeScreenProps {
@@ -48,7 +50,11 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
 }) => {
   const insets = useSafeAreaInsets();
   const [authMode, setAuthMode] = useState<'phone' | 'email'>(
-    initialAuth?.authType === 'email' ? 'email' : 'phone'
+    initialAuth?.authType === 'phone' && ENABLE_WHATSAPP_AUTH
+      ? 'phone'
+      : initialAuth?.authType === 'email'
+      ? 'email'
+      : INITIAL_AUTH_MODE
   );
   const [phoneNumber, setPhoneNumber] = useState(initialAuth?.phone || '');
   const [emailAddress, setEmailAddress] = useState(
@@ -149,7 +155,15 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
           channel: 'whatsapp'
         });
         if (res.success) {
-          onContinueToOtp({ authType: 'phone', identifier: phoneNumber, phone: phoneNumber });
+          onContinueToOtp({
+            authType: 'phone',
+            identifier: phoneNumber,
+            phone: phoneNumber,
+            channel: res.channel || 'whatsapp'
+          });
+        } else if (res.requiresEmailBackup) {
+          setAuthMode('email');
+          setErrorMessage(res.error || 'WhatsApp unavailable — enter your email for backup OTP.');
         } else {
           setErrorMessage(res.error || 'Failed to request code. Please try again.');
         }
@@ -162,7 +176,12 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
           channel: 'email'
         });
         if (res.success) {
-          onContinueToOtp({ authType: 'email', identifier: trimmedEmail, phone: phoneNumber });
+          onContinueToOtp({
+            authType: 'email',
+            identifier: trimmedEmail,
+            phone: phoneNumber,
+            channel: res.channel || 'email'
+          });
         } else {
           setErrorMessage(res.error || 'Failed to send email verification code. Please try again.');
         }
@@ -193,6 +212,13 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     authMode === 'phone'
       ? phoneNumber.length === 10 && !isLoading
       : isEmailValid && phoneNumber.length === 10 && !isLoading;
+
+  // Small overlap into the faded white bottom of GroceryCollage (Row 4) on shorter screens
+  // so both inputs, Continue CTA, and Terms of Service fit on one screen without scrolling.
+  const emailBottomOverlap =
+    authMode === 'email'
+      ? Math.min(Math.max(Math.round(840 - SCREEN_HEIGHT), 20), 85)
+      : 0;
 
   return (
     <View style={styles.root}>
@@ -249,6 +275,8 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
             style={[
               styles.bottomSection,
               {
+                marginTop: emailBottomOverlap > 0 ? -emailBottomOverlap : -1,
+                paddingBottom: Math.max(insets.bottom, 10),
                 transform: [
                   {
                     translateY: keyboardShiftAnim.interpolate({
@@ -290,40 +318,51 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
 
               {/* Action Heading: "Log in or Sign up" (Slightly smaller, refined) */}
               <Text style={styles.heading}>
-                {authMode === 'phone' ? 'Log in or Sign up' : 'Sign in with Email'}
+                {authMode === 'phone'
+                  ? 'Log in or Sign up'
+                  : ENABLE_WHATSAPP_AUTH
+                  ? 'Sign in with Email'
+                  : 'Log in or Sign up'}
               </Text>
 
               {authMode === 'email' && (
-                /* Email Address Input (Email Fallback Mode) */
-                <View
-                  style={[
-                    styles.phoneInputContainer,
-                    isEmailFocused && styles.phoneInputFocused,
-                    !!errorMessage && !isEmailValid && styles.phoneInputError
-                  ]}
-                >
-                  <TextInput
-                    value={emailAddress}
-                    onChangeText={handleEmailChange}
-                    placeholder="Enter your email address"
-                    placeholderTextColor="#A0A0A0"
-                    keyboardType="email-address"
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    onFocus={() => setIsEmailFocused(true)}
-                    onBlur={() => setIsEmailFocused(false)}
-                    style={styles.textInput}
-                    selectionColor={BRAND_COLORS.charcoal}
-                  />
-                  {emailAddress.length > 0 && (
-                    <TouchableOpacity
-                      onPress={() => setEmailAddress('')}
-                      style={styles.clearButton}
-                    >
-                      <Text style={styles.clearButtonText}>✕</Text>
-                    </TouchableOpacity>
-                  )}
-                </View>
+                /* Email Address Input (Primary or Fallback Mode) */
+                <>
+                  <Text style={styles.inputLabel}>Email Address</Text>
+                  <View
+                    style={[
+                      styles.phoneInputContainer,
+                      isEmailFocused && styles.phoneInputFocused,
+                      !!errorMessage && !isEmailValid && styles.phoneInputError
+                    ]}
+                  >
+                    <TextInput
+                      value={emailAddress}
+                      onChangeText={handleEmailChange}
+                      placeholder="Enter email for 6-digit login OTP"
+                      placeholderTextColor="#A0A0A0"
+                      keyboardType="email-address"
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      onFocus={() => setIsEmailFocused(true)}
+                      onBlur={() => setIsEmailFocused(false)}
+                      style={styles.textInput}
+                      selectionColor={BRAND_COLORS.charcoal}
+                    />
+                    {emailAddress.length > 0 && (
+                      <TouchableOpacity
+                        onPress={() => setEmailAddress('')}
+                        style={styles.clearButton}
+                      >
+                        <Text style={styles.clearButtonText}>✕</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                </>
+              )}
+
+              {authMode === 'email' && (
+                <Text style={styles.inputLabel}>Mobile Number (+91)</Text>
               )}
 
               {/* Phone Number Input (Primary WhatsApp or Delivery Phone in Email Mode) */}
@@ -345,7 +384,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                 <TextInput
                   value={phoneNumber}
                   onChangeText={handlePhoneChange}
-                  placeholder={authMode === 'phone' ? 'Enter 10-digit number' : 'Delivery phone number'}
+                  placeholder={authMode === 'phone' ? 'Enter 10-digit number' : 'Enter 10-digit mobile number'}
                   placeholderTextColor="#A0A0A0"
                   keyboardType="phone-pad"
                   maxLength={10}
@@ -368,7 +407,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
 
               {authMode === 'email' && (
                 <Text style={styles.helperCaption}>
-                  Required for rider coordination & order delivery updates
+                  Used by our delivery partner for order updates & doorstep coordination
                 </Text>
               )}
 
@@ -401,18 +440,20 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                 )}
               </TouchableOpacity>
 
-              {/* Secondary Toggle between WhatsApp & Email OTP */}
-              <TouchableOpacity
-                onPress={toggleAuthMode}
-                activeOpacity={0.7}
-                style={styles.modeToggleBtn}
-              >
-                <Text style={styles.modeToggleText}>
-                  {authMode === 'phone'
-                    ? 'Not receiving WhatsApp OTP? Sign in with Email'
-                    : 'Back to WhatsApp Login'}
-                </Text>
-              </TouchableOpacity>
+              {/* Secondary Toggle between WhatsApp & Email OTP (only shown when WhatsApp Auth is enabled) */}
+              {ENABLE_WHATSAPP_AUTH && (
+                <TouchableOpacity
+                  onPress={toggleAuthMode}
+                  activeOpacity={0.7}
+                  style={styles.modeToggleBtn}
+                >
+                  <Text style={styles.modeToggleText}>
+                    {authMode === 'phone'
+                      ? 'Not receiving WhatsApp OTP? Send via Email'
+                      : 'Back to WhatsApp Login'}
+                  </Text>
+                </TouchableOpacity>
+              )}
             </View>
 
             {/* Legal Information Footer: Hidden when keyboard is active */}
@@ -492,7 +533,7 @@ const styles = StyleSheet.create({
     paddingTop: 4,
     marginTop: -1,
     zIndex: 15,
-    justifyContent: 'space-between'
+    justifyContent: 'flex-end'
   },
   travelingGradientOverlay: {
     position: 'absolute',
@@ -504,21 +545,21 @@ const styles = StyleSheet.create({
   },
   formContainer: {
     width: '100%',
-    paddingTop: 8
+    paddingTop: 2
   },
   logoRow: {
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: 6,
-    marginBottom: 6
+    marginTop: 2,
+    marginBottom: 4
   },
   logoImage: {
-    width: 52,
-    height: 52
+    width: 46,
+    height: 46
   },
   tagline: {
     textAlign: 'center',
-    fontSize: 22,
+    fontSize: 20,
     fontWeight: '900',
     color: '#494949ff',
     letterSpacing: 0.6,
@@ -526,11 +567,11 @@ const styles = StyleSheet.create({
   },
   heading: {
     textAlign: 'center',
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '800',
     color: '#7c7c7cff',
     letterSpacing: 0.3,
-    marginBottom: 8
+    marginBottom: 6
   },
   demoPill: {
     backgroundColor: '#FFFBEA',
@@ -551,6 +592,13 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: '#78350F'
   },
+  inputLabel: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: BRAND_COLORS.charcoal,
+    marginBottom: 3,
+    marginLeft: 2
+  },
   phoneInputContainer: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -559,8 +607,8 @@ const styles = StyleSheet.create({
     borderColor: '#a4a4a4ff',
     borderRadius: 14,
     paddingHorizontal: 12,
-    height: 50,
-    marginBottom: 8
+    height: 46,
+    marginBottom: 6
   },
   phoneInputFocused: {
     borderColor: '#000000',
@@ -616,12 +664,12 @@ const styles = StyleSheet.create({
   },
   continueButton: {
     backgroundColor: BRAND_COLORS.yellow,
-    height: 50,
+    height: 48,
     borderRadius: 14,
     justifyContent: 'center',
     alignItems: 'center',
-    marginTop: 6,
-    marginBottom: 8,
+    marginTop: 4,
+    marginBottom: 6,
     ...Platform.select({
       ios: {
         shadowColor: BRAND_COLORS.yellow,
@@ -671,9 +719,9 @@ const styles = StyleSheet.create({
   legalContainer: {
     paddingHorizontal: 8,
     alignItems: 'center',
-    marginTop: 'auto',
-    paddingTop: 4,
-    paddingBottom: 8
+    marginTop: 6,
+    paddingTop: 2,
+    paddingBottom: 4
   },
   legalText: {
     textAlign: 'center',

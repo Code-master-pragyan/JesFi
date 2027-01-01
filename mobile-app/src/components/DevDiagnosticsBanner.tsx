@@ -18,11 +18,7 @@ export function DevDiagnosticsBanner({
   fontError = null,
   currentUser = null,
 }: DevDiagnosticsBannerProps) {
-  // Only render during local development (__DEV__)
-  if (typeof __DEV__ !== 'undefined' && !__DEV__) {
-    return null;
-  }
-
+  const isDevRuntime = typeof __DEV__ === 'undefined' || Boolean(__DEV__);
   const [expanded, setExpanded] = useState(false);
   const [netConfig, setNetConfig] = useState(networkConfig.get());
   const [pinging, setPinging] = useState(false);
@@ -47,11 +43,16 @@ export function DevDiagnosticsBanner({
 
   // Subscribe to network config updates
   useEffect(() => {
+    if (!isDevRuntime) return;
     const unsubscribe = networkConfig.subscribe((updated) => {
       setNetConfig(updated);
     });
     return unsubscribe;
-  }, []);
+  }, [isDevRuntime]);
+
+  if (!isDevRuntime) {
+    return null;
+  }
 
   const runHttpPing = async () => {
     setPinging(true);

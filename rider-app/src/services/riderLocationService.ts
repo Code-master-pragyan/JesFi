@@ -31,10 +31,18 @@ export interface TrackingStatusInfo {
   isGpsEnabled: boolean;
 }
 
+export type BackgroundDisclosurePresenter = () => Promise<boolean>;
+
 class RiderLocationService {
   private activeOrderId: string | null = null;
   private currentToken: string | null = null;
   private locationSubscription: Location.LocationSubscription | null = null;
+  private startingOrderId: string | null = null;
+  private startTrackingPromise: Promise<boolean> | null = null;
+  private backgroundDisclosurePresenter: BackgroundDisclosurePresenter | null = null;
+  private backgroundDisclosureDeclinedThisSession: boolean = false;
+  private backgroundDisclosureAutoPromptedThisSession: boolean = false;
+  private pendingBackgroundRequest: Promise<boolean> | null = null;
 
   private state: TrackingState = 'idle';
   private currentLocation: LocationCoordinates | null = null;
@@ -51,6 +59,7 @@ class RiderLocationService {
     speed?: number | null;
     timestamp?: number;
   } | null = null;
+  private lastEmittedTimestamp: number = 0;
   private isSyncing: boolean = false;
 
   private notifyListeners() {
@@ -85,21 +94,118 @@ class RiderLocationService {
   }
 
   /**
+   * Registers the UI modal presenter that shows the Google Play Prominent Disclosure
+   * before requesting ACCESS_BACKGROUND_LOCATION.
+   */
+  public registerBackgroundDisclosurePresenter(
+    presenter: BackgroundDisclosurePresenter
+  ): () => void {
+    this.backgroundDisclosurePresenter = presenter;
+    return () => {
+      if (this.backgroundDisclosurePresenter === presenter) {
+        this.backgroundDisclosurePresenter = null;
+      }
+    };
+  }
+
+  /**
+   * Resets per-session disclosure prompt memory on logout.
+   */
+  public resetBackgroundDisclosureSession(): void {
+    this.backgroundDisclosureDeclinedThisSession = false;
+    this.backgroundDisclosureAutoPromptedThisSession = false;
+  }
+
+  /**
    * Checks current permission status without prompting user.
    */
   public async checkPermissions(): Promise<{
     foregroundGranted: boolean;
+    backgroundGranted: boolean;
     canAskAgain: boolean;
   }> {
     try {
       const foreground = await Location.getForegroundPermissionsAsync();
+      const background = await Location.getBackgroundPermissionsAsync().catch(() => ({
+        status: 'undetermined' as const,
+        canAskAgain: true,
+      }));
       return {
         foregroundGranted: foreground.status === 'granted',
+        backgroundGranted: background.status === 'granted',
         canAskAgain: foreground.canAskAgain,
       };
     } catch (err: any) {
       console.warn('[riderLocationService] Failed to check permissions:', err);
-      return { foregroundGranted: false, canAskAgain: true };
+      return { foregroundGranted: false, backgroundGranted: false, canAskAgain: true };
+    }
+  }
+
+  /**
+   * Verifies background location permission, displaying the Prominent Disclosure modal
+   * before invoking Android's system foreground/background location dialogs when not yet granted.
+   */
+  public async requestBackgroundPermissions(options?: { forcePrompt?: boolean }): Promise<boolean> {
+    if (Platform.OS !== 'android' && Platform.OS !== 'ios') {
+      return true;
+    }
+
+    try {
+      const background = await Location.getBackgroundPermissionsAsync();
+      if (background.status === 'granted') {
+        return true;
+      }
+
+      if (
+        !options?.forcePrompt &&
+        (this.backgroundDisclosureDeclinedThisSession ||
+          this.backgroundDisclosureAutoPromptedThisSession)
+      ) {
+        return false;
+      }
+
+      if (!this.backgroundDisclosurePresenter) {
+        return false;
+      }
+
+      if (this.pendingBackgroundRequest) {
+        return this.pendingBackgroundRequest;
+      }
+
+      this.pendingBackgroundRequest = (async () => {
+        try {
+          this.backgroundDisclosureAutoPromptedThisSession = true;
+          const accepted = await this.backgroundDisclosurePresenter!();
+          if (!accepted) {
+            this.backgroundDisclosureDeclinedThisSession = true;
+            return false;
+          }
+
+          this.backgroundDisclosureDeclinedThisSession = false;
+
+          // On Android 11+, foreground permission must be granted before background permission can be requested.
+          const foreground = await Location.getForegroundPermissionsAsync();
+          if (foreground.status !== 'granted') {
+            const fgRes = await Location.requestForegroundPermissionsAsync();
+            if (fgRes.status !== 'granted') {
+              return false;
+            }
+          }
+
+          const { status } = await Location.requestBackgroundPermissionsAsync();
+          return status === 'granted';
+        } catch (err) {
+          console.warn('[riderLocationService] Background permission request failed:', err);
+          return false;
+        } finally {
+          this.pendingBackgroundRequest = null;
+        }
+      })();
+
+      return this.pendingBackgroundRequest;
+    } catch (err) {
+      console.warn('[riderLocationService] Failed to check background permission:', err);
+      return false;
     }
   }
 
@@ -190,81 +296,103 @@ class RiderLocationService {
       return true;
     }
 
-    // Stop any existing tracking
-    await this.stopTracking();
-
-    this.activeOrderId = orderId;
-    this.currentToken = token;
-    this.state = 'waiting_for_gps';
-    this.errorMessage = null;
-    this.notifyListeners();
-
-    // 1. Verify permissions and GPS hardware
-    const hasPerms = await this.requestPermissions();
-    if (!hasPerms) {
-      return false;
+    // Deduplicate concurrent startTracking calls for the same order
+    if (this.startingOrderId === orderId && this.startTrackingPromise) {
+      return this.startTrackingPromise;
     }
 
-    // 2. Initialize Socket connection for real-time delivery events
-    try {
-      riderSocketService.connect(token);
-      riderSocketService.joinOrder(orderId);
-    } catch (e) {
-      console.warn('[riderLocationService] Socket initialization deferred to REST fallback:', e);
-    }
+    this.startingOrderId = orderId;
+    const runStart = async (): Promise<boolean> => {
+      // Stop any existing tracking
+      await this.stopTracking();
 
-    // 3. Obtain initial location immediately
-    const initialCoords = await this.getCurrentLocation();
-    if (initialCoords) {
-      await this.transmitCoordinate(
-        orderId,
-        initialCoords.lat,
-        initialCoords.lng,
-        initialCoords.heading,
-        initialCoords.speed,
-        initialCoords.timestamp
-      );
-    }
-
-    // 4. Start foreground location watcher with balanced outdoor interval
-    try {
-      this.locationSubscription = await Location.watchPositionAsync(
-        {
-          accuracy: Location.Accuracy.High,
-          timeInterval: 10000, // 10 seconds between updates
-          distanceInterval: 15, // 15 meters distance threshold
-        },
-        async (location) => {
-          const coords: LocationCoordinates = {
-            lat: location.coords.latitude,
-            lng: location.coords.longitude,
-            accuracy: location.coords.accuracy,
-            heading: location.coords.heading,
-            speed: location.coords.speed,
-            timestamp: location.timestamp,
-          };
-
-          this.currentLocation = coords;
-          await this.transmitCoordinate(
-            orderId,
-            coords.lat,
-            coords.lng,
-            coords.heading,
-            coords.speed,
-            coords.timestamp
-          );
-        }
-      );
-
-      this.state = 'active';
+      this.activeOrderId = orderId;
+      this.currentToken = token;
+      this.state = 'waiting_for_gps';
+      this.errorMessage = null;
       this.notifyListeners();
-      return true;
-    } catch (err: any) {
-      this.state = 'interrupted';
-      this.errorMessage = err.message || 'Failed to start GPS location listener.';
-      this.notifyListeners();
-      return false;
-    }
+
+      // 1. Verify foreground permissions and GPS hardware
+      const hasPerms = await this.requestPermissions();
+      if (!hasPerms) {
+        return false;
+      }
+
+      // 2. Initialize Socket connection for real-time delivery events
+      try {
+        riderSocketService.connect(token);
+        riderSocketService.joinOrder(orderId);
+      } catch (e) {
+        console.warn('[riderLocationService] Socket initialization deferred to REST fallback:', e);
+      }
+
+      // 3. Obtain initial location immediately
+      const initialCoords = await this.getCurrentLocation();
+      if (initialCoords) {
+        await this.transmitCoordinate(
+          orderId,
+          initialCoords.lat,
+          initialCoords.lng,
+          initialCoords.heading,
+          initialCoords.speed,
+          initialCoords.timestamp
+        );
+      }
+
+      // 4. Start location watcher with balanced outdoor interval
+      try {
+        this.locationSubscription = await Location.watchPositionAsync(
+          {
+            accuracy: Location.Accuracy.High,
+            timeInterval: 10000, // 10 seconds between updates
+            distanceInterval: 15, // 15 meters distance threshold
+          },
+          async (location) => {
+            const coords: LocationCoordinates = {
+              lat: location.coords.latitude,
+              lng: location.coords.longitude,
+              accuracy: location.coords.accuracy,
+              heading: location.coords.heading,
+              speed: location.coords.speed,
+              timestamp: location.timestamp,
+            };
+
+            this.currentLocation = coords;
+            await this.transmitCoordinate(
+              orderId,
+              coords.lat,
+              coords.lng,
+              coords.heading,
+              coords.speed,
+              coords.timestamp
+            );
+          }
+        );
+
+        this.state = 'active';
+        this.notifyListeners();
+
+        // 5. Check / request background location strictly after Prominent Disclosure consent;
+        // if user chooses "Not now", foreground tracking continues working uninterrupted.
+        this.requestBackgroundPermissions().catch(() => false);
+
+        return true;
+      } catch (err: any) {
+        this.state = 'interrupted';
+        this.errorMessage = err.message || 'Failed to start GPS location listener.';
+        this.notifyListeners();
+        return false;
+      }
+    };
+
+    this.startTrackingPromise = runStart().finally(() => {
+      if (this.startingOrderId === orderId) {
+        this.startingOrderId = null;
+        this.startTrackingPromise = null;
+      }
+    });
+
+    return this.startTrackingPromise;
   }
 
   /**
@@ -287,18 +415,28 @@ class RiderLocationService {
 
     this.isSyncing = true;
     this.errorMessage = null;
+    const monotonicTs = Math.max(Number(timestamp) || 0, Date.now(), this.lastEmittedTimestamp + 1);
+    this.lastEmittedTimestamp = monotonicTs;
 
     try {
       // Strategy 1: Socket.IO (Primary)
       if (riderSocketService.isConnected()) {
         try {
-          await riderSocketService.emitLocationUpdate(orderId, lat, lng, { heading, speed, timestamp });
+          await riderSocketService.emitLocationUpdate(orderId, lat, lng, {
+            heading,
+            speed,
+            timestamp: monotonicTs,
+          });
           this.lastSyncedAt = new Date();
           this.syncTransport = 'socket';
           this.state = 'active';
           this.notifyListeners();
           return;
-        } catch (socketErr) {
+        } catch (socketErr: any) {
+          if (String(socketErr?.message || '').toLowerCase().includes('out-of-order')) {
+            // Stale timestamp discarded by server; do not warn or retry over REST
+            return;
+          }
           // Socket delivery failed, immediately fall through to REST
           console.warn('[riderLocationService] Socket transmission failed, falling back to REST:', socketErr);
         }
@@ -310,7 +448,7 @@ class RiderLocationService {
         lng,
         heading,
         speed,
-        timestamp,
+        timestamp: monotonicTs,
       });
       this.lastSyncedAt = restResult.updatedAt ? new Date(restResult.updatedAt) : new Date();
       this.syncTransport = 'rest';
@@ -367,16 +505,22 @@ class RiderLocationService {
     const cleanLabel = encodeURIComponent(label || 'Customer Delivery');
 
     if (Platform.OS === 'android') {
+      const navUrl = `google.navigation:q=${destLat},${destLng}&mode=d`;
+      const googleMapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${destLat},${destLng}&travelmode=driving`;
       const geoUrl = `geo:${destLat},${destLng}?q=${destLat},${destLng}(${cleanLabel})`;
-      const googleMapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${destLat},${destLng}`;
 
-      const canOpenGeo = await Linking.canOpenURL(geoUrl).catch(() => false);
-      if (canOpenGeo) {
-        await Linking.openURL(geoUrl);
+      try {
+        await Linking.openURL(navUrl);
         return;
+      } catch {
+        try {
+          await Linking.openURL(googleMapsUrl);
+          return;
+        } catch {
+          await Linking.openURL(geoUrl);
+          return;
+        }
       }
-      await Linking.openURL(googleMapsUrl);
-      return;
     }
 
     if (Platform.OS === 'ios') {

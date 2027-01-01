@@ -115,9 +115,13 @@ export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({
         );
 
         if (targetPage === 1) {
-          setNotifications(res.notifications);
+          setNotifications(Array.isArray(res.notifications) ? res.notifications : []);
         } else {
-          setNotifications(prev => [...prev, ...res.notifications]);
+          setNotifications(prev => {
+            const incoming = Array.isArray(res.notifications) ? res.notifications : [];
+            const seen = new Set(prev.map(n => n._id));
+            return [...prev, ...incoming.filter(n => n && n._id && !seen.has(n._id))];
+          });
         }
 
         setPage(targetPage);

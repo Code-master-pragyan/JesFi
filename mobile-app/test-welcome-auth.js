@@ -124,11 +124,11 @@ require.extensions['.tsx'] = require.extensions['.ts'];
   console.log('\n--- 2. Customer Authentication Service Verification ---');
   const { authService, TEST_CREDENTIALS, DEMO_CREDENTIALS } = require('./src/features/auth/authService');
 
-  it('TEST_CREDENTIALS match specification: phone=9999900000, otp=123456, countryCode=+91', () => {
-    assert.strictEqual(TEST_CREDENTIALS.phone, '9999900000');
-    assert.strictEqual(TEST_CREDENTIALS.otp, '123456');
-    assert.strictEqual(TEST_CREDENTIALS.countryCode, '+91');
-    assert.strictEqual(DEMO_CREDENTIALS.phone, '9999900000');
+  it('Production authService does not expose hardcoded bypass TEST_CREDENTIALS in release client', () => {
+    assert.strictEqual(TEST_CREDENTIALS, undefined, 'Hardcoded test credentials must not be bundled in authService');
+    assert.strictEqual(DEMO_CREDENTIALS, undefined, 'Hardcoded demo credentials must not be bundled in authService');
+    assert.strictEqual(typeof authService.requestOtp, 'function');
+    assert.strictEqual(typeof authService.verifyOtp, 'function');
   });
 
   await itAsync('requestOtp rejects invalid numbers (e.g. 5 digits)', async () => {
@@ -222,6 +222,19 @@ require.extensions['.tsx'] = require.extensions['.ts'];
 
   it('App.js allows guest browsing via Skip Login without session errors', () => {
     assert(appJsSrc.includes('createGuestSession'));
+  });
+
+  it('App.js hydrates valid local customer session immediately and guards against login flash', () => {
+    assert(appJsSrc.includes('isRestoringAuth'), 'Missing isRestoringAuth guard in App.js');
+    assert(appJsSrc.includes('decodeJwtPayload'), 'App.js must locally inspect JWT before blocking on network');
+    const localHydrateIdx = appJsSrc.indexOf('isLocallyValidCustomerJwt');
+    const validateCallIdx = appJsSrc.indexOf('authService.validateSession(saved.token)');
+    assert(
+      localHydrateIdx !== -1 && validateCallIdx !== -1 && localHydrateIdx < validateCallIdx,
+      'Local JWT hydration must occur before awaiting remote validateSession'
+    );
+    const authSvcSrc = fs.readFileSync(path.join(__dirname, 'src', 'features', 'auth', 'authService.ts'), 'utf8');
+    assert(authSvcSrc.includes('AbortController'), 'validateSession must apply request timeout');
   });
 
   console.log('\n======================================================');

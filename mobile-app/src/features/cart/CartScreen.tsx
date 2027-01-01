@@ -32,6 +32,7 @@ export interface CartScreenProps {
   onRemove: (item: CartItem) => void;
   onClearCart: () => void;
   onContinueShopping: () => void;
+  onBack?: () => void;
   onProceedToCheckout: (shop: CartShopContext, items: CartItem[]) => void;
   style?: ViewStyle;
 }
@@ -56,6 +57,7 @@ export const CartScreen: React.FC<CartScreenProps> = ({
   onRemove,
   onClearCart,
   onContinueShopping,
+  onBack,
   onProceedToCheckout,
   style
 }) => {
@@ -63,33 +65,16 @@ export const CartScreen: React.FC<CartScreenProps> = ({
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [currentShop, setCurrentShop] = useState<CartShopContext | null>(shop);
   const initialDist = (shop as any)?.distanceKm && Number.isFinite((shop as any).distanceKm) ? (shop as any).distanceKm : 0;
-  const initialFee = initialDist > 0 ? Math.max(8, Math.round(initialDist * 8)) : 16;
-  const [deliveryFee, setDeliveryFee] = useState<number>(initialFee); // Dynamic preview (₹8/km)
+  const [ratePerKm, setRatePerKm] = useState<number>(8);
+  const initialFee = initialDist > 0 ? Math.round(initialDist * ratePerKm) : Math.round(2 * ratePerKm);
+  const [deliveryFee, setDeliveryFee] = useState<number>(initialFee);
+  const [isFixedDeliveryFee, setIsFixedDeliveryFee] = useState<boolean>(false);
   const [deliveryDistanceKm, setDeliveryDistanceKm] = useState<number>(initialDist);
+  const [outOfZoneMessage, setOutOfZoneMessage] = useState<string | null>(null);
 
   useEffect(() => {
     setCurrentShop(shop);
-    const nextDist = (shop as any)?.distanceKm && Number.isFinite((shop as any).distanceKm) ? (shop as any).distanceKm : 0;
-    if (nextDist > 0) {
-      setDeliveryDistanceKm(nextDist);
-      setDeliveryFee(Math.max(8, Math.round(nextDist * 8)));
-    } else if (shop?.location && userCoords && Number.isFinite(userCoords.lat) && Number.isFinite(userCoords.lng)) {
-      let sLat: number | undefined;
-      let sLng: number | undefined;
-      if ('coordinates' in shop.location && Array.isArray(shop.location.coordinates)) {
-        sLng = shop.location.coordinates[0];
-        sLat = shop.location.coordinates[1];
-      } else if ('lat' in shop.location && 'lng' in shop.location) {
-        sLat = (shop.location as any).lat;
-        sLng = (shop.location as any).lng;
-      }
-      if (sLat !== undefined && sLng !== undefined) {
-        const roadKm = Math.round(calculateHaversineKm(userCoords.lat, userCoords.lng, sLat, sLng) * 1.25 * 10) / 10;
-        setDeliveryDistanceKm(roadKm);
-        setDeliveryFee(Math.max(8, Math.round(roadKm * 8)));
-      }
-    }
-  }, [shop, userCoords?.lat, userCoords?.lng]);
+  }, [shop]);
 
   // Real-time synchronization: update shop status promptly when manager toggles availability
   useEffect(() => {
@@ -130,44 +115,84 @@ export const CartScreen: React.FC<CartScreenProps> = ({
         } catch {}
       }
 
-      if (!currentShop?.id || !coords || !Number.isFinite(coords.lat) || !Number.isFinite(coords.lng)) {
+      const resolvedShopId = currentShop?.id || (currentShop as any)?._id;
+      if (!resolvedShopId || !coords || !Number.isFinite(coords.lat) || !Number.isFinite(coords.lng)) {
         return;
       }
 
+      let activeRate = ratePerKm;
+      try {
+        activeRate = await checkoutService.getDeliveryRate(true);
+        if (isMounted && Number.isFinite(activeRate)) {
+          setRatePerKm(activeRate);
+        }
+      } catch {}
+
       try {
         const preview = await checkoutService.getDeliveryFeePreview(
-          currentShop.id,
+          resolvedShopId,
           coords.lat,
           coords.lng,
           userToken
         );
         if (isMounted) {
-          if (preview.deliveryFee > 0) {
-            setDeliveryFee(Math.round(preview.deliveryFee));
-            setDeliveryDistanceKm(preview.distanceKm);
-          } else if (preview.distanceKm > 0) {
-            const dist = preview.distanceKm;
+            const finalRate = typeof preview.ratePerKm === 'number' ? preview.ratePerKm : activeRate;
+          setRatePerKm(finalRate);
+          setIsFixedDeliveryFee(Boolean(preview.isFixedDeliveryFee));
+
+          if (preview.isOutOfZone || preview.isAvailable === false) {
+            const dist = preview.distanceKm || 0;
             setDeliveryDistanceKm(dist);
-            setDeliveryFee(Math.max(8, Math.round(dist * 8)));
+            setOutOfZoneMessage(
+              preview.message || 'Delivery unavailable: Selected address is outside our delivery zone.'
+            );
+            setDeliveryFee(0);
+          } else if (preview.distanceKm > 0) {
+            setOutOfZoneMessage(null);
+            setDeliveryDistanceKm(preview.distanceKm);
+            const serverFee = typeof preview.deliveryFee === 'number' ? Math.round(preview.deliveryFee) : 0;
+            const computedFee = Math.round(preview.distanceKm * finalRate);
+            const resolvedFee = preview.isFixedDeliveryFee
+              ? Math.max(0, serverFee)
+              : (finalRate === 0 ? 0 : Math.max(1, serverFee > 0 ? serverFee : computedFee));
+            setDeliveryFee(resolvedFee);
+          } else {
+            throw new Error('Empty preview distance');
           }
         }
       } catch (err) {
-        // Safe local estimation fallback using road tortuosity: distance * 1.25 * ₹8/km
-        if (isMounted && currentShop?.location) {
-          let shopLat: number | undefined;
-          let shopLng: number | undefined;
-          if ('coordinates' in currentShop.location && Array.isArray(currentShop.location.coordinates)) {
-            shopLng = currentShop.location.coordinates[0];
-            shopLat = currentShop.location.coordinates[1];
-          } else if ('lat' in currentShop.location && 'lng' in currentShop.location) {
-            shopLat = (currentShop.location as any).lat;
-            shopLng = (currentShop.location as any).lng;
+        // Safe local estimation fallback using road tortuosity: distance * 1.25 * activeRate
+        if (isMounted) {
+          setOutOfZoneMessage(null);
+          let fallbackKm = 0;
+          if (currentShop?.location) {
+            let shopLat: number | undefined;
+            let shopLng: number | undefined;
+            if ('coordinates' in currentShop.location && Array.isArray(currentShop.location.coordinates)) {
+              shopLng = currentShop.location.coordinates[0];
+              shopLat = currentShop.location.coordinates[1];
+            } else if ('lat' in currentShop.location && 'lng' in currentShop.location) {
+              shopLat = (currentShop.location as any).lat;
+              shopLng = (currentShop.location as any).lng;
+            }
+            if (shopLat !== undefined && shopLng !== undefined) {
+              const straightKm = calculateHaversineKm(coords.lat, coords.lng, shopLat, shopLng);
+              fallbackKm = Math.max(0.1, Math.round(straightKm * 1.25 * 10) / 10);
+            }
+          } else if ((currentShop as any)?.distanceKm > 0) {
+            fallbackKm = Number((currentShop as any).distanceKm);
           }
-          if (shopLat !== undefined && shopLng !== undefined) {
-            const straightKm = calculateHaversineKm(coords.lat, coords.lng, shopLat, shopLng);
-            const roadKm = Math.round(straightKm * 1.25 * 10) / 10;
-            setDeliveryDistanceKm(roadKm);
-            setDeliveryFee(Math.max(8, Math.round(roadKm * 8)));
+
+          if (fallbackKm > 0) {
+            setDeliveryDistanceKm(fallbackKm);
+            if (!isFixedDeliveryFee) {
+              setDeliveryFee(activeRate === 0 ? 0 : Math.max(1, Math.round(fallbackKm * activeRate)));
+            }
+          } else {
+            const defaultKm = deliveryDistanceKm > 0 ? deliveryDistanceKm : 2;
+            if (!isFixedDeliveryFee) {
+              setDeliveryFee(activeRate === 0 ? 0 : Math.max(1, Math.round(defaultKm * activeRate)));
+            }
           }
         }
       }
@@ -177,7 +202,7 @@ export const CartScreen: React.FC<CartScreenProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [currentShop?.id, userCoords?.lat, userCoords?.lng, userToken]);
+  }, [currentShop?.id, (currentShop as any)?._id, userCoords?.lat, userCoords?.lng, userToken]);
 
   const uniqueShopNames = Array.from(
     new Set(items.map(it => it.shopName).filter(Boolean) as string[])
@@ -249,7 +274,7 @@ export const CartScreen: React.FC<CartScreenProps> = ({
       {/* Screen Header */}
       <View style={[styles.navHeader, { paddingTop: Platform.OS === 'android' ? Math.max(insets.top, 8) : 4 }]}>
         <TouchableOpacity
-          onPress={onContinueShopping}
+          onPress={onBack || onContinueShopping}
           style={styles.backBtn}
           accessibilityRole="button"
           accessibilityLabel="Back to shopping"
@@ -321,6 +346,17 @@ export const CartScreen: React.FC<CartScreenProps> = ({
               </View>
             )}
 
+            {/* Out of 20km Delivery Zone Warning Banner */}
+            {Boolean(outOfZoneMessage) && (
+              <View style={styles.closedWarningBanner}>
+                <Icon name="location-outline" size={20} color="#DC2626" style={{ marginRight: 10, marginTop: 2 }} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.closedWarningTitle}>Outside Delivery Zone</Text>
+                  <Text style={styles.closedWarningBody}>{outOfZoneMessage}</Text>
+                </View>
+              </View>
+            )}
+
             {/* Shop Operating Status Warning Banner */}
             {isShopClosed && (
               <View style={styles.closedWarningBanner}>
@@ -344,7 +380,7 @@ export const CartScreen: React.FC<CartScreenProps> = ({
 
               {items.map(item => (
                 <CartItemRow
-                  key={`cart-item-${item.productId}`}
+                  key={`cart-item-${item.productId}::${item.colorName || ''}::${item.variantLabel || ''}`}
                   item={item}
                   onIncrement={onIncrement}
                   onDecrement={onDecrement}
@@ -381,9 +417,11 @@ export const CartScreen: React.FC<CartScreenProps> = ({
             subtotal={subtotal}
             deliveryFee={deliveryFee}
             deliveryDistanceKm={deliveryDistanceKm}
+            deliveryRatePerKm={ratePerKm}
+            isFixedDeliveryFee={isFixedDeliveryFee}
             isSubmitting={isSubmitting}
-            disabled={Boolean(isShopClosed)}
-            disabledMessage={shopClosedMessage}
+            disabled={Boolean(isShopClosed || outOfZoneMessage)}
+            disabledMessage={outOfZoneMessage || shopClosedMessage}
             onProceedToCheckout={handleCheckoutPress}
           />
         </View>

@@ -7,11 +7,10 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   Alert,
-  SafeAreaView,
   StatusBar,
   Platform,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import {
   shopDiscoveryService,
@@ -41,7 +40,7 @@ export interface ShoppingSlipScreenProps {
 export const ShoppingSlipScreen: React.FC<ShoppingSlipScreenProps> = ({
   userToken,
   initialShop,
-  availableShops = [],
+  availableShops,
   currentAddress = '',
   currentCoords = null,
   onBack,
@@ -49,10 +48,19 @@ export const ShoppingSlipScreen: React.FC<ShoppingSlipScreenProps> = ({
   onViewMySlips,
 }) => {
   const insets = useSafeAreaInsets();
+  const topInset = Math.max(
+    insets.top,
+    Platform.OS === 'android' ? (StatusBar.currentHeight || 28) : 0
+  );
+
+  const initialShopsList = React.useMemo(
+    () => (Array.isArray(availableShops) ? availableShops : []),
+    [availableShops]
+  );
 
   const [selectedImage, setSelectedImage] = useState<PickedImageResult | null>(null);
   const [selectedShop, setSelectedShop] = useState<ShopItemData | null>(
-    initialShop || (availableShops.length === 1 ? availableShops[0] : null)
+    initialShop || (initialShopsList.length === 1 ? initialShopsList[0] : null)
   );
   const [notes, setNotes] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -60,50 +68,66 @@ export const ShoppingSlipScreen: React.FC<ShoppingSlipScreenProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Fallback default coordinates if user hasn't granted GPS (Darrang, Assam center)
-  const resolvedCoords = currentCoords || { lat: 26.4385, lng: 92.0354 };
+  const resolvedLat = currentCoords?.lat ?? 26.4385;
+  const resolvedLng = currentCoords?.lng ?? 92.0354;
+  const resolvedCoords = { lat: resolvedLat, lng: resolvedLng };
   const resolvedAddress = currentAddress || 'Delivery Address (Current Location)';
 
+  const hasInitialAvailableShops = initialShopsList.length > 0;
   const [shopsList, setShopsList] = useState<ShopItemData[]>(
-    availableShops && availableShops.length > 0 ? availableShops : JESFI_FALLBACK_SHOPS
+    hasInitialAvailableShops ? initialShopsList : []
   );
+  const [isLoadingShops, setIsLoadingShops] = useState<boolean>(!hasInitialAvailableShops);
 
   React.useEffect(() => {
     if (!initialShop && !selectedShop && shopsList.length > 0) {
-      setSelectedShop(shopsList[0]);
+      const firstOpenShop =
+        shopsList.find((s) => s.isActive !== false && s.isAcceptingOrders !== false) ||
+        shopsList[0];
+      setSelectedShop(firstOpenShop);
     }
   }, [initialShop, selectedShop, shopsList]);
 
   React.useEffect(() => {
-    if (!availableShops || availableShops.length === 0) {
-      shopDiscoveryService
-        .getActiveTowns()
-        .then((towns) => {
-          const resolvedTown =
-            shopDiscoveryService.resolveTownForCoordinates(
-              resolvedCoords.lat,
-              resolvedCoords.lng,
-              towns
-            ) || (towns && towns[0]);
-
-          if (resolvedTown && (resolvedTown.id || resolvedTown._id)) {
-            const tId = resolvedTown.id || resolvedTown._id || '';
-            return shopDiscoveryService.getNearbyShops({
-              townId: tId,
-              lat: resolvedCoords.lat,
-              lng: resolvedCoords.lng,
-            });
-          }
-          return [];
-        })
-        .then((shops) => {
-          if (shops && shops.length > 0) {
-            setShopsList(shops);
-            setSelectedShop((prev) => prev || shops[0]);
-          }
-        })
-        .catch(() => {});
+    if (hasInitialAvailableShops) {
+      setShopsList(initialShopsList);
+      setIsLoadingShops(false);
+      return;
     }
-  }, [availableShops, resolvedCoords]);
+
+    let cancelled = false;
+    setIsLoadingShops(true);
+
+    shopDiscoveryService
+      .getNearbyShops({
+        lat: resolvedLat,
+        lng: resolvedLng,
+      })
+      .then((shops) => {
+        if (cancelled) return;
+        const resolved = Array.isArray(shops) && shops.length > 0 ? shops : JESFI_FALLBACK_SHOPS;
+        setShopsList(resolved);
+        setSelectedShop((prev) => {
+          if (prev) return prev;
+          return (
+            resolved.find((s) => s.isActive !== false && s.isAcceptingOrders !== false) ||
+            resolved[0] ||
+            null
+          );
+        });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setShopsList((prev) => (prev.length > 0 ? prev : JESFI_FALLBACK_SHOPS));
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingShops(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hasInitialAvailableShops, initialShopsList, resolvedLat, resolvedLng]);
 
   const handleSubmit = async () => {
     if (isSubmitting) return;
@@ -137,7 +161,7 @@ export const ShoppingSlipScreen: React.FC<ShoppingSlipScreenProps> = ({
       // Step 2: Create Shopping Slip record (/api/slips)
       setSubmissionStep('Submitting shopping slip to store...');
       const shopId = selectedShop.id || selectedShop._id || null;
-      const townId = selectedShop.town?.id || null;
+      const townId = selectedShop.town?.id || (selectedShop.town as any)?._id || null;
 
       const createdSlip = await shoppingSlipService.submitShoppingSlip(
         {
@@ -166,11 +190,11 @@ export const ShoppingSlipScreen: React.FC<ShoppingSlipScreenProps> = ({
   };
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={['bottom']}>
       <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
 
-      {/* Screen Header */}
-      <View style={styles.header}>
+      {/* Screen Header — matches app-wide safe-area height */}
+      <View style={[styles.header, { paddingTop: topInset + 10 }]}>
         <TouchableOpacity
           style={styles.backBtn}
           onPress={onBack}
@@ -218,9 +242,9 @@ export const ShoppingSlipScreen: React.FC<ShoppingSlipScreenProps> = ({
           <View style={styles.explainerTextWrap}>
             <Text style={styles.explainerTitle}>How Shopping Slips Work</Text>
             <Text style={styles.explainerBody}>
-              1. Snap or upload your paper list.{'\n'}
-              2. Store checks stock and prepares an itemized quotation.{'\n'}
-              3. Review prices and accept to place your COD order!
+              1. Snap or upload a clear photo of your shopping list.{'\n'}
+              2. Select the fulfilling store in your delivery area.{'\n'}
+              3. Store manager confirms your order and assigns a rider!
             </Text>
           </View>
         </View>
@@ -265,6 +289,7 @@ export const ShoppingSlipScreen: React.FC<ShoppingSlipScreenProps> = ({
               setErrorMessage(null);
             }}
             disabled={isSubmitting}
+            loading={isLoadingShops}
           />
         </View>
 
@@ -336,7 +361,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 16,
-    paddingVertical: 12,
+    paddingBottom: 12,
     borderBottomWidth: 1,
     borderBottomColor: '#F3F4F6',
     backgroundColor: '#FFFFFF',

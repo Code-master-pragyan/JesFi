@@ -9,6 +9,9 @@ module.exports = () => {
     return name !== 'react-native-maps';
   });
 
+  const androidGoogleMapsKey = process.env.GOOGLE_MAPS_ANDROID_API_KEY;
+  const iosGoogleMapsKey = process.env.GOOGLE_MAPS_IOS_API_KEY;
+
   return {
     ...appJson,
     expo: {
@@ -17,16 +20,14 @@ module.exports = () => {
         ...(baseExpo.android || {}),
         config: {
           ...((baseExpo.android && baseExpo.android.config) || {}),
-          googleMaps: {
-            apiKey: process.env.GOOGLE_MAPS_ANDROID_API_KEY,
-          },
+          ...(androidGoogleMapsKey ? { googleMaps: { apiKey: androidGoogleMapsKey } } : {}),
         },
       },
       ios: {
         ...(baseExpo.ios || {}),
         config: {
           ...((baseExpo.ios && baseExpo.ios.config) || {}),
-          googleMapsApiKey: process.env.GOOGLE_MAPS_IOS_API_KEY,
+          ...(iosGoogleMapsKey ? { googleMapsApiKey: iosGoogleMapsKey } : {}),
         },
       },
       plugins: filteredPlugins,

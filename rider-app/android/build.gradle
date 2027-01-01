@@ -24,7 +24,7 @@ allprojects {
 subprojects { sub ->
   sub.plugins.withId("com.android.library") {
     try {
-      sub.android.externalNativeBuild.cmake.buildStagingDirectory = new File("C:/jesfi-cxx/r-${sub.name}")
+      sub.android.externalNativeBuild.cmake.buildStagingDirectory = new File("D:/JesFi-CMake/rider/${sub.name}")
     } catch (Exception ignored) {}
   }
 }

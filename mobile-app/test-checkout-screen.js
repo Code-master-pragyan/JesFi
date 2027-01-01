@@ -309,17 +309,18 @@ async function runTests() {
            'Must disclaim server verification of inventory and fees');
   });
 
-  // 6. Payment Method — COD Only Policy
-  console.log('\n--- 6. Payment Method (Cash on Delivery Only) ---');
-  it('CheckoutPaymentMethod strictly renders Cash on Delivery (COD)', () => {
-    assert(paymentMethodSrc.includes('Cash on Delivery (COD)'), 'Payment title must be Cash on Delivery (COD)');
-    assert(paymentMethodSrc.includes('SELECTED'), 'Payment card must show SELECTED indicator');
+  // 6. Payment Method — UPI (Razorpay) & Cash on Delivery (COD)
+  console.log('\n--- 6. Payment Method (UPI + COD Policy) ---');
+  it('CheckoutPaymentMethod supports both UPI (Razorpay) and Cash on Delivery (COD) with selection state', () => {
+    assert(paymentMethodSrc.includes('Cash on Delivery'), 'Payment option must include Cash on Delivery');
+    assert(paymentMethodSrc.includes('UPI'), 'Payment option must include UPI');
+    assert(paymentMethodSrc.includes('paymentCardSelected') && paymentMethodSrc.includes('isCodSelected'), 'Must render distinct active selection styling');
   });
 
-  it('CheckoutPaymentMethod does NOT include online gateways or card inputs', () => {
-    assert(!paymentMethodSrc.toLowerCase().includes('razorpay'), 'No Razorpay online payment');
-    assert(!paymentMethodSrc.toLowerCase().includes('stripe'), 'No Stripe online payment');
-    assert(!paymentMethodSrc.toLowerCase().includes('credit card'), 'No credit card input');
+  it('CheckoutPaymentMethod relies securely on Razorpay/COD without raw card input fields', () => {
+    assert(paymentMethodSrc.includes('Razorpay'), 'Integrates Razorpay UPI flow');
+    assert(!paymentMethodSrc.toLowerCase().includes('cvv'), 'Never collects raw card CVV locally');
+    assert(!paymentMethodSrc.toLowerCase().includes('credit card'), 'No raw credit card input');
   });
 
   // 7. Place Order Button & Duplicate Submission Lock

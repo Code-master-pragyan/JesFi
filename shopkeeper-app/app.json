@@ -1,0 +1,62 @@
+{
+  "expo": {
+    "name": "JesFi Shopkeeper",
+    "slug": "jesfi-shopkeeper",
+    "version": "1.0.3",
+    "icon": "./assets/branding/icon.png",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": false,
+    "splash": {
+      "image": "./assets/branding/jesfi-logo.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#FFE500"
+    },
+    "android": {
+      "package": "com.jesfi.shopkeeper",
+      "versionCode": 4,
+      "googleServicesFile": "./google-services.json",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/branding/adaptive-icon.png",
+        "backgroundColor": "#FFD413"
+      },
+      "splash": {
+        "image": "./assets/branding/jesfi-logo.png",
+        "resizeMode": "contain",
+        "backgroundColor": "#FFE500"
+      },
+      "permissions": [
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.VIBRATE",
+        "android.permission.WAKE_LOCK",
+        "android.permission.RECEIVE_BOOT_COMPLETED"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#FFE500",
+          "image": "./assets/branding/jesfi-logo.png",
+          "imageWidth": 200
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/branding/jesfi-logo.png",
+          "color": "#FFE500",
+          "sounds": [
+            "./assets/sounds/order_ring.wav"
+          ]
+        }
+      ]
+    ],
+    "owner": "pragyan007",
+    "extra": {
+      "eas": {
+        "projectId": "55e42204-a986-4900-9086-62cd97414af3"
+      }
+    }
+  }
+}

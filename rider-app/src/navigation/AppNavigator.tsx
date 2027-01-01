@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { View, StyleSheet, TouchableOpacity, Text, ActivityIndicator } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -7,6 +7,7 @@ import { Header } from '../design-system/Header';
 import { useAuth } from '../context/AuthContext';
 import { LoginScreen } from '../features/auth/LoginScreen';
 import { RiderDashboardScreen } from '../features/dashboard/RiderDashboardScreen';
+import { DeliveredHistoryScreen } from '../features/deliveries/DeliveredHistoryScreen';
 import { DeliveryDetailsScreen } from '../features/deliveries/DeliveryDetailsScreen';
 import { ProfileScreen } from '../features/profile/ProfileScreen';
 import { RiderNotificationsScreen } from '../features/notifications/RiderNotificationsScreen';
@@ -15,8 +16,10 @@ import {
   subscribeToRiderNotificationTaps,
 } from '../services/riderNotificationService';
 import riderSocketService from '../services/riderSocketService';
+import riderLocationService from '../services/riderLocationService';
+import { BackgroundLocationDisclosureModal } from '../components/BackgroundLocationDisclosureModal';
 
-export type ActiveTab = 'dashboard' | 'profile' | 'notifications';
+export type ActiveTab = 'dashboard' | 'history' | 'profile' | 'notifications';
 
 export const AppNavigator: React.FC = () => {
   const { isAuthenticated, isLoading, user } = useAuth();
@@ -25,6 +28,53 @@ export const AppNavigator: React.FC = () => {
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [dashboardVersion, setDashboardVersion] = useState<number>(0);
   const [unreadCount, setUnreadCount] = useState<number>(0);
+  const [bgDisclosureVisible, setBgDisclosureVisible] = useState<boolean>(false);
+  const bgDisclosureResolverRef = useRef<((allowed: boolean) => void) | null>(null);
+
+  useEffect(() => {
+    const unregister = riderLocationService.registerBackgroundDisclosurePresenter(() => {
+      return new Promise<boolean>((resolve) => {
+        if (bgDisclosureResolverRef.current) {
+          bgDisclosureResolverRef.current(false);
+        }
+        bgDisclosureResolverRef.current = resolve;
+        setBgDisclosureVisible(true);
+      });
+    });
+
+    return () => {
+      unregister();
+      if (bgDisclosureResolverRef.current) {
+        bgDisclosureResolverRef.current(false);
+        bgDisclosureResolverRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setBgDisclosureVisible(false);
+      if (bgDisclosureResolverRef.current) {
+        bgDisclosureResolverRef.current(false);
+        bgDisclosureResolverRef.current = null;
+      }
+      riderLocationService.resetBackgroundDisclosureSession();
+    }
+  }, [isAuthenticated]);
+
+  const handleDeclineBackgroundDisclosure = () => {
+    setBgDisclosureVisible(false);
+    const resolve = bgDisclosureResolverRef.current;
+    bgDisclosureResolverRef.current = null;
+    resolve?.(false);
+  };
+
+  const handleAllowBackgroundDisclosure = () => {
+    setBgDisclosureVisible(false);
+    const resolve = bgDisclosureResolverRef.current;
+    bgDisclosureResolverRef.current = null;
+    resolve?.(true);
+  };
 
   useEffect(() => {
     if (!isAuthenticated || !user) {
@@ -64,18 +114,25 @@ export const AppNavigator: React.FC = () => {
   // 3. Drill-down: Delivery Details Screen
   if (selectedOrderId) {
     return (
-      <SafeAreaView style={styles.container}>
-        <DeliveryDetailsScreen
-          orderId={selectedOrderId}
-          onBack={() => {
-            setSelectedOrderId(null);
-            setDashboardVersion((v) => v + 1);
-          }}
-          onOrderUpdated={() => {
-            setDashboardVersion((v) => v + 1);
-          }}
+      <>
+        <SafeAreaView style={styles.container}>
+          <DeliveryDetailsScreen
+            orderId={selectedOrderId}
+            onBack={() => {
+              setSelectedOrderId(null);
+              setDashboardVersion((v) => v + 1);
+            }}
+            onOrderUpdated={() => {
+              setDashboardVersion((v) => v + 1);
+            }}
+          />
+        </SafeAreaView>
+        <BackgroundLocationDisclosureModal
+          visible={bgDisclosureVisible}
+          onAllow={handleAllowBackgroundDisclosure}
+          onDecline={handleDeclineBackgroundDisclosure}
         />
-      </SafeAreaView>
+      </>
     );
   }
 
@@ -84,6 +141,8 @@ export const AppNavigator: React.FC = () => {
     switch (activeTab) {
       case 'notifications':
         return 'Notifications';
+      case 'history':
+        return 'Delivered History';
       case 'profile':
         return 'Partner Profile';
       case 'dashboard':
@@ -96,6 +155,8 @@ export const AppNavigator: React.FC = () => {
     switch (activeTab) {
       case 'notifications':
         return 'Dispatch & Delivery Alerts';
+      case 'history':
+        return 'Completed Orders & +5 Pts Rewards';
       case 'profile':
         return 'Account & Station Details';
       case 'dashboard':
@@ -105,7 +166,8 @@ export const AppNavigator: React.FC = () => {
   };
 
   return (
-    <SafeAreaView style={styles.container}>
+    <>
+      <SafeAreaView style={styles.container}>
       {/* Dynamic Screen Header */}
       <Header
         title={getHeaderTitle()}
@@ -153,6 +215,12 @@ export const AppNavigator: React.FC = () => {
             onSelectOrder={(orderId) => setSelectedOrderId(orderId)}
           />
         )}
+        {activeTab === 'history' && (
+          <DeliveredHistoryScreen
+            key={`history-${dashboardVersion}`}
+            onSelectOrder={(orderId) => setSelectedOrderId(orderId)}
+          />
+        )}
         {activeTab === 'profile' && <ProfileScreen />}
         {activeTab === 'notifications' && (
           <RiderNotificationsScreen
@@ -185,6 +253,7 @@ export const AppNavigator: React.FC = () => {
               color={activeTab === 'dashboard' ? colors.charcoal : colors.textSecondary}
             />
             <Text
+              numberOfLines={1}
               style={[
                 styles.tabLabel,
                 activeTab === 'dashboard' && styles.tabLabelActive,
@@ -195,7 +264,39 @@ export const AppNavigator: React.FC = () => {
           </View>
         </TouchableOpacity>
 
-        {/* Tab 2: Profile */}
+        {/* Tab 2: Delivered History */}
+        <TouchableOpacity
+          style={styles.tabItem}
+          onPress={() => setActiveTab('history')}
+          activeOpacity={0.8}
+          accessibilityRole="tab"
+          accessibilityLabel="Delivered History Tab"
+          accessibilityState={{ selected: activeTab === 'history' }}
+        >
+          <View
+            style={[
+              styles.tabCapsule,
+              activeTab === 'history' && styles.tabCapsuleActive,
+            ]}
+          >
+            <Ionicons
+              name={activeTab === 'history' ? 'checkmark-done-circle' : 'checkmark-done-circle-outline'}
+              size={20}
+              color={activeTab === 'history' ? colors.charcoal : colors.textSecondary}
+            />
+            <Text
+              numberOfLines={1}
+              style={[
+                styles.tabLabel,
+                activeTab === 'history' && styles.tabLabelActive,
+              ]}
+            >
+              History
+            </Text>
+          </View>
+        </TouchableOpacity>
+
+        {/* Tab 3: Profile */}
         <TouchableOpacity
           style={styles.tabItem}
           onPress={() => setActiveTab('profile')}
@@ -216,6 +317,7 @@ export const AppNavigator: React.FC = () => {
               color={activeTab === 'profile' ? colors.charcoal : colors.textSecondary}
             />
             <Text
+              numberOfLines={1}
               style={[
                 styles.tabLabel,
                 activeTab === 'profile' && styles.tabLabelActive,
@@ -227,6 +329,12 @@ export const AppNavigator: React.FC = () => {
         </TouchableOpacity>
       </View>
     </SafeAreaView>
+    <BackgroundLocationDisclosureModal
+      visible={bgDisclosureVisible}
+      onAllow={handleAllowBackgroundDisclosure}
+      onDecline={handleDeclineBackgroundDisclosure}
+    />
+  </>
   );
 };
 
@@ -269,8 +377,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 7,
-    paddingHorizontal: 22,
+    gap: 5,
+    paddingHorizontal: 14,
     paddingVertical: 9,
     borderRadius: 999,
     overflow: 'hidden',

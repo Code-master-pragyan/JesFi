@@ -35,6 +35,7 @@ export interface HomeSearchBarProps {
   onSubmit?: () => void;
   onPress?: () => void;
   placeholder?: string;
+  isVisible?: boolean;
   style?: ViewStyle;
 }
 
@@ -49,6 +50,7 @@ export const HomeSearchBar: React.FC<HomeSearchBarProps> = ({
   onSubmit,
   onPress,
   placeholder = 'Search groceries',
+  isVisible = true,
   style
 }) => {
   const [displayedText, setDisplayedText] = useState('');
@@ -60,7 +62,7 @@ export const HomeSearchBar: React.FC<HomeSearchBarProps> = ({
 
   const tick = useCallback(() => {
     // Stop animating if user has typed something or the input is focused
-    if (isFocusedRef.current || (value && value.length > 0)) return;
+    if (!isVisible || isFocusedRef.current || (value && value.length > 0)) return;
 
     const currentWord = ROTATING_CATEGORIES[wordIndexRef.current];
 
@@ -92,15 +94,19 @@ export const HomeSearchBar: React.FC<HomeSearchBarProps> = ({
         timerRef.current = setTimeout(tick, ERASING_SPEED);
       }
     }
-  }, [value]);
+  }, [isVisible, value]);
 
   useEffect(() => {
-    // Start the animation loop
+    if (!isVisible) {
+      if (timerRef.current) clearTimeout(timerRef.current);
+      return;
+    }
+    // Start the animation loop when visible
     timerRef.current = setTimeout(tick, 600);
     return () => {
       if (timerRef.current) clearTimeout(timerRef.current);
     };
-  }, [tick]);
+  }, [isVisible, tick]);
 
   // When user clears input and blurs, restart animation
   const handleFocus = () => {
@@ -159,6 +165,7 @@ export const HomeSearchBar: React.FC<HomeSearchBarProps> = ({
           onBlur={handleBlur}
           placeholder=""
           editable={!onPress}
+          pointerEvents={onPress ? 'none' : 'auto'}
           returnKeyType="search"
           selectionColor={BRAND_COLORS.charcoal}
           style={[

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -9,10 +9,10 @@ import {
   RefreshControl,
   Image,
   Alert,
-  SafeAreaView,
+  Platform,
   StatusBar,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import {
   shoppingSlipService,
@@ -20,6 +20,7 @@ import {
   getSlipStatusMeta,
 } from '../../services/shoppingSlipService';
 import { formatSlipDate } from './components/ShoppingSlipCard';
+import { optimizeCloudinaryImageUrl } from '../../utils/mediaUrl';
 
 export interface ShoppingSlipDetailsScreenProps {
   slipId: string;
@@ -39,11 +40,26 @@ export const ShoppingSlipDetailsScreen: React.FC<ShoppingSlipDetailsScreenProps>
   onSlipUpdated,
 }) => {
   const insets = useSafeAreaInsets();
+  const topInset = Math.max(
+    insets.top,
+    Platform.OS === 'android' ? (StatusBar.currentHeight || 28) : 0
+  );
   const [slip, setSlip] = useState<ShoppingSlipData | null>(initialSlipData || null);
   const [isLoading, setIsLoading] = useState<boolean>(!initialSlipData);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [isProcessingAction, setIsProcessingAction] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const onSlipUpdatedRef = useRef(onSlipUpdated);
+  onSlipUpdatedRef.current = onSlipUpdated;
+  const hasSlipRef = useRef<boolean>(Boolean(initialSlipData));
+  const isMountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const loadDetails = useCallback(
     async (isPullToRefresh = false) => {
@@ -54,23 +70,28 @@ export const ShoppingSlipDetailsScreen: React.FC<ShoppingSlipDetailsScreenProps>
 
       if (isPullToRefresh) {
         setIsRefreshing(true);
-      } else if (!slip) {
+      } else if (!hasSlipRef.current) {
         setIsLoading(true);
       }
       setErrorMessage(null);
 
       try {
         const data = await shoppingSlipService.fetchSlipDetails(slipId, userToken);
+        if (!isMountedRef.current) return;
+        hasSlipRef.current = Boolean(data);
         setSlip(data);
-        onSlipUpdated?.(data);
+        onSlipUpdatedRef.current?.(data);
       } catch (err: any) {
+        if (!isMountedRef.current) return;
         setErrorMessage(err.message || 'Failed to load shopping slip details.');
       } finally {
-        setIsLoading(false);
-        setIsRefreshing(false);
+        if (isMountedRef.current) {
+          setIsLoading(false);
+          setIsRefreshing(false);
+        }
       }
     },
-    [slipId, userToken, slip, onSlipUpdated]
+    [slipId, userToken]
   );
 
   useEffect(() => {
@@ -142,17 +163,49 @@ export const ShoppingSlipDetailsScreen: React.FC<ShoppingSlipDetailsScreenProps>
     );
   };
 
+  const handleCancelActiveSlip = () => {
+    if (!slip || isProcessingAction) return;
+    Alert.alert(
+      'Cancel Shopping Slip',
+      'Are you sure you want to cancel this shopping slip?',
+      [
+        { text: 'No', style: 'cancel' },
+        {
+          text: 'Yes, Cancel',
+          style: 'destructive',
+          onPress: async () => {
+            setIsProcessingAction(true);
+            try {
+              await shoppingSlipService.cancelSlip(
+                slip._id || slip.id || slipId,
+                'Cancelled by customer',
+                userToken
+              );
+              Alert.alert('Cancelled', 'Your shopping slip has been cancelled.');
+              loadDetails(true);
+            } catch (err: any) {
+              Alert.alert('Error', err.message || 'Failed to cancel shopping slip.');
+            } finally {
+              setIsProcessingAction(false);
+            }
+          },
+        },
+      ]
+    );
+  };
+
   const statusMeta = slip ? getSlipStatusMeta(slip.status) : null;
   const shortId = slip ? (slip._id || slip.id || '').slice(-6).toUpperCase() : '';
   const isQuoted = slip?.status === 'quoted';
+  const isCancellable = slip?.status === 'submitted' || slip?.status === 'reviewing';
   const isConverted = slip?.status === 'converted' || slip?.status === 'accepted';
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={['bottom']}>
       <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
 
       {/* Screen Header */}
-      <View style={styles.header}>
+      <View style={[styles.header, { paddingTop: topInset + 10 }]}>
         <TouchableOpacity
           style={styles.backBtn}
           onPress={onBack}
@@ -264,7 +317,7 @@ export const ShoppingSlipDetailsScreen: React.FC<ShoppingSlipDetailsScreenProps>
             {slip.imageUrl ? (
               <View style={styles.imageViewer}>
                 <Image
-                  source={{ uri: slip.imageUrl }}
+                  source={{ uri: optimizeCloudinaryImageUrl(slip.imageUrl, 900) }}
                   style={styles.fullImage}
                   resizeMode="contain"
                 />
@@ -358,6 +411,27 @@ export const ShoppingSlipDetailsScreen: React.FC<ShoppingSlipDetailsScreenProps>
               {slip.deliveryAddress?.address || 'Your saved delivery address'}
             </Text>
           </View>
+
+          {isCancellable && (
+            <TouchableOpacity
+              onPress={handleCancelActiveSlip}
+              disabled={isProcessingAction}
+              activeOpacity={0.8}
+              style={{
+                marginTop: 10,
+                paddingVertical: 13,
+                borderRadius: 12,
+                borderWidth: 1,
+                borderColor: '#FECACA',
+                backgroundColor: '#FEF2F2',
+                alignItems: 'center',
+              }}
+            >
+              <Text style={{ color: '#DC2626', fontSize: 14, fontWeight: '800' }}>
+                {isProcessingAction ? 'Cancelling...' : 'Cancel Shopping Slip'}
+              </Text>
+            </TouchableOpacity>
+          )}
         </ScrollView>
       ) : null}
 

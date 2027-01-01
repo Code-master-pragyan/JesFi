@@ -68,14 +68,14 @@ tsFiles.forEach(file => {
 console.log('\n--- 3. Showcase Banner Component & Collapse Logic ---');
 const bannerSrc = fs.readFileSync(path.join(componentsDir, 'HomepageShowcaseBanner.tsx'), 'utf8');
 
-it('HomepageShowcaseBanner completely collapses (returns null) when banner is missing, inactive or error', () => {
-  assert(bannerSrc.includes('if (!banner || !banner.imageUrl || hasError)'), 'Must check banner existence');
+it('HomepageShowcaseBanner completely collapses (returns null) when slides are empty', () => {
+  assert(bannerSrc.includes('if (slides.length === 0)'), 'Must check empty slides array');
   assert(bannerSrc.includes('return null'), 'Must return null to collapse space');
 });
 
-it('HomepageShowcaseBanner supports dynamic aspect ratio respecting uploaded creative dimensions', () => {
+it('HomepageShowcaseBanner supports configured aspectRatio framing cleanly', () => {
   assert(bannerSrc.includes('aspectRatio'), 'Must support aspect ratio');
-  assert(bannerSrc.includes('banner.aspectRatio'), 'Must respect banner.aspectRatio');
+  assert(bannerSrc.includes('DEFAULT_ASPECT_RATIO') && bannerSrc.includes('containerWidth / aspectRatio'), 'Must compute banner height proportionally');
 });
 
 it('HomepageShowcaseBanner includes subtle image loading placeholder to prevent layout jumps', () => {
@@ -83,10 +83,9 @@ it('HomepageShowcaseBanner includes subtle image loading placeholder to prevent 
   assert(bannerSrc.includes('loadingPlaceholder'), 'loadingPlaceholder style missing');
 });
 
-it('HomepageShowcaseBanner provides edge-to-edge full width layout touching category line and red offers', () => {
-  assert(bannerSrc.includes("width: '100%'"), 'Should occupy 100% full width');
-  assert(bannerSrc.includes('paddingHorizontal: 0'), 'paddingHorizontal must be 0 for edge-to-edge');
-  assert(bannerSrc.includes('cardContainer'), 'cardContainer style missing');
+it('HomepageShowcaseBanner provides full-width layout without outer horizontal clipping', () => {
+  assert(bannerSrc.includes("width: '100%'") || bannerSrc.includes('containerWidth'), 'Should occupy full container width');
+  assert(bannerSrc.includes('carouselContainer'), 'carouselContainer style missing');
 });
 
 // 4. HomeScreen Layout & Replacement of WelcomeHeading
@@ -98,17 +97,17 @@ it('HomeScreen imports and mounts HomepageShowcaseBanner', () => {
   assert(homeSrc.includes('<HomepageShowcaseBanner'), 'HomepageShowcaseBanner JSX element missing');
 });
 
-it('HomeScreen places HomepageShowcaseBanner immediately above OffersSection in the exact former Welcome slot', () => {
+it('HomeScreen places HomepageShowcaseBanner immediately below the sticky category rail and above ProductSectionFoundation', () => {
   const bannerIndex = homeSrc.indexOf('<HomepageShowcaseBanner');
-  const offersIndex = homeSrc.indexOf('<OffersSection');
+  const feedIndex = homeSrc.indexOf('<ProductSectionFoundation');
   const stickyHeaderIndex = homeSrc.indexOf('stickyHeaderContainer');
 
   assert(bannerIndex > -1, 'HomepageShowcaseBanner must be present');
-  assert(offersIndex > -1, 'OffersSection must be present');
+  assert(feedIndex > -1, 'ProductSectionFoundation must be present');
   assert(stickyHeaderIndex > -1, 'stickyHeaderContainer must be present');
 
   assert(bannerIndex > stickyHeaderIndex, 'Showcase banner must appear after the sticky category rail');
-  assert(bannerIndex < offersIndex, 'Showcase banner must appear immediately above OffersSection');
+  assert(bannerIndex < feedIndex, 'Showcase banner must appear above product discovery section');
 });
 
 it('HomeScreen has removed WelcomeHeading from active layout rendering', () => {

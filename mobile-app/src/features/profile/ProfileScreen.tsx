@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
+  Alert,
   View,
   Text,
   StyleSheet,
@@ -7,6 +8,7 @@ import {
   RefreshControl,
   StatusBar,
 } from 'react-native';
+import { request } from '../../services/api';
 import { useTheme } from '../../design-system/theme/ThemeContext';
 import { ProfileHeader } from './components/ProfileHeader';
 import { AccountInformation } from './components/AccountInformation';
@@ -36,6 +38,7 @@ export interface ProfileScreenProps {
   onNavigateToShoppingSlips?: () => void;
   onUploadShoppingSlip?: () => void;
   onLogout: () => void;
+  onDeleteAccount?: () => Promise<void> | void;
 }
 
 export const ProfileScreen: React.FC<ProfileScreenProps> = ({
@@ -49,6 +52,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   onNavigateToShoppingSlips,
   onUploadShoppingSlip,
   onLogout,
+  onDeleteAccount,
 }) => {
   const { theme, isDark } = useTheme();
 
@@ -56,6 +60,58 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   const [loadingCoins, setLoadingCoins] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [showLogoutModal, setShowLogoutModal] = useState(false);
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
+
+  const handleDeleteAccountPress = () => {
+    if (!token) {
+      Alert.alert('Sign In Required', 'Please sign in to delete your account.');
+      return;
+    }
+
+    Alert.alert(
+      'Delete Account?',
+      'This will permanently delete your personal profile, saved addresses, and push notification settings. Order invoices are anonymized for legal compliance.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Continue',
+          style: 'destructive',
+          onPress: () => {
+            Alert.alert(
+              'Confirm Permanent Deletion',
+              'Are you absolutely sure? This action cannot be undone.',
+              [
+                { text: 'Keep Account', style: 'cancel' },
+                {
+                  text: 'Permanently Delete',
+                  style: 'destructive',
+                  onPress: async () => {
+                    if (isDeletingAccount) return;
+                    setIsDeletingAccount(true);
+                    try {
+                      if (onDeleteAccount) {
+                        await onDeleteAccount();
+                      } else {
+                        await request('/auth/me', { method: 'DELETE' }, token);
+                        onLogout();
+                      }
+                    } catch (err: any) {
+                      Alert.alert(
+                        'Unable to Delete Account',
+                        err?.message || 'Please complete any active orders and try again.'
+                      );
+                    } finally {
+                      setIsDeletingAccount(false);
+                    }
+                  },
+                },
+              ]
+            );
+          },
+        },
+      ]
+    );
+  };
 
   const refreshCoinBalance = useCallback(async () => {
     if (!token) return;
@@ -186,7 +242,19 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
             testID="menu-your-address"
           />
 
-          {/* 4. Log out */}
+          {/* 4. Delete Account (Play Store Compliance) */}
+          {Boolean(token) && (
+            <ProfileMenuItem
+              iconName="trash-outline"
+              label={isDeletingAccount ? 'Deleting Account...' : 'Delete Account'}
+              onPress={handleDeleteAccountPress}
+              isDestructive
+              showChevron={false}
+              testID="menu-delete-account"
+            />
+          )}
+
+          {/* 5. Log out */}
           <ProfileMenuItem
             iconName="log-out-outline"
             label="Log out"

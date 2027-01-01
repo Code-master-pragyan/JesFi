@@ -117,8 +117,16 @@ it('Products requested with sort distance_asc for nearest-store-first ordering',
 
 it('Backend implements deterministic distance tie-breaker using product name and _id', () => {
   assert(backendSrc.includes('distA - distB'), 'Backend must sort by distance first');
-  assert(backendSrc.includes('(a.product.name || \'\').localeCompare(b.product.name || \'\')'), 'Must use product name as secondary tie-breaker');
-  assert(backendSrc.includes('String(a.product._id).localeCompare(String(b.product._id))'), 'Must use product ID as tertiary tie-breaker');
+  assert(
+    backendSrc.includes("(a.product.name || '').localeCompare(b.product.name || '')") ||
+      backendSrc.includes('a.name.localeCompare(b.name)'),
+    'Must use product name as secondary tie-breaker'
+  );
+  assert(
+    backendSrc.includes('String(a.product._id).localeCompare(String(b.product._id))') ||
+      backendSrc.includes('String(a._id).localeCompare(String(b._id))'),
+    'Must use product ID as tertiary tie-breaker'
+  );
 });
 
 it('Separate shop listings preserved: product ID, shop ID, stock, price, distance', () => {

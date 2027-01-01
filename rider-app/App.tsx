@@ -8,6 +8,7 @@ import { AuthProvider } from './src/context/AuthContext';
 import { AppNavigator } from './src/navigation/AppNavigator';
 import { CUSTOM_FONT_MAP } from './src/design-system/fonts';
 import { DevDiagnosticsBanner } from './src/components/DevDiagnosticsBanner';
+import { ErrorBoundary } from './src/components/ErrorBoundary';
 
 // Prevent native splash screen from auto-hiding until custom fonts are loaded
 ExpoSplashScreen.preventAutoHideAsync().catch(() => {});
@@ -33,14 +34,16 @@ export default function App() {
   }
 
   return (
-    <SafeAreaProvider>
-      <AuthProvider>
-        <StatusBar style="dark" backgroundColor="#FFFFFF" />
-        <View style={{ flex: 1 }}>
-          <AppNavigator />
-          <DevDiagnosticsBanner fontsLoaded={fontsLoaded} fontError={fontError} />
-        </View>
-      </AuthProvider>
-    </SafeAreaProvider>
+    <ErrorBoundary>
+      <SafeAreaProvider>
+        <AuthProvider>
+          <StatusBar style="dark" backgroundColor="#FFFFFF" />
+          <View style={{ flex: 1 }}>
+            <AppNavigator />
+            <DevDiagnosticsBanner fontsLoaded={fontsLoaded} fontError={fontError} />
+          </View>
+        </AuthProvider>
+      </SafeAreaProvider>
+    </ErrorBoundary>
   );
 }

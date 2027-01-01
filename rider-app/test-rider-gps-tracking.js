@@ -51,6 +51,7 @@ assert(
   'Endpoint enforces authentication and rider role check'
 );
 assert(
+  ordersRouteContent.includes('updateRiderLocation(orderId, req.user._id, { lat, lng, timestamp, heading, speed })') ||
   ordersRouteContent.includes('updateRiderLocation(orderId, req.user._id, { lat, lng })'),
   'Endpoint delegates to authoritative updateRiderLocation service with req.user._id'
 );
@@ -61,7 +62,7 @@ assert(fs.existsSync(locationServicePath), 'backend/src/services/location.js exi
 const locationServiceContent = fs.readFileSync(locationServicePath, 'utf8');
 
 assert(
-  locationServiceContent.includes('!order.rider.equals(riderUserId)'),
+  locationServiceContent.includes('String(order.rider) !== String(riderUserId)') || locationServiceContent.includes('!order.rider.equals(riderUserId)'),
   'Service strictly rejects riders not assigned to the order (HTTP 403)'
 );
 assert(
@@ -69,15 +70,15 @@ assert(
   'Service restricts location updates strictly to out_for_delivery status (HTTP 400)'
 );
 assert(
-  locationServiceContent.includes('isValidCoordinate(lat, lng)'),
+  locationServiceContent.includes('isValidCoordinate(numLat, numLng)') || locationServiceContent.includes('isValidCoordinate(lat, lng)'),
   'Service validates latitude (-90..90) and longitude (-180..180)'
 );
 assert(
-  locationServiceContent.includes('order.riderLocation = {'),
+  locationServiceContent.includes('const riderLocation = {'),
   'Service persists coordinates and timestamp to order.riderLocation'
 );
 assert(
-  locationServiceContent.includes('emitRiderLocationUpdated(order._id, order.riderLocation)'),
+  locationServiceContent.includes('emitRiderLocationUpdated(order._id, riderLocation'),
   'Service broadcasts live coordinate update to active order room'
 );
 
@@ -99,7 +100,7 @@ assert(
   "Socket.IO restricts 'rider:location_update' to verified rider users"
 );
 assert(
-  socketContent.includes("updateRiderLocation(orderId, user._id, { lat, lng })"),
+  socketContent.includes("updateRiderLocation(orderId, user._id,"),
   "Socket.IO uses authenticated user._id (prevents identity spoofing)"
 );
 assert(
@@ -251,16 +252,90 @@ assert(
   'Tracking stops automatically upon marking order as delivered'
 );
 assert(
-  detailsContent.includes('LIVE GPS BROADCAST'),
-  'Displays live GPS broadcast status banner to rider'
+  detailsContent.includes('LIVE GPS') || detailsContent.includes('liveGpsChip'),
+  'Displays live GPS broadcast status indicator to rider'
 );
 assert(
-  detailsContent.includes('Turn-by-Turn Navigation'),
-  'Renders turn-by-turn navigation card with destination coordinates'
+  detailsContent.includes('<GoogleInAppMap') && detailsContent.includes('shortestRoute'),
+  'Renders embedded GoogleInAppMap card with route distance/ETA'
 );
 assert(
-  detailsContent.includes('Navigate to Customer (Google Maps)'),
-  'Provides prominent 1-tap navigation deep link action'
+  detailsContent.includes('Navigate to Customer') && detailsContent.includes('Navigate to Store'),
+  'Provides prominent 1-tap navigation deep link actions'
+);
+
+// --------------------------------------------------------------------------
+// TEST GROUP 5B: Google Play Background Location Prominent Disclosure
+// --------------------------------------------------------------------------
+console.log('\n--- TEST GROUP 5B: Google Play Background Location Prominent Disclosure ---');
+const disclosureModalPath = path.join(riderDir, 'src', 'components', 'BackgroundLocationDisclosureModal.tsx');
+assert(fs.existsSync(disclosureModalPath), 'BackgroundLocationDisclosureModal.tsx exists');
+const disclosureModalContent = fs.readFileSync(disclosureModalPath, 'utf8');
+
+assert(
+  disclosureModalContent.includes('Background Location Access'),
+  'Disclosure modal renders required title "Background Location Access"'
+);
+assert(
+  disclosureModalContent.includes(
+    'JesFi Rider collects location data to enable real-time delivery tracking, accurate route updates, and nearby order assignments even when the app is closed or not in use.'
+  ),
+  'Disclosure modal contains exact Google Play prominent disclosure body copy'
+);
+assert(
+  disclosureModalContent.includes('title="Not now"') &&
+  disclosureModalContent.includes('title="Allow & Continue"'),
+  'Disclosure modal renders both "Not now" and "Allow & Continue" action buttons'
+);
+assert(
+  disclosureModalContent.includes('onRequestClose={() => {}}') &&
+  !disclosureModalContent.includes('TouchableWithoutFeedback'),
+  'Disclosure modal prevents accidental dismissal by tapping outside or hardware back'
+);
+
+assert(
+  riderLocationContent.includes('getBackgroundPermissionsAsync') &&
+  riderLocationContent.includes('requestBackgroundPermissionsAsync'),
+  'riderLocationService checks background permission before requesting it'
+);
+const reqBgIdx = riderLocationContent.indexOf('requestBackgroundPermissionsAsync');
+const presenterIdx = riderLocationContent.indexOf('this.backgroundDisclosurePresenter');
+assert(
+  presenterIdx !== -1 && reqBgIdx !== -1 && presenterIdx < reqBgIdx,
+  'riderLocationService gates requestBackgroundPermissionsAsync strictly behind Prominent Disclosure presenter'
+);
+
+const appNavPath = path.join(riderDir, 'src', 'navigation', 'AppNavigator.tsx');
+const appNavContent = fs.readFileSync(appNavPath, 'utf8');
+assert(
+  appNavContent.includes('registerBackgroundDisclosurePresenter') &&
+  appNavContent.includes('<BackgroundLocationDisclosureModal'),
+  'AppNavigator mounts BackgroundLocationDisclosureModal and registers presenter globally'
+);
+
+const authCtxContent = fs.readFileSync(authContextPath, 'utf8');
+assert(
+  !authCtxContent.includes('requestBackgroundPermissions'),
+  'AuthContext does NOT auto-request background location on mount or login'
+);
+
+const dashboardPath = path.join(riderDir, 'src', 'features', 'dashboard', 'RiderDashboardScreen.tsx');
+const dashboardContent = fs.readFileSync(dashboardPath, 'utf8');
+assert(
+  dashboardContent.includes('checkPermissions') &&
+  dashboardContent.includes('backgroundGranted') &&
+  dashboardContent.includes('requestBackgroundPermissions'),
+  'RiderDashboardScreen checks background permission on Home screen and prompts disclosure when missing'
+);
+assert(
+  dashboardContent.includes('Enable Background Location') &&
+  dashboardContent.includes('forcePrompt: true'),
+  'RiderDashboardScreen shows Enable Background Location card/button even with No Deliveries Assigned'
+);
+assert(
+  riderLocationContent.includes('backgroundDisclosureAutoPromptedThisSession') &&
+  riderLocationContent.includes('backgroundDisclosureDeclinedThisSession'),
+  'riderLocationService prevents endless disclosure loops on Not now'
 );
 
 // --------------------------------------------------------------------------

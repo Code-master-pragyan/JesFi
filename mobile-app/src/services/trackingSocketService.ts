@@ -111,11 +111,13 @@ class TrackingSocketService {
       extraHeaders: {
         Authorization: `Bearer ${token}`
       },
-      transports: ['polling', 'websocket'],
+      transports: ['websocket', 'polling'],
       reconnection: true,
-      reconnectionAttempts: 10,
+      reconnectionAttempts: 25,
       reconnectionDelay: 1500,
-      timeout: 10000
+      reconnectionDelayMax: 15000,
+      randomizationFactor: 0.5,
+      timeout: 12000
     });
 
     this.socket.on('connect', () => {
@@ -139,17 +141,19 @@ class TrackingSocketService {
       this.setConnectionState('disconnected');
     });
 
-    this.socket.on('reconnect_attempt', () => {
-      this.setConnectionState('reconnecting');
-    });
+    if (this.socket.io && typeof this.socket.io.on === 'function') {
+      this.socket.io.on('reconnect_attempt', () => {
+        this.setConnectionState('reconnecting');
+      });
 
-    this.socket.on('reconnect', () => {
-      this.setConnectionState('live');
-      if (this.currentOrderId) {
-        this.socket?.emit('order:join', { orderId: this.currentOrderId });
-        this.socket?.emit('order:watch', { orderId: this.currentOrderId });
-      }
-    });
+      this.socket.io.on('reconnect', () => {
+        this.setConnectionState('live');
+        if (this.currentOrderId) {
+          this.socket?.emit('order:join', { orderId: this.currentOrderId });
+          this.socket?.emit('order:watch', { orderId: this.currentOrderId });
+        }
+      });
+    }
 
     // Wire real-time status and rider location listeners
     const statusEvents = [

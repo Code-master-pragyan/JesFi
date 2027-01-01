@@ -240,6 +240,79 @@ it('App.js renders HomeScreen for customer and guest sessions', () => {
   assert(appJsSrc.includes('locationLabel') && appJsSrc.includes('deliveryEstimate'), 'HomeScreen props missing');
 });
 
+// 11. Popular Categories Showcase Verification
+console.log('\n--- 11. Popular Categories Showcase Verification ---');
+const popCatSrc = fs.readFileSync(path.join(componentsDir, 'PopularCategoriesShowcase.tsx'), 'utf8');
+
+it('PopularCategoriesShowcase implements straight yellow-to-white gradient with 4 pure white borderless category boxes', () => {
+  assert(!popCatSrc.includes('archEllipse'), 'Should have a straight top edge without curve arch');
+  assert(popCatSrc.includes('#FFE600') && popCatSrc.includes('#FFFFFF'), 'Missing yellow-to-white gradient');
+  assert(popCatSrc.includes('<LinearGradient'), 'Missing LinearGradient');
+  assert(popCatSrc.includes("id: 'Vegetables'") && popCatSrc.includes("label: 'Vegetables'"), 'Missing Vegetables box');
+  assert(popCatSrc.includes("id: 'Pharmacy'") && popCatSrc.includes("label: 'Pharmacy'"), 'Missing Pharmacy box');
+  assert(popCatSrc.includes("id: 'Grocery'") && popCatSrc.includes("label: 'Grocery'"), 'Missing Grocery box');
+  assert(popCatSrc.includes("id: 'Electronics'") && popCatSrc.includes("label: 'Electronics'"), 'Missing Electronics box');
+  assert(!popCatSrc.includes("label: 'Meat'"), 'Should remove Meat box in favor of Electronics');
+  assert(!popCatSrc.includes('elevation:'), 'Should not use elevation shadow on boxes');
+  assert(popCatSrc.includes('borderWidth: 0') && !popCatSrc.includes('borderColor:'), 'Should have zero borders on category boxes');
+  assert(!popCatSrc.includes('mediaFrame'), 'Should render only one outer box without nested inner product box');
+  assert(
+    popCatSrc.includes('vegetables.png') &&
+      popCatSrc.includes('pharmacy.png') &&
+      popCatSrc.includes('grocery.png') &&
+      popCatSrc.includes('electronics.png'),
+    'Should use transparent PNG category assets for all 4 boxes'
+  );
+  assert(
+    !popCatSrc.includes('#EFE4FF') &&
+      !popCatSrc.includes('#FFE2E2') &&
+      !popCatSrc.includes('#DCFCE7') &&
+      !popCatSrc.includes('#F2F4F7'),
+    'Should remove tinted box colors and keep pure white #FFFFFF boxes'
+  );
+  assert(!popCatSrc.toLowerCase().includes('powered by'), 'Should not include Powered by');
+  assert(!popCatSrc.toLowerCase().includes('zero platform fee'), 'Should not include Zero platform fee');
+});
+
+it('HomeScreen and App.js wire PopularCategoriesShowcase to CategoriesScreen with back navigation', () => {
+  assert(homeSrc.includes('<PopularCategoriesShowcase'), 'Missing PopularCategoriesShowcase in HomeScreen');
+  assert(homeSrc.includes('onOpenPopularCategory'), 'Missing onOpenPopularCategory prop in HomeScreen');
+  assert(appJsSrc.includes('onOpenPopularCategory'), 'Missing onOpenPopularCategory handler in App.js');
+  assert(appJsSrc.includes("setTab('categories')"), 'Missing navigation to categories page');
+  assert(appJsSrc.includes("onBack={() => goBack('home')}"), 'Missing back navigation to home page');
+});
+
+it('App.js prompts Exit JesFi? confirmation on Home hardware back press and exits on Yes', () => {
+  assert(appJsSrc.includes("title: 'Exit JesFi?'"), 'Missing Home exit confirmation dialog');
+  assert(appJsSrc.includes('BackHandler.exitApp()'), 'Missing BackHandler.exitApp() on confirm');
+});
+
+console.log('\n--- 12. Post-OTP Transition & Render Safety Verification ---');
+it('HomepageShowcaseBanner ShowcaseImageSlide calls all hooks before any early return', () => {
+  const bannerSrc = fs.readFileSync(path.join(__dirname, 'src/features/home/components/HomepageShowcaseBanner.tsx'), 'utf8');
+  const start = bannerSrc.indexOf('const ShowcaseImageSlide');
+  const end = bannerSrc.indexOf('export const HomepageShowcaseBanner');
+  assert(start !== -1 && end !== -1, 'Could not locate ShowcaseImageSlide');
+  const slice = bannerSrc.slice(start, end);
+  const failedReturnIdx = slice.indexOf('if (failed)');
+  const useMemoIdx = slice.indexOf('useMemo(');
+  assert(failedReturnIdx !== -1 && useMemoIdx !== -1, 'Missing failed check or useMemo');
+  assert(useMemoIdx < failedReturnIdx, 'useMemo must be called before if (failed) return');
+});
+
+it('App.js resets authView on OTP verification success and AddressHeader/ErrorBoundary guard render state', () => {
+  const otpIdx = appJsSrc.indexOf('onVerificationSuccess={(u, t) => {');
+  assert(otpIdx !== -1, 'Missing onVerificationSuccess handler in App.js');
+  const otpSlice = appJsSrc.slice(otpIdx, otpIdx + 220);
+  assert(otpSlice.includes("setAuthView('welcome')"), 'onVerificationSuccess must reset authView to welcome');
+
+  const headerSrc = fs.readFileSync(path.join(__dirname, 'src/features/home/components/AddressHeader.tsx'), 'utf8');
+  assert(headerSrc.includes('safeDeliveryDistance'), 'AddressHeader must normalize deliveryDistance safely');
+
+  const errBoundarySrc = fs.readFileSync(path.join(__dirname, 'src/components/ErrorBoundary.tsx'), 'utf8');
+  assert(errBoundarySrc.includes('this.state.errorMessage'), 'ErrorBoundary must expose errorMessage for diagnosis');
+});
+
 console.log('\n======================================================');
 console.log(`TOTAL TESTS PASSED: ${passed}`);
 console.log(`TOTAL TESTS FAILED: ${failed}`);

@@ -45,6 +45,10 @@ export interface AuthResult {
   token?: string;
   error?: string;
   message?: string;
+  channel?: 'whatsapp' | 'email';
+  code?: string;
+  requiresEmailBackup?: boolean;
+  remainingSeconds?: number;
   isNetworkError?: boolean;
 }
 
@@ -65,15 +69,17 @@ export function decodeJwtPayload(token: string): any {
   if (parts.length !== 3) return null;
   try {
     const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
     let decoded = '';
     if (typeof atob === 'function') {
-      decoded = atob(base64);
+      decoded = atob(padded);
     } else if (typeof Buffer !== 'undefined') {
-      decoded = Buffer.from(base64, 'base64').toString('utf8');
+      decoded = Buffer.from(padded, 'base64').toString('utf8');
     } else {
       return null;
     }
-    return JSON.parse(decoded);
+    const parsed = JSON.parse(decoded);
+    return parsed && typeof parsed === 'object' ? parsed : null;
   } catch {
     return null;
   }
@@ -163,23 +169,45 @@ class AuthService {
       };
     }
 
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 20000) : null;
+
     try {
       const res = await fetch(`${networkConfig.getServerRootUrl()}/api/auth/otp/request`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payloadBody)
+        body: JSON.stringify(payloadBody),
+        ...(controller ? { signal: controller.signal } : {})
       });
 
-      const data = await res.json().catch(() => ({}));
+      const raw = await res.json().catch(() => ({}));
+      const data = raw && typeof raw === 'object' ? raw : {};
       if (!res.ok) {
+        const retryHeader = res.headers?.get?.('retry-after');
+        const retryAfterSec = retryHeader ? Number(retryHeader) : NaN;
+        const fallbackMsg =
+          res.status === 429
+            ? 'Too many verification requests. Please wait a moment and try again.'
+            : res.status >= 502
+              ? 'Server is busy right now. Please try again in a few seconds.'
+              : 'Failed to request verification code.';
         return {
           success: false,
-          error: data.message || 'Failed to request verification code.'
+          error: data.message || fallbackMsg,
+          code: data.code,
+          requiresEmailBackup: Boolean(data.requiresEmailBackup),
+          remainingSeconds:
+            typeof data.remainingSeconds === 'number'
+              ? data.remainingSeconds
+              : Number.isFinite(retryAfterSec) && retryAfterSec > 0
+                ? retryAfterSec
+                : undefined
         };
       }
 
       return {
         success: true,
+        channel: data.channel === 'email' ? 'email' : 'whatsapp',
         message: data.message || 'Verification code sent.'
       };
     } catch {
@@ -188,6 +216,8 @@ class AuthService {
         error: 'Unable to connect to JesFi server. Please check your network connection and try again.',
         isNetworkError: true
       };
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
     }
   }
 
@@ -254,19 +284,31 @@ class AuthService {
       };
     }
 
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 20000) : null;
+
     try {
       const response = await fetch(`${networkConfig.getServerRootUrl()}/api/auth/otp/verify`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payloadBody)
+        body: JSON.stringify(payloadBody),
+        ...(controller ? { signal: controller.signal } : {})
       });
 
-      const data = await response.json().catch(() => ({}));
+      const raw = await response.json().catch(() => ({}));
+      const data = raw && typeof raw === 'object' ? raw : {};
 
       if (!response.ok) {
+        const fallbackError =
+          response.status === 429
+            ? 'Too many verification attempts. Please wait a minute and try again.'
+            : response.status >= 502
+              ? 'Server is temporarily busy. Please try again in a few seconds.'
+              : 'Invalid verification code. Please check and try again.';
         return {
           success: false,
-          error: data.message || 'Invalid verification code. Please check and try again.'
+          error: data.message || fallbackError,
+          isNetworkError: response.status >= 502
         };
       }
 
@@ -310,6 +352,8 @@ class AuthService {
         error: 'Unable to connect to verification server. Please check your network connection and try again.',
         isNetworkError: true
       };
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
     }
   }
 
@@ -340,22 +384,44 @@ class AuthService {
       };
     }
 
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 20000) : null;
+
     try {
       const response = await fetch(`${networkConfig.getServerRootUrl()}/api/auth/me`, {
         method: 'GET',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`
-        }
+        },
+        ...(controller ? { signal: controller.signal } : {})
       });
 
-      const data = await response.json().catch(() => ({}));
+      const contentType = String(response.headers?.get?.('content-type') || '').toLowerCase();
+      const raw = await response.json().catch(() => null);
+      const data = raw && typeof raw === 'object' ? raw : {};
 
       if (!response.ok) {
+        if (response.status >= 500 || response.status === 429) {
+          return {
+            success: false,
+            error: data.message || 'Server temporarily unavailable.',
+            status: response.status,
+            isNetworkError: true
+          };
+        }
         return {
           success: false,
           error: data.message || 'Authentication failed. Please sign in again.',
           status: response.status
+        };
+      }
+
+      if ((contentType && !contentType.includes('application/json') && !raw) || !raw) {
+        return {
+          success: false,
+          error: 'Temporary network or proxy response received while verifying session.',
+          isNetworkError: true
         };
       }
 
@@ -392,6 +458,8 @@ class AuthService {
         error: 'Network connection unavailable. Please check your connection.',
         isNetworkError: true
       };
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
     }
   }
 
